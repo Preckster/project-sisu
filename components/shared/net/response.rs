@@ -20,6 +20,7 @@ use tokio::sync::watch;
 
 use crate::fetch::headers::extract_mime_type_as_mime;
 use crate::http_status::HttpStatus;
+use crate::policy_container::BlobUrlPolicy;
 use crate::request::UnreadableReport;
 use crate::resource_fetch_timing::{ResourceFetchTimingContainer, ResourceTimingType};
 use crate::{
@@ -222,6 +223,9 @@ pub struct Response {
     /// <https://fetch.spec.whatwg.org/#response-request-includes-credentials>
     /// A response has an associated request-includes-credentials, which is initially true.
     pub request_includes_credentials: bool,
+
+    /// The policies of the maker of the `blob:` URL that this answers, if it is one.
+    pub blob_url_policy: Option<Box<BlobUrlPolicy>>,
 }
 
 impl Response {
@@ -237,6 +241,7 @@ impl Response {
             termination_reason: None,
             url,
             url_list: vec![],
+            blob_url_policy: None,
             status: HttpStatus::default(),
             headers: HeaderMap::new(),
             body: Arc::new(Mutex::new(ResponseBody::Empty)),
@@ -322,6 +327,7 @@ impl Response {
             range_requested: false,
             request_includes_credentials: true,
             redirect_taint: Default::default(),
+            blob_url_policy: None,
         }
     }
 
@@ -478,6 +484,9 @@ impl Response {
                 .tls_security_info
                 .clone_from(&response.tls_security_info);
             metadata.redirect_taint = response.redirect_taint;
+            metadata
+                .blob_url_policy
+                .clone_from(&response.blob_url_policy);
             metadata
         }
 

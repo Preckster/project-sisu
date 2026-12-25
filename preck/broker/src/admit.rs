@@ -28,7 +28,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_late, gate_late_with_claims};
+use crate::gate::{gate, gate_answering_notify, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{
     Refused, constellation, embedder, fonts, paint, profilers, resource, service_workers, storage,
@@ -90,7 +90,13 @@ pub fn admit_with(
         embedder_chan,
         waker,
         record.answers().scope_of(EMBEDDER_CHANNEL),
-        move |message| embedder::rule(&checked, message),
+        move |message| {
+            // As in `gate.rs` (#1334).
+            if checked.broke_the_rules() {
+                return None;
+            }
+            embedder::rule(&checked, message)
+        },
     )
     .unwrap_or_else(|error| {
         record.fail_start(format!("no way to the embedder could be made: {error}"));
@@ -136,12 +142,14 @@ pub fn admit_storage_threads(
     record.set_client_storage_gate(client_storage.clone());
     StorageThreads::new(
         client_storage,
-        gate_late(
+        gate_answering_notify(
             record,
             storage::INDEXED_DB,
             storage_threads.sender(),
             storage::indexed_db_rule,
+            storage::answer_indexed_db_turned_away,
             |record, message| storage::check_indexed_db(record, message).is_ok(),
+            || {},
         ),
         gate_late(
             record,
@@ -407,6 +415,7 @@ pub fn may_start_worker(requester: &ProcessRecord, origin: &ImmutableOrigin) -> 
 /// to, run by the router in that process's group (#1450): what the router keeps of an unfinished
 /// message of the process counts against it, and against nobody else. For a channel that needs no
 /// gate of its own. A channel that all processes shared would be in a group that they all share.
+/// As at a gate, nothing of a process that has broken the rules is passed on (#1334).
 pub fn admit_callback<T, F>(
     record: &Arc<ProcessRecord>,
     mut callback: F,
@@ -416,9 +425,12 @@ where
     F: FnMut(Result<T, SendError>) + Send + 'static,
 {
     let writer = record.unreadable_report();
+    let checked = Arc::clone(record);
     GenericCallback::new_in_group(writer.group(), move |message| {
         let _end = writer.end_at_panic();
-        callback(message)
+        if !checked.broke_the_rules() {
+            callback(message);
+        }
     })
 }
 
@@ -433,6 +445,7 @@ where
         generic_channel::channel::<T>().expect("a channel for the content process");
     let receiver = receiver.into_ipc().expect("several processes");
     let writer = record.unreadable_report();
+    let checked = Arc::clone(record);
     ROUTER.add_typed_route_in_group(
         receiver,
         writer.group(),
@@ -441,11 +454,34 @@ where
             match message {
                 // An error of the send means that the first process is shutting down.
                 Ok(message) => {
-                    let _ = target.send(message);
+                    // As in `gate.rs` (#1334).
+                    if !checked.broke_the_rules() {
+                        let _ = target.send(message);
+                    }
                 },
                 Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
             }
         }),
     );
     sender
+}
+
+/// As [`admit_relay`], for the channel to painting of a process that gets no rules there (F21):
+/// a service worker manager.
+pub fn admit_paint_relay(
+    record: &Arc<ProcessRecord>,
+    sender: Sender<Result<PaintMessage, SendError>>,
+    waker: Box<dyn EventLoopWaker>,
+) -> Result<CrossProcessPaintApi, SendError> {
+    let writer = record.unreadable_report();
+    let group = writer.group();
+    let watch = move || writer.end_at_panic();
+    let checked = Arc::clone(record);
+    CrossProcessPaintApi::new_checked(sender, waker, group, watch, move |message| match message {
+        Ok(message) => (!checked.broke_the_rules()).then_some(message),
+        Err(error) => {
+            log::warn!("A message of a content process cannot be read: {error}");
+            None
+        },
+    })
 }

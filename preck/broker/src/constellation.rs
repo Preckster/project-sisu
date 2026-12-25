@@ -41,7 +41,7 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::record::{ProcessRecord, Shown, WRITE_WINDOW};
-use crate::{Refused, canvas};
+use crate::{Refused, canvas, resource};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "script-to-constellation";
@@ -639,7 +639,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::PostRedirectedToGet |
         M::ResendForm |
         M::TopLevelHeadParsed |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -758,8 +758,12 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 ),
             ))
         },
-        M::PushHistoryState(_, url, _) => history_address(record, "PushHistoryState", pipeline, url),
-        M::ReplaceHistoryState(_, url) => {
+        M::PushHistoryState(state, url, _) => {
+            resource::history_state_that_is_free(record, "PushHistoryState", state)?;
+            history_address(record, "PushHistoryState", pipeline, url)
+        },
+        M::ReplaceHistoryState(state, url) => {
+            resource::history_state_that_is_free(record, "ReplaceHistoryState", state)?;
             history_address(record, "ReplaceHistoryState", pipeline, url)
         },
         M::BroadcastStorageEvent(_, url, ..) => {
@@ -901,7 +905,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::PostRedirectedToGet |
         M::ResendForm |
         M::LogEntry(..) |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -1040,6 +1044,10 @@ pub fn rule_named(
     pages: &impl Pages,
     mut message: Message,
 ) -> Option<Message> {
+    // The message passed the gate before the process was found to break the rules (#1334).
+    if record.broke_the_rules() {
+        return None;
+    }
     let sender = message.1;
     let known = pages.knows_page(sender);
     let judged_as = if known {
@@ -1200,7 +1208,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::SetFinalUrl(_) |
         M::PostRedirectedToGet |
         M::ResendForm |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |

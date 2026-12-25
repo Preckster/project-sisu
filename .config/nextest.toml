@@ -18,6 +18,11 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & test(/_is_loaded_again$/)'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
+# Each waits up to 30 s for a page: a busy machine took more than 10 s for the first (issue #1619).
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & (test(=test_back_before_the_left_page_is_discarded_in_several_processes) | test(=test_address_while_the_page_is_loaded_again_in_several_processes) | test(=test_address_before_the_left_page_is_discarded_in_several_processes) | test(=test_a_window_that_closes_does_not_load_its_page_again_in_several_processes))'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
 # Loads about twenty pages, one after the other, also in several processes.
 [[profile.default.overrides]]
 filter = 'package(servo) & binary(=multiprocess) & test(test_link_headers)'
@@ -54,6 +59,12 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 [[profile.default.overrides]]
 filter = 'test(test_sandboxed_page_with_many_workers)'
 slow-timeout = { period = "15s", terminate-after = 4 }
+
+# Makes some thousand IndexedDB requests and a thousand transactions (issue #1628): with 2000,
+# one run took more than 20 s.
+[[profile.default.overrides]]
+filter = 'test(test_indexeddb_many_requests_at_once)'
+slow-timeout = { period = "20s", terminate-after = 4 }
 
 # Four workers, 300 pictures and 16,484 messages through ports (issue #728).
 [[profile.default.overrides]]

@@ -13,7 +13,7 @@ members = [
     "tests/unit/*",
 ]
 default-members = ["ports/servoshell"]
-exclude = [".cargo", "support/crown", "third_party/iced_wgpu"]
+exclude = [".cargo", "support/crown", "third_party/iced_wgpu", "third_party/surfman"]
 
 [workspace.package]
 version = "0.9.0"
@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "59afa662138b6d00a79b45aed318e8fcad983518", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "59afa662138b6d00a79b45aed318e8fcad983518", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "8cf9f6a32fe14136315d4d09f956260f193a0cd5", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "8cf9f6a32fe14136315d4d09f956260f193a0cd5", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -147,7 +147,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "c8487b87b98ce163895d2880b6f4bb9113e3413a" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "819c1072a384dd0e7062ace656fe870b11813480" }
 ipnet = "2"
 itertools = "0.16"
 jiff = "1.0.0"
@@ -170,6 +170,8 @@ ml-dsa = { version = "0.1", features = ["zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "pkcs8", "zeroize"] }
 mozangle = "0.7"
 mozjs = { version = "=0.29.2", default-features = false }
+# Only unpacking. Pinned: docs/design/rust-swaps.md.
+mzstd = { version = "=0.2.19", default-features = false, features = ["decompression", "std"] }
 napi-derive-ohos = "1.2.0"
 napi-ohos = "1.2.0"
 nix = "0.30"
@@ -539,6 +541,10 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# surfman 0.14.0 with one change of ours: a context can ask to be told of a reset of its
+# graphics device, without which ANGLE shows no sign of a lost one (issue #1416;
+# third_party/surfman/PRECK.md). It goes away with a release of surfman that can ask.
+surfman = { path = "third_party/surfman" }
 # Iced's GPU renderer 0.14.0 with one change of ours: a lost graphics device is replaced and
 # the window goes on (issue #1221; third_party/iced_wgpu/PRECK.md). It goes away with a
 # release of Iced that does this itself.

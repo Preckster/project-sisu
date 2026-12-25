@@ -957,6 +957,9 @@ struct Held {
     /// Whether the first process runs a test or WebDriver session, in which a page may ask the
     /// file manager to select the files at the paths that it names (check 25).
     file_selection_for_testing: bool,
+    /// Whether refusals never end the process, for a test of what a gate holds while it goes on
+    /// reading ([`ProcessRecord::never_end_for_testing`]).
+    never_ends_for_testing: bool,
     /// The copies of session storage that the constellation has allowed: for each window that a
     /// page of this process opened, the opener's web view, the new web view and the first page of
     /// the new one, once, and only while the process still holds that page (check 22).
@@ -975,7 +978,8 @@ impl Held {
             self.recent_refusals.pop_front();
         }
         self.recent_refusals.push_back(now);
-        if self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW &&
+        if !self.never_ends_for_testing &&
+            self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW &&
             self.recent_refusals
                 .front()
                 .is_some_and(|first| now.saturating_duration_since(*first) <= REFUSAL_WINDOW)
@@ -3194,6 +3198,13 @@ impl ProcessRecord {
         true
     }
 
+    /// Whether the process has been found to break the rules, and is to be ended (check 50).
+    /// From that moment nothing that it sends, or has sent, is looked at (issue #1334): every
+    /// gate drops it, and nothing more is counted.
+    pub(crate) fn broke_the_rules(&self) -> bool {
+        self.held().broke_the_rules
+    }
+
     /// Whether one more request of a record that is closed may be passed on, and if so counts
     /// it (#1061): none for a process that was ended for breaking the rules (check 50).
     pub(crate) fn admit_after_close(&self) -> bool {
@@ -3950,6 +3961,13 @@ impl ProcessRecord {
         Ok(gates)
     }
 
+    /// No number of refusals ends this process (check 50 is off for it). For the tests of what a
+    /// gate holds while it refuses a flood (check 32): a process that is to be ended is not
+    /// listened to (#1334), so its flood would end there. The engine never calls this.
+    pub fn never_end_for_testing(&self) {
+        self.held().never_ends_for_testing = true;
+    }
+
     /// A WebDriver session sent keys to an element of `pipeline`, and these are the files that
     /// the text names (check 25). The page's process may be given them, once. What an earlier
     /// command named for the page is forgotten.
@@ -4066,11 +4084,12 @@ impl ProcessRecord {
             message,
             reason,
         };
-        if crate::trail::is_kept() {
-            crate::trail::note_refusal(refusal.line());
-        }
         let number = {
             let mut held = self.held();
+            // It is to be ended already: nothing more is counted, kept or logged (#1334).
+            if held.broke_the_rules {
+                return;
+            }
             held.refused += 1;
             if breaks_a_rule {
                 held.note_refusal_at(Instant::now());
@@ -4080,6 +4099,9 @@ impl ProcessRecord {
             }
             held.refused
         };
+        if crate::trail::is_kept() {
+            crate::trail::note_refusal(refusal.line());
+        }
         if !self.log || number > MOST_REFUSALS_LOGGED + 1 {
             return;
         }
