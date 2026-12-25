@@ -1981,7 +1981,8 @@ impl Painter {
         rect: Option<WebViewRect>,
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
-        if self.drawing.has_ended() {
+        // A request between a loss and the renewal waits for the new WebRender.
+        if self.drawing.has_ended() && !self.renewal_due.get() {
             self.screenshot_taker.fail_new_request(callback);
             // Nothing else may happen for a long time, and the callback waits for a turn.
             self.drawing.wake();

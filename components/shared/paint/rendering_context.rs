@@ -127,6 +127,11 @@ impl Drop for SurfmanRenderingContext {
     fn drop(&mut self) {
         let device = &mut self.device.borrow_mut();
         let context = &mut self.context.borrow_mut();
+        // surfman deletes the framebuffer of the bound surface in whatever context is current,
+        // and another context gives out the same names: a renewed one would lose its own.
+        if device.make_context_current(context).is_err() {
+            let _ = device.make_no_context_current();
+        }
         let _ = device.destroy_context(context);
     }
 }
