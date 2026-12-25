@@ -474,7 +474,10 @@ impl HTMLMediaElement {
         }
         self.player_use.resume_seek_sent.set(true);
         // A picture from before the seek must not be shown.
-        self.video_renderer.lock().unwrap().drop_pending_picture();
+        self.video_renderer
+            .lock()
+            .unwrap()
+            .set_aside_pending_picture();
         // In a statement of its own: `finish_resume` locks the player again.
         let sought = self
             .player
@@ -485,6 +488,10 @@ impl HTMLMediaElement {
             error!("Could not seek player: {error:?}");
             // The file may have got shorter. A seek that the page asked for ends all the same.
             self.playback_seek_done(cx, self.current_seek_position.get());
+            self.video_renderer
+                .lock()
+                .unwrap()
+                .take_back_set_aside_picture();
             self.finish_resume(cx);
         }
     }
@@ -514,10 +521,17 @@ impl HTMLMediaElement {
         if !self.player_use.resume_seek_sent.get() || length >= position {
             return;
         }
+        self.video_renderer
+            .lock()
+            .unwrap()
+            .take_back_set_aside_picture();
+        // Go on first, while the element still has the old length: one that is not paused plays,
+        // as when the new player knows the length at once. From the new end it would not be
+        // started, and would never be told that it got there.
+        self.finish_resume(cx);
         // This seeks to the new end, as for any element whose resource got shorter.
         self.playback_duration_changed(duration);
         self.playback_seek_done(cx, self.current_seek_position.get());
-        self.finish_resume(cx);
     }
 
     fn finish_resume(&self, cx: &mut JSContext) {

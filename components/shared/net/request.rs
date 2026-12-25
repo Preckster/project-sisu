@@ -663,6 +663,9 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#concept-request-history-navigation-flag>
     /// A request has an associated history-navigation flag. Unless stated otherwise, it is unset.
     pub history_navigation: bool,
+    /// Whether the person made this navigation with the browser itself, see
+    /// <https://w3c.github.io/webappsec-fetch-metadata/#directly-user-initiated>.
+    pub user_navigation: bool,
 
     /// <https://fetch.spec.whatwg.org/#request-service-workers-mode>
     pub service_workers_mode: ServiceWorkersMode,
@@ -757,6 +760,7 @@ impl RequestBuilder {
             body: None,
             reload_navigation: false,
             history_navigation: false,
+            user_navigation: false,
             service_workers_mode: ServiceWorkersMode::All,
             destination: Destination::None,
             synchronous: false,
@@ -857,6 +861,12 @@ impl RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#request-keepalive-flag>
     pub fn keep_alive(mut self, keep_alive: bool) -> RequestBuilder {
         self.keep_alive = keep_alive;
+        self
+    }
+
+    /// See [`Request::user_navigation`].
+    pub fn user_navigation(mut self, user_navigation: bool) -> RequestBuilder {
+        self.user_navigation = user_navigation;
         self
     }
 
@@ -988,6 +998,7 @@ impl RequestBuilder {
         request.body = self.body;
         request.reload_navigation = self.reload_navigation;
         request.history_navigation = self.history_navigation;
+        request.user_navigation = self.user_navigation;
         request.service_workers_mode = self.service_workers_mode;
         request.destination = self.destination;
         request.synchronous = self.synchronous;
@@ -1052,6 +1063,9 @@ pub struct Request {
     /// <https://fetch.spec.whatwg.org/#concept-request-history-navigation-flag>
     /// A request has an associated history-navigation flag. Unless stated otherwise, it is unset.
     pub history_navigation: bool,
+    /// Whether the person made this navigation with the browser itself, see
+    /// <https://w3c.github.io/webappsec-fetch-metadata/#directly-user-initiated>.
+    pub user_navigation: bool,
     /// <https://fetch.spec.whatwg.org/#concept-request-client>
     pub client: Option<RequestClient>,
     /// <https://fetch.spec.whatwg.org/#concept-request-window>
@@ -1115,6 +1129,10 @@ pub struct Request {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    /// Servo internal: the names of the headers that fetch added by itself, as the page had not
+    /// set them. They are not the page's, so CORS does not judge them.
+    #[ignore_malloc_size_of = "Standard names, which own no memory"]
+    pub headers_added_by_fetch: Vec<HeaderName>,
 }
 
 impl Request {
@@ -1136,6 +1154,7 @@ impl Request {
             body: None,
             reload_navigation: false,
             history_navigation: false,
+            user_navigation: false,
             client: None,
             traversable_for_user_prompts: TraversableForUserPrompts::Client,
             keep_alive: false,
@@ -1167,7 +1186,21 @@ impl Request {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            headers_added_by_fetch: Vec::new(),
         }
+    }
+
+    /// The [CORS-unsafe request-header names] of the headers that the page set. `Accept` and
+    /// `Accept-Language` of fetch's own do not count towards the 1,024 bytes, as the web platform
+    /// tests have it.
+    ///
+    /// [CORS-unsafe request-header names]: https://fetch.spec.whatwg.org/#cors-unsafe-request-header-names
+    pub fn cors_unsafe_header_names(&self) -> Vec<HeaderName> {
+        let mut headers = self.headers.clone();
+        for name in &self.headers_added_by_fetch {
+            headers.remove(name);
+        }
+        get_cors_unsafe_header_names(&headers)
     }
 
     /// <https://fetch.spec.whatwg.org/#concept-request-url>
