@@ -27,9 +27,9 @@ use paint_api::display_list::{
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
-    ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
-    SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
-    check_image_descriptor,
+    DisplayListDataReceiver, ImageUpdate, PipelineExitSource, SendableFrameTree,
+    SerializableDisplayListPayload, SerializableImageData, WebRenderExternalImageHandlers,
+    WebRenderImageHandlerType, WebViewTrait, check_image_descriptor,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -1273,7 +1273,7 @@ impl Painter {
         webview_id: WebViewId,
         display_list_descriptor: BuiltDisplayListDescriptor,
         display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
-        display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
+        display_list_data_receiver: DisplayListDataReceiver,
     ) {
         let Ok(display_list_info) = display_list_info_receiver.recv() else {
             return log::error!("Could not receive display list info");

@@ -673,6 +673,7 @@ fn with_its_data(
     if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
     {
         record.turn_away(CHANNEL, &refused);
+        display_list_data_receiver.discard_within(DISPLAY_LIST_WAIT);
         return None;
     }
     let display_list_data = display_list_data_receiver

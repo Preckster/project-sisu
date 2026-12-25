@@ -27,6 +27,7 @@ pub mod rendering_context;
 pub mod viewport_description;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bitflags::bitflags;
 use display_list::{DisplayListDepth, PaintDisplayListInfo};
@@ -35,8 +36,8 @@ use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, RouterGroup,
-    SendError,
+    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, ReceiveResult,
+    RouterGroup, SendError, TryReceiveError,
 };
 pub use webrender_api::ExternalImageSource;
 use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
@@ -160,8 +161,8 @@ pub enum PaintMessage {
         display_list_descriptor: BuiltDisplayListDescriptor,
         /// A [`GenericReceiver`] used to send the [`PaintDisplayListInfo`].
         display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
-        /// A [`GenericReceiver`] used to send the serialized  version of `DisplayListPayload.
-        display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
+        /// Used to send the serialized  version of `DisplayListPayload.
+        display_list_data_receiver: DisplayListDataReceiver,
     },
     /// A [`PaintMessage::SendDisplayList`] with its data in the place of the channels: what the
     /// first process makes of one that a content process sent, once it has read the data, so
@@ -258,6 +259,63 @@ pub struct SerializableDisplayListPayload {
 
     #[serde(with = "serde_bytes")]
     pub spatial_tree: Vec<u8>,
+}
+
+/// The receiving end of the data of a display list.
+///
+/// The data of a long list is in shared memory. On Windows the handle of that memory is in the
+/// first process from the moment the data is sent, and if the message is never read it stays
+/// there until the sender ends. So a receiver that is dropped reads what has arrived and throws it
+/// away, without copying the shared memory.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DisplayListDataReceiver(Option<GenericReceiver<SerializableDisplayListPayload>>);
+
+impl From<GenericReceiver<SerializableDisplayListPayload>> for DisplayListDataReceiver {
+    fn from(receiver: GenericReceiver<SerializableDisplayListPayload>) -> Self {
+        Self(Some(receiver))
+    }
+}
+
+impl DisplayListDataReceiver {
+    fn receiver(&self) -> &GenericReceiver<SerializableDisplayListPayload> {
+        self.0.as_ref().expect("only taken when it is dropped")
+    }
+
+    /// As [`GenericReceiver::recv`].
+    pub fn recv(&self) -> ReceiveResult<SerializableDisplayListPayload> {
+        self.receiver().recv()
+    }
+
+    /// As [`GenericReceiver::try_recv_timeout`].
+    pub fn try_recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<SerializableDisplayListPayload, TryReceiveError> {
+        self.receiver().try_recv_timeout(timeout)
+    }
+
+    /// Drop the receiver, but on Windows wait up to `wait` for the data first: a list that is
+    /// not wanted may be given up while its sender is about to write the data.
+    pub fn discard_within(mut self, wait: Duration) {
+        #[cfg(windows)]
+        if let Some(receiver) = self.0.take().and_then(GenericReceiver::into_ipc) {
+            // As `()`, nothing of the message is read, and its shared memory is closed with it.
+            let _ = receiver.to_opaque().to::<()>().try_recv_timeout(wait);
+        }
+        #[cfg(not(windows))]
+        let _ = (&mut self, wait);
+    }
+}
+
+/// Elsewhere the system closes what is in a message that is never read.
+#[cfg(windows)]
+impl Drop for DisplayListDataReceiver {
+    fn drop(&mut self) {
+        if let Some(receiver) = self.0.take().and_then(GenericReceiver::into_ipc) {
+            // Does not wait: what arrives later is not written, and its sender takes it back.
+            let _ = receiver.to_opaque().to::<()>().try_recv();
+        }
+    }
 }
 
 /// Above this many bytes, the items of a display list go to another process in shared memory.
@@ -523,7 +581,7 @@ impl CrossProcessPaintApi {
             webview_id,
             display_list_descriptor,
             display_list_info_receiver,
-            display_list_data_receiver,
+            display_list_data_receiver: display_list_data_receiver.into(),
         }) {
             warn!("Error sending display list: {}", e);
         }
