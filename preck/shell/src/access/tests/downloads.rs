@@ -32,7 +32,8 @@ fn downloads_state(panel: bool, page: bool) -> State {
         repeatable: true,
         started: 0,
     });
-    let screen = Screen::page(&list);
+    let zone = jiff::tz::TimeZone::system();
+    let screen = Screen::page(&list).arranged("", &zone, crate::history::now());
     State {
         title: "Downloads - Preck".to_owned(),
         tabs: vec!["Downloads".to_owned()],
@@ -88,8 +89,28 @@ fn the_page_of_downloads_is_a_document_with_the_row_its_buttons_and_the_one_that
     })
     .stops()
     .len();
-    assert_eq!(stops, 4, "Open, Show in folder, Remove, Clear the list");
+    assert_eq!(
+        stops, 6,
+        "Search, Clear the list, Open folder, Open, Show in folder, the three dots"
+    );
     assert_eq!(ours_button_of(ours_button_node(3)), Some(3));
+}
+
+#[test]
+fn the_menu_of_a_row_puts_remove_under_its_three_dots() {
+    let mut state = downloads_state(false, true);
+    let closed = build(&state, &Layout::default());
+    let dots = node_named(&closed, Role::Button, "More for download-sample.bin");
+    assert_eq!(dots.is_expanded(), Some(false));
+    assert!(dots.supports_action(Action::Expand));
+    let screen = state.downloads_page.as_mut().expect("the page");
+    screen.menu = Some(screen.rows[0].id);
+    let open = build(&state, &Layout::default());
+    assert_eq!(
+        node_named(&open, Role::Button, "More for download-sample.bin").is_expanded(),
+        Some(true)
+    );
+    assert!(uia_lines(&open).contains("Button \"Remove from the list: download-sample.bin\""));
 }
 
 #[test]
@@ -122,9 +143,10 @@ fn the_downloads_button_and_its_panel_are_a_button_that_expands_and_a_dialog_wit
         "Text \"56 B, finished. From 127.0.0.1:8732\"",
         "Button \"Open: download-sample.bin\"",
         "Button \"Show in folder: download-sample.bin\"",
-        "Button \"Remove from the list: download-sample.bin\"",
+        "Button \"More for download-sample.bin\"",
         "Button \"Show all downloads\"",
         "Button \"Clear the list\"",
+        "Text \"The files stay where they are.\"",
     ] {
         assert!(text.contains(line), "{line} is not in\n{text}");
     }
