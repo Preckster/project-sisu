@@ -1586,11 +1586,12 @@ fn picture(process: &Process, number: u32) -> PaintMessage {
         offset: 0,
         flags: ImageDescriptorFlags::empty(),
     };
-    let update = ImageUpdate::UpdateImage(
+    // An `AddImage`: an update of a key that no image was added under is refused by the rules.
+    let update = ImageUpdate::AddImage(
         ImageKey::new(IdNamespace::from(painter), number),
         descriptor,
         SerializableImageData::Raw(GenericSharedMemory::from_bytes(&[0; 4])),
-        None,
+        false,
     );
     PaintMessage::UpdateImages(painter, [update].into_iter().collect())
 }
@@ -1639,6 +1640,8 @@ fn check_744_what_waits_for_painting_is_within_the_share() {
     // The margin is for the tests that run beside.
     assert!(grown <= share + 200, "{grown} descriptors more");
     assert!(flooding.record.answers().descriptors() <= share);
+    // The pictures wait, and are counted: the refusals are those of a share that is used up.
+    assert!(flooding.record.answers().descriptors() > share / 2);
     assert!(flooding.record.refused() > 0, "nothing was refused");
 
     raw(&other.api).send(picture(&other, 0)).expect("sending");
