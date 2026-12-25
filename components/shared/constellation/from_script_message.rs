@@ -235,6 +235,15 @@ impl LoadData {
         }
     }
 
+    /// This load, to be made again without the person having asked for it: a `GET` of the same
+    /// address, with nothing that was sent along the first time.
+    pub fn for_loading_again(mut self) -> Self {
+        self.method = Method::GET;
+        self.headers.clear();
+        self.data = None;
+        self
+    }
+
     /// Create a new [`LoadData`] for a completely new top-level `WebView` that isn't created
     /// via APIs like `window.open`. This is for `WebView`s completely unrelated to others.
     pub fn new_for_new_unrelated_webview(url: ServoUrl) -> Self {

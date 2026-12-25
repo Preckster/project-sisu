@@ -181,6 +181,25 @@ impl Pipeline {
         pipeline
     }
 
+    /// A step in the history moves this pipeline's document to another of its entries. An
+    /// address that the document could not have is refused, and the answer is `false`.
+    pub(crate) fn move_to_entry(
+        &mut self,
+        history_state_id: Option<HistoryStateId>,
+        url: ServoUrl,
+    ) -> bool {
+        if !self.url.can_be_rewritten_to(&url) {
+            warn!(
+                "{}: Ignoring a history entry that is not of this document",
+                self.id
+            );
+            return false;
+        }
+        self.history_state_id = history_state_id;
+        self.url = url;
+        true
+    }
+
     /// Let the `ScriptThread` for this [`Pipeline`] know that it has exited. If the `ScriptThread` hasn't
     /// panicked and is still alive, it will send a `PipelineExited` message back to the `Constellation`
     /// when it finishes cleaning up.
