@@ -74,6 +74,7 @@ pub use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 pub use media::{
     GlApi as MediaGlApi, GlContext as MediaGlContext, NativeDisplay as MediaNativeDisplay,
 };
+pub use net::door::{SystemProxy, system_proxy};
 pub use net::download::{Download, DownloadEvent, DownloadHead};
 pub use net::image_cache::should_panic_hook_suppress_termination;
 pub use net_traits::CookieSource;

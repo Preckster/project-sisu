@@ -1467,6 +1467,16 @@ impl Servo {
         prefs::set(preferences);
     }
 
+    /// Like [`Servo::set_preference`] for several at once, so that nothing ever sees one of them
+    /// changed without the others, as with the three of the proxy (`docs/design/proxy.md`, XP10).
+    pub fn set_preferences(&self, values: Vec<(&str, PrefValue)>) {
+        let mut preferences = prefs::get().clone();
+        for (name, value) in values {
+            preferences.set_value(name, value);
+        }
+        prefs::set(preferences);
+    }
+
     pub fn network_manager<'a>(&'a self) -> Ref<'a, NetworkManager> {
         self.0.network_manager.borrow()
     }
