@@ -579,14 +579,34 @@ fn serve(
         };
         // What waited in the queue is dropped once the process is to be ended (#1334), also if
         // the decision fell while its data was read, or because of it.
-        if record.broke_the_rules() {
-            continue;
-        }
+        // What the rule has taken off the record still goes (as `gives_back` in `gate.rs`).
+        let message = if record.broke_the_rules() {
+            let Some(message) = only_what_is_given_back(message) else {
+                continue;
+            };
+            message
+        } else {
+            message
+        };
         if painting.send(Ok(message)).is_err() {
             // Painting has gone: the first process is shutting down.
             break;
         }
         waker.wake();
+    }
+}
+
+/// What of `message` gives something back: the deletion of fonts and of images, which the rule
+/// has taken off the record. Nothing that adds or changes goes with it: what it changes may have
+/// been dropped, and WebRender panics at an update of an image that it does not have.
+fn only_what_is_given_back(message: PaintMessage) -> Option<PaintMessage> {
+    match message {
+        PaintMessage::RemoveFonts(..) => Some(message),
+        PaintMessage::UpdateImages(painter, mut updates) => {
+            updates.retain(|update| matches!(update, ImageUpdate::DeleteImage(_)));
+            (!updates.is_empty()).then_some(PaintMessage::UpdateImages(painter, updates))
+        },
+        _ => None,
     }
 }
 

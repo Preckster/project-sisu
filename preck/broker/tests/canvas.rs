@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use euclid::default::{Rect, Size2D, Transform2D};
 use paint_api::{ImageUpdate, PaintMessage, SerializableImageData};
 use pixels::SharedSnapshot;
-use preck_broker::canvas::{CreateReply, check, creation};
+use preck_broker::canvas::{CreateReply, check, creation, rule as canvas_rule};
 use preck_broker::constellation::rule;
 use preck_broker::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
@@ -1241,4 +1241,35 @@ fn check_33_a_canvas_that_is_made_after_the_process_is_gone_is_destroyed() {
     );
     wait_until("the canvas to be destroyed", || !thread.live(id.0));
     assert_eq!(mine.record.canvases_held(), 0);
+}
+
+/// The decision to end the process (check 50) can fall while the rule of a `Destroy` runs. The
+/// rule has then taken the canvas off the record, so the thread must still hear of it: nothing
+/// else would destroy it (#1334).
+#[test]
+fn check_50_a_canvas_destroyed_as_the_process_is_found_out_is_destroyed() {
+    let p = process(7);
+    let canvas = Canvas::new();
+    let (_gate, id) = p.canvas(&canvas);
+    // The canvas gate's loop and rule, with the decision put between the two.
+    let gate = preck_broker::gate(
+        &p.record,
+        "canvas",
+        canvas.sender.clone(),
+        |record, message| {
+            let message = canvas_rule(record, message);
+            for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+                record.refuse("test", "test", "on purpose".to_owned());
+            }
+            message
+        },
+    );
+    gate.send((
+        id,
+        CanvasCommand::ProcessBatchMessages(vec![CanvasCommand::Destroy]),
+    ))
+    .expect("the gate is there");
+    wait_until("the canvas to go", || !canvas.live(id.0));
+    assert_eq!(p.record.canvases_held(), 0);
+    assert_eq!(canvas.bogus(), 0);
 }

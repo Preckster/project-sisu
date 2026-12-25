@@ -20,15 +20,54 @@
 //! [`crate::answers`]): the threads that answer behind a gate (the constellation, the network,
 //! storage, the fonts, painting, WebGL, the canvas) never wait for a process that does not read.
 
+use std::any::Any;
 use std::sync::Arc;
 use std::thread;
 
+use net_traits::CoreResourceMsg;
 use net_traits::blob_url_store::BlobUrlTransferGuard;
+use preck_media::MediaProcessRequest;
+use profile_traits::mem;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericSender};
+use servo_canvas_traits::canvas::{CanvasCommand, CanvasMsg};
+use servo_canvas_traits::webgl::WebGLMsg;
 
 use crate::answers::PROCESS_HAS_ENDED;
 use crate::record::ProcessRecord;
+
+/// Whether `message`, once its rule has passed it, has to reach its target even from a process
+/// that has broken the rules since (#1334): the rule has taken something off the record, so the
+/// clean-up at the end of the process no longer knows of it, and whoever holds it would keep it.
+/// **A rule that takes something off the record names its message here** (painting has its own
+/// look, in `paint.rs`).
+fn gives_back(message: &dyn Any) -> bool {
+    if let Some((_, command)) = message.downcast_ref::<CanvasMsg>() {
+        return match command {
+            CanvasCommand::ProcessBatchMessages(commands) => commands
+                .iter()
+                .any(|command| matches!(command, CanvasCommand::Destroy)),
+            command => matches!(command, CanvasCommand::Destroy),
+        };
+    }
+    matches!(
+        message.downcast_ref::<CoreResourceMsg>(),
+        Some(
+            CoreResourceMsg::RevokeTokenForFile(..) |
+                CoreResourceMsg::RemoveCookieListener(..) |
+                CoreResourceMsg::RemoveHistoryStates(..)
+        )
+    ) || matches!(
+        message.downcast_ref::<WebGLMsg>(),
+        Some(WebGLMsg::RemoveContext(..))
+    ) || matches!(
+        message.downcast_ref::<mem::ProfilerMsg>(),
+        Some(mem::ProfilerMsg::UnregisterReporter(..))
+    ) || matches!(
+        message.downcast_ref::<MediaProcessRequest>(),
+        Some(MediaProcessRequest::Lost { .. })
+    )
+}
 
 /// Make a channel for the content process that `record` stands for. What a content process sends
 /// into the returned sender goes through `rule`, on a thread of its own, and then into `target`.
@@ -375,7 +414,7 @@ where
                     continue;
                 };
                 // The rule may have waited, or have counted the last refusal itself.
-                if record.broke_the_rules() {
+                if record.broke_the_rules() && !gives_back(&message) {
                     continue;
                 }
                 // The message is written again to be passed on. A claim on a blob URL in it is

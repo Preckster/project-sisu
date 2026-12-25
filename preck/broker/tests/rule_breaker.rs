@@ -20,27 +20,39 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use embedder_traits::{ConsoleLogLevel, EmbedderMsg, EventLoopWaker};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder};
-use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
-use paint_api::PaintMessage;
+use net_traits::{
+    BlobTokenRevocationRequest, CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads,
+};
+use paint_api::{ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Pages};
 use preck_broker::profilers::namespace_gate_at;
 use preck_broker::{
     MOST_REFUSALS_IN_WINDOW, NamespaceRate, ProcessRecord, admit, admit_namespace_requests,
     admit_paint, admit_resource_threads, gate,
 };
+use preck_media::MediaProcessRequest;
+use profile_traits::mem;
+use serde::{Deserialize, Serialize};
 use servo_base::Epoch;
-use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, channel};
-use servo_base::id::{
-    BrowsingContextId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId,
-    PipelineNamespaceRequest, WebViewId,
+use servo_base::generic_channel::{
+    GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, channel,
 };
+use servo_base::id::{
+    BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespace,
+    PipelineNamespaceId, PipelineNamespaceRequest, WebViewId,
+};
+use servo_canvas_traits::canvas::{CanvasCommand, CanvasId};
+use servo_canvas_traits::webgl::{WebGLContextId, WebGLMsg};
 use servo_config::opts::{self, Opts};
 use servo_constellation_traits::ScriptToConstellationMessage as M;
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
-use webrender_api::IdNamespace;
+use uuid::Uuid;
+use webrender_api::{
+    FontKey, IdNamespace, ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey,
+};
 
 const LONG: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_millis(500);
@@ -117,6 +129,86 @@ fn a_gate_drops_what_a_rule_breaker_sends() {
     assert_eq!(port.try_recv_timeout(LONG).ok(), Some(3));
 }
 
+/// Whether `message` reaches its target when the decision falls while its rule runs.
+fn passes_though_decided_during_the_rule<T>(message: T) -> bool
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    let (record, ..) = process();
+    let (target, port) = channel::<T>().expect("a channel");
+    let (ruled, has_ruled) = bounded(1);
+    let gate = gate(&record, "test", target, move |record, message| {
+        break_the_rules(record);
+        let _ = ruled.send(());
+        Some(message)
+    });
+    gate.send(message).expect("sending");
+    has_ruled.recv_timeout(LONG).expect("the rule");
+    port.try_recv_timeout(SHORT).is_ok()
+}
+
+/// What a rule has taken off the record reaches its target all the same, or the first process
+/// would keep it after the process has ended. Other messages of the same channels do not.
+#[test]
+fn a_gate_passes_what_gives_something_back() {
+    // For the numbers of the cookie listener and the history state.
+    process();
+    let canvas = |command| (CanvasId(1), command);
+    let batch = |last| {
+        canvas(CanvasCommand::ProcessBatchMessages(vec![
+            CanvasCommand::PopClips(0),
+            last,
+        ]))
+    };
+    assert!(passes_though_decided_during_the_rule(canvas(
+        CanvasCommand::Destroy
+    )));
+    assert!(passes_though_decided_during_the_rule(batch(
+        CanvasCommand::Destroy
+    )));
+    assert!(!passes_though_decided_during_the_rule(canvas(
+        CanvasCommand::PopClips(0)
+    )));
+    assert!(!passes_though_decided_during_the_rule(batch(
+        CanvasCommand::PopClips(0)
+    )));
+
+    assert!(passes_though_decided_during_the_rule(
+        WebGLMsg::RemoveContext(WebGLContextId(1))
+    ));
+    assert!(!passes_though_decided_during_the_rule(WebGLMsg::Exit));
+
+    assert!(passes_though_decided_during_the_rule(
+        mem::ProfilerMsg::UnregisterReporter("a reporter".to_owned())
+    ));
+    assert!(!passes_though_decided_during_the_rule(
+        mem::ProfilerMsg::Exit
+    ));
+
+    assert!(passes_though_decided_during_the_rule(
+        CoreResourceMsg::RevokeTokenForFile(BlobTokenRevocationRequest {
+            blob_id: Uuid::new_v4(),
+            token: Uuid::new_v4(),
+        })
+    ));
+    assert!(passes_though_decided_during_the_rule(
+        CoreResourceMsg::RemoveCookieListener(CookieStoreId::new())
+    ));
+    assert!(passes_though_decided_during_the_rule(
+        CoreResourceMsg::RemoveHistoryStates(vec![HistoryStateId::new()])
+    ));
+    assert!(!passes_though_decided_during_the_rule(
+        CoreResourceMsg::SetHistoryState(HistoryStateId::new(), Vec::new())
+    ));
+
+    assert!(passes_though_decided_during_the_rule(
+        MediaProcessRequest::Lost {
+            event_loop: None,
+            number: 1,
+        }
+    ));
+}
+
 /// A message whose own rule counts the last refusal and lets it go on is dropped too.
 #[test]
 fn a_gate_drops_the_message_that_its_rule_found_the_last_fault_in() {
@@ -135,7 +227,7 @@ fn a_gate_drops_the_message_that_its_rule_found_the_last_fault_in() {
 #[test]
 fn the_network_gate_drops_what_a_rule_breaker_sends() {
     for broke in [false, true] {
-        let (record, _, webview) = process();
+        let (record, page, webview) = process();
         let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
         let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
         if broke {
@@ -148,6 +240,7 @@ fn the_network_gate_drops_what_a_rule_breaker_sends() {
                 Referrer::NoReferrer,
             )
             .origin(own().origin())
+            .pipeline_id(Some(page))
         };
         let mut keepalive = builder();
         keepalive.keep_alive = true;
@@ -224,6 +317,70 @@ fn painting_drops_what_a_rule_breaker_sent_and_still_sends() {
     assert_eq!(answer.recv_timeout(SHORT * 4), Ok(None));
     release.send(()).expect("releasing");
     assert_eq!(next(SHORT), None);
+}
+
+/// Painting, too, hears of what gives something back: the deletion of fonts and images that
+/// passed the rule before the decision. Of an update of images only the deletions go on.
+#[test]
+fn painting_passes_what_gives_something_back() {
+    let (record, _, webview) = process();
+    let painter = PainterId::from(webview);
+    let (painting, port) = unbounded();
+    let (held, is_held) = bounded(16);
+    let (release, released) = bounded(16);
+    let waker = HoldsTheGate {
+        held,
+        release: released,
+    };
+    let api = admit_paint(&record, painting, Box::new(waker));
+    let next = |wait| port.recv_timeout(wait).ok().and_then(Result::ok);
+    let image = |number| {
+        let key = ImageKey(IdNamespace(3), number);
+        let asking = api.clone();
+        let (answered, answer) = bounded(1);
+        thread::spawn(move || answered.send(asking.generate_image_key_blocking(webview)));
+        let Some(PaintMessage::GenerateImageKey(_, reply)) = next(LONG) else {
+            panic!("a request for a key");
+        };
+        reply.send(key).expect("the answer");
+        assert_eq!(answer.recv_timeout(LONG), Ok(Some(key)));
+        is_held.recv_timeout(LONG).expect("the gate's thread");
+        release.send(()).expect("releasing");
+        key
+    };
+    let add = |key| {
+        let descriptor =
+            ImageDescriptor::new(1, 1, ImageFormat::BGRA8, ImageDescriptorFlags::empty());
+        let data = SerializableImageData::Raw(GenericSharedMemory::from_bytes(&[0; 4]));
+        ImageUpdate::AddImage(key, descriptor, data, false)
+    };
+    let (first, second) = (image(1), image(2));
+
+    api.update_images(painter, [add(first)].into());
+    assert!(matches!(next(LONG), Some(PaintMessage::UpdateImages(..))));
+    is_held.recv_timeout(LONG).expect("the gate's thread");
+    // These pass the rule and wait for the gate's thread.
+    api.update_images(
+        painter,
+        [add(second), ImageUpdate::DeleteImage(first)]
+            .into_iter()
+            .collect(),
+    );
+    api.remove_unused_font_resources(painter, vec![FontKey(IdNamespace(3), 5)], Vec::new());
+    thread::sleep(SHORT);
+    break_the_rules(&record);
+    release.send(()).expect("releasing");
+
+    let Some(PaintMessage::UpdateImages(_, updates)) = next(LONG) else {
+        panic!("the deletion of the image");
+    };
+    assert!(matches!(
+        updates.as_slice(),
+        [ImageUpdate::DeleteImage(key)] if *key == first
+    ));
+    is_held.recv_timeout(LONG).expect("the gate's thread");
+    release.send(()).expect("releasing");
+    assert!(matches!(next(LONG), Some(PaintMessage::RemoveFonts(..))));
 }
 
 fn request_namespace(
