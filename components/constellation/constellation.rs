@@ -2339,6 +2339,12 @@ where
                     .get(&browsing_context_id)
                     .is_some_and(|context| context.parent_pipeline_id == Some(source_pipeline_id))
                 {
+                    self.count_left_out_sandboxing_flags(
+                        source_pipeline_id,
+                        "SetFrameTargetSnapshotParams",
+                        target_snapshot_params.sandboxing_flags,
+                        self.sandboxing_flags_of(source_pipeline_id),
+                    );
                     self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
                 }
             },
@@ -5054,6 +5060,12 @@ where
             frame_request,
             ..
         } = load_info.info;
+        self.count_left_out_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptLoadedURLInIFrame",
+            target_snapshot_params.sandboxing_flags,
+            self.sandboxing_flags_of(parent_pipeline_id),
+        );
 
         // The gate dropped what it could. A message that passed it just before the page was
         // asked to close is dropped here (check 50).
@@ -5206,6 +5218,12 @@ where
             target_snapshot_params,
             ..
         } = load_info.info;
+        self.count_left_out_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptNewIFrame",
+            target_snapshot_params.sandboxing_flags,
+            self.sandboxing_flags_of(parent_pipeline_id),
+        );
 
         if self.was_asked_to_close(parent_pipeline_id) {
             return;
@@ -5351,6 +5369,35 @@ where
             .map(|pipeline| pipeline.sandboxing_flags)
     }
 
+    /// Counts against the process of `page` a statement in `message` that leaves out flags of
+    /// `floor`, which `page` passes on: an honest process never has fewer to state. What is
+    /// left out is added where the statement is used (`sandbox_limits.rs`).
+    fn count_left_out_sandboxing_flags(
+        &self,
+        page: PipelineId,
+        message: &'static str,
+        stated: SandboxingFlagSet,
+        floor: Option<SandboxingFlagSet>,
+    ) {
+        let Some(floor) = floor.filter(|floor| !stated.contains(*floor)) else {
+            return;
+        };
+        let reason = format!(
+            "it left out sandboxing flags of its page {page} ({:?}), which were kept",
+            floor.difference(stated)
+        );
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = self
+            .pipelines
+            .get(&page)
+            .and_then(|pipeline| pipeline.event_loop.process_record())
+        {
+            record.refuse(preck_broker::constellation::CHANNEL, message, reason);
+            return;
+        }
+        warn!("{message}: {reason}");
+    }
+
     fn set_target_snapshot_params(
         &mut self,
         browsing_context_id: BrowsingContextId,
@@ -5447,6 +5494,15 @@ where
             opener_webview_id,
             new_webview_id,
             new_pipeline_id,
+        );
+        self.count_left_out_sandboxing_flags(
+            opener_pipeline_id,
+            "CreateAuxiliaryWebView",
+            load_data.creation_sandboxing_flag_set,
+            // What the opener passes on: nothing, if its windows leave the sandbox.
+            self.sandboxing_flags_of(opener_pipeline_id).map(|flags| {
+                sandbox_limits::of_auxiliary_window(Some(flags), SandboxingFlagSet::empty())
+            }),
         );
         // The window's popup sandboxing flag set, which it keeps whatever it loads. The
         // opener's process states it, and cannot state less than the opener passes on.
