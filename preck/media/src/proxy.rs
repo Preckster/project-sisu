@@ -245,7 +245,16 @@ impl Connection {
             Event::EnoughData => PlayerEvent::EnoughData,
             Event::Error(text) => PlayerEvent::Error(text),
             Event::MetadataUpdated(metadata) => {
-                proxy.local().duration = metadata.duration;
+                let mut local = proxy.local();
+                local.duration = metadata.duration;
+                // The element asks at once what it can seek in, and a short clip ends before
+                // the first `Buffered` message (issue #1270). This is what the player answers.
+                if metadata.is_seekable &&
+                    let Some(duration) = metadata.duration
+                {
+                    local.seekable = vec![(0., duration.as_secs_f64())];
+                }
+                drop(local);
                 PlayerEvent::MetadataUpdated(metadata)
             },
             Event::DurationChanged(duration) => {

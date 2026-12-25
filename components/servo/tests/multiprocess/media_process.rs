@@ -85,11 +85,11 @@ fn memory_files(process: u32) -> std::collections::BTreeSet<u64> {
 
 /// A page that can play a clip, in a locked-down content process whose players run in a media
 /// process.
-struct MediaPage {
-    servo_test: ServoTest,
-    webview: WebView,
-    delegate: Rc<WebViewDelegateImpl>,
-    server: Server,
+pub(super) struct MediaPage {
+    pub(super) servo_test: ServoTest,
+    pub(super) webview: WebView,
+    pub(super) delegate: Rc<WebViewDelegateImpl>,
+    pub(super) server: Server,
     /// The address of the page.
     url: Url,
     /// Where the content processes write down their process ids.
@@ -102,7 +102,7 @@ fn media_page() -> MediaPage {
 
 /// [`media_page`], with the element that the first process plays the sound on. Without a
 /// media process the content process plays the clip itself, and is not locked down.
-fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
+pub(super) fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
     let list = PathBuf::from(
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
             .expect("The test program should have been started with a list of content processes"),
@@ -131,6 +131,11 @@ fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/movie_5.webm"),
     )
     .expect("The clip should be read");
+    // 0.1 s long: the whole of it arrives in one piece.
+    let short_clip = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/2x2-green.webm"),
+    )
+    .expect("The short clip should be read");
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
@@ -148,6 +153,7 @@ fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             let (kind, body) = match request.uri().path() {
                 "/clip.webm" => ("video/webm", clip.clone()),
+                "/short.webm" => ("video/webm", short_clip.clone()),
                 _ => ("text/html", PAGE.as_bytes().to_vec()),
             };
             response
