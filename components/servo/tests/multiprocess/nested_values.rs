@@ -78,9 +78,13 @@ run().then(
 );
 </script>"#;
 
-/// A script whose result is `count` arrays inside one another.
+/// A script whose result is `count` arrays inside one another. It is run more than once on one
+/// page, so it declares nothing there.
 fn nested_arrays(count: usize) -> String {
-    format!("let value = []; for (let i = 1; i < {count}; i++) {{ value = [value]; }} value")
+    format!(
+        "(() => {{ let value = []; for (let i = 1; i < {count}; i++) {{ value = [value]; }} \
+         return value; }})()"
+    )
 }
 
 fn arrays_in(mut value: &JSValue) -> usize {
