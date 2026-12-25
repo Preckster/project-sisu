@@ -383,9 +383,9 @@ pub enum SessionHistoryDiff {
     /// `replaceState` gives it one.
     Hash {
         pipeline_reloader: NeedsToReload,
-        old_history_state: Option<HistoryStateId>,
+        old_history_state: Option<SavedHistoryState>,
         old_url: ServoUrl,
-        new_history_state: Option<HistoryStateId>,
+        new_history_state: Option<SavedHistoryState>,
         new_url: ServoUrl,
     },
 }
