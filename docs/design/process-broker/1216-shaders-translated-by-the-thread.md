@@ -33,14 +33,14 @@ The figures speak for the first one.
 
 ## What it costs
 
-Measured with an optimised build on a machine with 32 cores, with other work beside it, and with Mesa's software renderer:
+Measured with an optimised build on a machine with 32 cores, with other work beside it, and with Mesa's software renderer, whose cache of finished shaders was off:
 
 | | Shaders | Translation, all | Translation, one shader (middle, longest) | The driver, all |
 | --- | --- | --- | --- | --- |
-| A page of three.js r188 with 64 programs: 16 materials, lights, shadows, fog | 128, of 34 KB on average | 0.43 s | 1.7 ms, 14 ms | 1.4 s to compile and link |
-| The shaders of the conformance tests | 1,139, of less than 1 KB | 0.29 s | 0.2 ms, 3.4 ms | 0.42 s to compile |
+| A page of three.js r188 with 64 programs: 16 materials, lights, shadows, fog | 128, of 34 KB on average | 0.44 s | 1.7 ms, 14 ms | 1.4 s to compile and link |
+| The shaders of the conformance tests | 1,139, of less than 1 KB | 0.31 s | 0.2 ms, 3.4 ms | 0.46 s to compile |
 
-* **The thread does this work in addition**, before each compile. For the page of three.js that is 3.4 ms for each shader, and less than a third of what the driver takes there. Mesa kept some of its results from an earlier run on its disk, so without them the driver's part is larger.
+* **The thread does this work in addition**, before each compile. For the page of three.js that is 3.4 ms for each shader, and less than a third of what the driver takes there.
 * **The page does not wait longer for its answers about a shader.** They still come from the script. It waits for the thread when it links a program, as before.
 * **The other pages wait too**, because they share the thread, as they already do for the driver's compiler.
 * The command carries the page's source instead of the translation. For three.js it is four times as long, because of its comments and of functions that the shader does not use.
@@ -62,8 +62,11 @@ Taken out once, and a test failed each time:
 * **The protections:** the limit for an index; a first value for a local variable, for an output and for `gl_Position`.
 * **What the shader is translated for:** version 4.30 instead of 3.30; 3.30 for a driver that has less; the kind of the shader; each of the three extensions.
 * **The thread:** the sender's text goes to the driver; shaders that are gone are kept, or all are forgotten.
-* **The script:** it sends its translation instead of the source.
+* **The script:** it sends its translation instead of the source; it does not say which extensions are enabled.
 
 ## Conformance tests
 
-CONFORMANCE
+891 pages of WebGL 1 and 2, in an optimised build with Mesa's software renderer, without the change and with it. All of the 46,889 results are the same, but for those of two pages:
+
+* **`out-of-bounds-uniform-array-access.html` ran out of time with the change.** It needs 9.3 of its 10 seconds without the change, for thousands of draws with one program. Repeated ten times each on a machine with other work, it passed every time with the change and ran out of time every time without it, so the load of the machine decides.
+* **`vertex-array-object-and-disabled-attributes.html`** (WebGL 2): the browser stopped answering before the page's script wrote its first line, and so before its first shader. It passed in ten repeats with the change. The cause is not known.

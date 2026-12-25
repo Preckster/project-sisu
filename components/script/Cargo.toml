@@ -189,5 +189,3 @@ webrender_api = { workspace = true }
 webxr-api = { workspace = true, optional = true }
 xml5ever = { workspace = true }
 xpath = { workspace = true }
-
-[target.'cfg(not(target_os = "ios"))'.dependencies]
