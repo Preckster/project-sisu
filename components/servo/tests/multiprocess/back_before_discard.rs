@@ -177,6 +177,8 @@ fn test_address_before_the_left_page_is_discarded_in_several_processes() {
     let tab = went_back(&servo_test, port);
     tab.load(address("127.0.0.1", port, "/other"));
     wait_for_page(&servo_test, &tab, "other");
+    // Nothing is loaded again while another page is on its way here.
+    assert_eq!(server.count("/first"), 1);
     tab.go_back(1);
     wait_until(&servo_test, "another request", || {
         server.count("/first") >= 2
