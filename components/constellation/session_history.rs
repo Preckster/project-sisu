@@ -126,42 +126,38 @@ impl JointSessionHistory {
 
         // The entry shown is between the two lists, and both end next to it. So the last past
         // diff of this document leads to that entry, and the last future one leads from it.
-        match self.past.iter_mut().rev().find(of_this_document) {
-            Some(
-                SessionHistoryDiff::Pipeline {
-                    new_history_state_id,
-                    new_url,
-                    ..
-                } |
-                SessionHistoryDiff::Hash {
-                    new_history_state_id,
-                    new_url,
-                    ..
-                },
-            ) => {
-                *new_history_state_id = history_state_id;
-                *new_url = url.clone();
+        if let Some(
+            SessionHistoryDiff::Pipeline {
+                new_history_state_id,
+                new_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                new_history_state_id,
+                new_url,
+                ..
             },
-            _ => {},
+        ) = self.past.iter_mut().rev().find(of_this_document)
+        {
+            *new_history_state_id = history_state_id;
+            *new_url = url.clone();
         }
 
-        match self.future.iter_mut().rev().find(of_this_document) {
-            Some(
-                SessionHistoryDiff::Pipeline {
-                    old_history_state_id,
-                    old_url,
-                    ..
-                } |
-                SessionHistoryDiff::Hash {
-                    old_history_state_id,
-                    old_url,
-                    ..
-                },
-            ) => {
-                *old_history_state_id = history_state_id;
-                *old_url = url;
+        if let Some(
+            SessionHistoryDiff::Pipeline {
+                old_history_state_id,
+                old_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                old_history_state_id,
+                old_url,
+                ..
             },
-            _ => {},
+        ) = self.future.iter_mut().rev().find(of_this_document)
+        {
+            *old_history_state_id = history_state_id;
+            *old_url = url;
         }
     }
 
