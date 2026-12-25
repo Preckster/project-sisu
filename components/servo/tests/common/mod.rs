@@ -196,7 +196,13 @@ impl WebViewDelegate for WebViewDelegateImpl {
         self.middle_presses.set(self.middle_presses.get() + 1);
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: url::Url, document_url: url::Url) {
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: url::Url,
+        document_url: url::Url,
+        _link: servo::LinkLoad,
+    ) {
         self.middle_links.borrow_mut().push((url, document_url));
     }
 

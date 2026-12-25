@@ -33,12 +33,12 @@ use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
-    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PermissionSource, PixelFormat, PrefValue, Preferences, RefreshDriver,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewId, WheelDelta, WheelEvent, WheelMode,
+    InputMethodType, JSValue, KeyboardEvent, LinkLoad, LoadStatus, Modifiers, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts,
+    PermissionFeature, PermissionRequest, PermissionSource, PixelFormat, PrefValue, Preferences,
+    RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -207,7 +207,7 @@ struct Shared {
     middle_press: Cell<Option<u64>>,
     /// The links that were clicked with the middle button and that the window has not opened,
     /// each with the address of the document that holds it.
-    middle_links: RefCell<Vec<(Url, Url)>>,
+    middle_links: RefCell<Vec<(Url, Url, LinkLoad)>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -715,8 +715,17 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: Url, document_url: Url) {
-        self.0.middle_links.borrow_mut().push((url, document_url));
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: Url,
+        document_url: Url,
+        link: LinkLoad,
+    ) {
+        self.0
+            .middle_links
+            .borrow_mut()
+            .push((url, document_url, link));
         self.0.changed();
     }
 
@@ -1313,7 +1322,7 @@ impl Engine {
         };
         engine.set_less_motion(less_motion);
         limit::step("making the first page");
-        let first = engine.make_view(url);
+        let first = engine.make_view(url, None);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
@@ -1336,10 +1345,14 @@ impl Engine {
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
-    fn make_view(&self, url: Url) -> View {
+    fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
         let shared = Rc::new(Shared::default());
         shared.requested.borrow_mut().push(url.to_string());
-        let webview = WebViewBuilder::new(&self.servo, self.context.clone())
+        let mut builder = WebViewBuilder::new(&self.servo, self.context.clone());
+        if let Some(link) = link {
+            builder = builder.opened_by_link(link);
+        }
+        let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale.get()))
             .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
@@ -1379,7 +1392,16 @@ impl Engine {
     /// engine does to keep sites apart (one process for each site, where it does so) is what it
     /// does for a tab; nothing here chooses.
     pub fn open_tab(&mut self, url: Url) -> usize {
-        let view = self.make_view(url);
+        self.add_view(url, None)
+    }
+
+    /// [`Engine::open_tab`] for a link of a page, with what [`Engine::take_middle_links`] gave.
+    pub fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> usize {
+        self.add_view(url, Some(link))
+    }
+
+    fn add_view(&mut self, url: Url, link: Option<LinkLoad>) -> usize {
+        let view = self.make_view(url, link);
         self.views.push(view);
         self.views.len() - 1
     }
@@ -1875,7 +1897,7 @@ impl Engine {
 
     /// The links that were clicked with the middle button in the shown tab, each with the
     /// address of the document that it was in. Those of the other tabs are dropped.
-    pub fn take_middle_links(&self) -> Vec<(Url, Url)> {
+    pub fn take_middle_links(&self) -> Vec<(Url, Url, LinkLoad)> {
         let mut shown = Vec::new();
         for (index, view) in self.views.iter().enumerate() {
             let links = view.shared.middle_links.take();

@@ -31,6 +31,10 @@ concurrency:
   group: style-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   style:
     name: Style
@@ -134,6 +138,10 @@ jobs:
       - name: Tests of the check of a release's tag (etc/ci/check_release_version.py)
         run: python3 etc/ci/check_release_version.py --self-test
 
+      # What a release build runs so that no legal text is still to be written (issue #553).
+      - name: Tests of the check of the legal texts (etc/ci/check_legal_texts.py)
+        run: python3 etc/ci/check_legal_texts.py --self-test
+
       # What names the tests that passed only on a retry in the two build workflows (issue #879).
       - name: Tests of the list of retried tests (etc/ci/flaky_tests.py)
         run: python3 etc/ci/flaky_tests.py --self-test
@@ -229,6 +237,9 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component rustfmt
           cargo --version
           cargo fmt --version
+
+      - name: Fetch the crates, tried twice (etc/ci/cargo_fetch.py)
+        run: python3 etc/ci/cargo_fetch.py
 
       - name: Tidy and formatting (./mach test-tidy)
         run: ./mach test-tidy --no-progress --all
