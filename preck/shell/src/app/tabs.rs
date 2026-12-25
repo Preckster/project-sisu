@@ -351,8 +351,9 @@ impl App {
             tasks.push(self.open_in_front(address));
         }
         tasks.push(
-            window::oldest()
-                .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
+            self.window_task(|id| {
+                Task::batch([window::minimize(id, false), window::gain_focus(id)])
+            }),
         );
         Task::batch(tasks)
     }

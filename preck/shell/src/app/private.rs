@@ -22,7 +22,7 @@ impl App {
             self.close_question = Some(Stop::default());
             return Task::none();
         }
-        exit()
+        self.window_task(window::close)
     }
 
     pub(super) fn asks_before_close(&self) -> bool {
@@ -39,7 +39,7 @@ impl App {
         match answer {
             Stop::Keep => Task::none(),
             // What is downloading is cancelled as the window goes (`forget_private_session`).
-            Stop::Cancel => exit(),
+            Stop::Cancel => self.window_task(window::close),
         }
     }
 
@@ -70,6 +70,9 @@ impl App {
         self.site.forget_private();
         self.program.zoom.forget_private();
         self.program.answers.forget_private();
+        if let Some(engine) = &self.engine {
+            engine.forget_private_at_close();
+        }
     }
 
     /// The question over the whole window, which takes every press.

@@ -112,7 +112,8 @@ pub enum PaintMessage {
     /// WebRender has produced a new frame. This message informs `Paint` that
     /// the frame is ready. It contains a bool to indicate if it needs to composite, the
     /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-    NewWebRenderFrameReady(PainterId, DocumentId, bool),
+    /// The last is the number of the painter's WebRender instance, one higher at each renewal.
+    NewWebRenderFrameReady(PainterId, DocumentId, bool, u32),
     /// Script or the Constellation is notifying the renderer that a Pipeline has finished
     /// shutting down. The renderer will not discard the Pipeline until both report that
     /// they have fully shut it down, to avoid recreating it due to any subsequent
@@ -300,19 +301,23 @@ impl CrossProcessPaintApi {
     /// with the message itself (`docs/design/process-broker.md`). The rule is also given what
     /// cannot be read, to refuse it; an error that it returns is not passed on.
     ///
-    /// `group` is the process's own on the router (issue #645).
-    pub fn new_checked<R>(
+    /// `group` is the process's own on the router (issue #645). What `watch` returns is held
+    /// while the router runs the callback, so that its drop sees a panic in it (issue #917).
+    pub fn new_checked<R, W, G>(
         sender: Sender<Result<PaintMessage, SendError>>,
         waker: Box<dyn EventLoopWaker>,
         group: RouterGroup,
+        watch: W,
         mut rule: R,
     ) -> Result<Self, SendError>
     where
         R: FnMut(Result<PaintMessage, SendError>) -> Option<PaintMessage> + Send + 'static,
+        W: Fn() -> G + Send + 'static,
     {
         let callback = GenericCallback::new_in_group(
             group,
             move |message: Result<PaintMessage, SendError>| {
+                let _watch = watch();
                 let Some(message) = rule(message) else {
                     return;
                 };

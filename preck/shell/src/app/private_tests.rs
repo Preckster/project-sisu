@@ -124,6 +124,11 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
     assert!(private.settings_facts().private);
     assert!(!ordinary.settings_facts().private);
 
+    // "New window" from a private window opens an ordinary one (rule WN1).
+    let (new, _) = private.another();
+    assert_eq!(new.kind, WindowKind::Ordinary);
+    drop(new);
+
     // A second private window does not end the session; the last one does.
     let second = private_window(&ordinary);
     drop(private);
@@ -487,7 +492,7 @@ fn one_run() {
     assert!(range.starts_with("bytes="), "{range}");
 
     // Closing the last private window while it arrives asks first (rule PV5).
-    let _ = app.request_close();
+    let _ = app.run(crate::commands::Command::CloseWindow);
     assert_eq!(app.close_question, Some(Stop::Keep));
     let tree = access::build(&app.access_state(), &Layout::default());
     assert_eq!(tree.focus, access::CLOSE_KEEP);

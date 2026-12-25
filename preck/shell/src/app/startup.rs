@@ -133,6 +133,56 @@ impl App {
         )
     }
 
+    /// The window that the command "New window" opens from this one (rule WN1): one tab on the
+    /// new tab page with the cursor in the address field, at the size of this window, over the
+    /// same profile and the same Servo.
+    pub(super) fn another(&self) -> (App, Task<Message>) {
+        let mut options = self.options.for_another_window();
+        options.size = (
+            self.window_width.round().max(1.0) as u32,
+            self.window_height.round().max(1.0) as u32,
+        );
+        // "New window" opens an ordinary one, from a private window too (rule WN1).
+        let mut app = App::window_as(
+            self.program.clone(),
+            options,
+            self.system,
+            WindowKind::Ordinary,
+        );
+        app.less_motion = self.less_motion;
+        app.keyboard_cues = self.keyboard_cues;
+        app.kept_said = None;
+        app.restyle();
+        let opened = start_page::open(StartPage::NewTab);
+        let tab = app.tabs.active_mut();
+        tab.content = Content::Start(StartPage::NewTab);
+        tab.address = opened.address;
+        let url = opened
+            .load
+            .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"));
+        let size = first_page_size(app.options.size, app.text_scale);
+        match self
+            .engine
+            .as_ref()
+            .map(|engine| engine.another_window(size, app.text_scale, url))
+        {
+            Some(Ok(engine)) => {
+                app.engine = Some(engine);
+                app.apply_zoom();
+                app.apply_source();
+                app.apply_place();
+            },
+            Some(Err(error)) => {
+                eprintln!("preck-shell: {error}");
+                app.problem = Some(error.to_string());
+            },
+            // Only in the tests, which run without an engine.
+            None => {},
+        }
+        let focus = app.set_focus(Focus::Address);
+        (app, focus)
+    }
+
     /// The window as it is before its engine starts, and what the engine is to be given of the
     /// content blocker. The tests of the window's wiring start here.
     #[cfg(test)]
@@ -179,9 +229,14 @@ impl App {
         history.keeping = settings_window::keeps_history(&loaded.borrow().profile, &context);
         let history_store = options.profile.as_deref().map(HistoryStore::new);
         let settings_seen = loaded.borrow().changes;
+        let applied = loaded.borrow().profile.clone();
         let mut app = App {
             kind,
             close_question: None,
+            focused: true,
+            shown: false,
+            wants_window: false,
+            applied,
             bookmarks,
             bookmarks_items: Vec::new(),
             bookmarks_store,

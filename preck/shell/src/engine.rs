@@ -1202,33 +1202,17 @@ impl View {
     }
 }
 
-/// Servo, with the pages of the window in it: one for each tab, all drawn into one rendering
-/// context, of which one is shown. Every call that does not name a tab is about the shown one.
-pub struct Engine {
-    /// See [`Shared::proxy_password`].
-    proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
-    // The pages go before the engine and the context, so that they are dropped first.
-    views: Vec<View>,
-    /// The number of the page that is shown.
-    active: usize,
+/// What the engines of all windows share: Servo itself, of which a process has one, and with it
+/// cookies, storage, the cache and the preferences (rule WN2 of `docs/design/ux/windows.md`).
+pub struct Core {
     servo: Servo,
-    context: Rc<SoftwareRenderingContext>,
     blocker: Option<Hook>,
     /// The blocker as private pages have it: with what was chosen in private windows.
-    private_blocker: Option<Hook>,
-    /// The kind of the pages that are made from now on.
-    kind: WindowKind,
+    private_blocker: RefCell<Option<Hook>>,
     /// The pages of the tabs that have been closed, for the blocker.
     closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
     /// Whether the engine draws no more: the window says that it has to be started again.
     drawing_stopped: Rc<Cell<bool>>,
-    /// What every page is given when it is made: the scale, the zoom, and whether the page of the
-    /// window has the keyboard.
-    scale: Cell<f32>,
-    zoom: Cell<f32>,
-    keyboard: Cell<bool>,
-    /// Whether the window is minimised: no page is shown then ([`Engine::set_minimised`]).
-    minimised: Cell<bool>,
     /// The place that pages that are allowed to know the location are told, for every page
     /// (`engine/location.rs`).
     place: location::SharedPlace,
@@ -1237,6 +1221,35 @@ pub struct Engine {
     source: location::SharedSource,
     backend: location::SharedBackend,
     wake: location::Wake,
+    /// The folder of what websites keep, where the window keeps it. The last field, so that it
+    /// is dropped after the engine has written its files.
+    websites: Option<websites::Websites>,
+}
+
+/// The pages of one window in Servo: one for each tab, all drawn into the window's rendering
+/// context, of which one is shown. Every call that does not name a tab is about the shown one.
+/// What every window shares is reached through [`Core`].
+pub struct Engine {
+    /// See [`Shared::proxy_password`].
+    proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
+    // The pages go before the engine and the context, so that they are dropped first.
+    views: Vec<View>,
+    /// The number of the page that is shown.
+    active: usize,
+    core: Rc<Core>,
+    context: Rc<SoftwareRenderingContext>,
+    /// What every page is given when it is made: the scale, the zoom, and whether the page of the
+    /// window has the keyboard.
+    scale: Cell<f32>,
+    zoom: Cell<f32>,
+    keyboard: Cell<bool>,
+    /// Whether the window is minimised: no page is shown then ([`Engine::set_minimised`]).
+    minimised: Cell<bool>,
+    /// The kind of the pages that are made from now on.
+    kind: WindowKind,
+    /// Set when the last private window goes: what is kept of closed private pages goes with
+    /// it (rule PV4).
+    forget_private: Cell<bool>,
     /// What times the pictures (issue #1224).
     clock: Clock,
     /// The pointer and the wheel, taken together for each picture.
@@ -1245,9 +1258,27 @@ pub struct Engine {
     gather_asked: Cell<Option<u64>>,
     /// A picture that was not drawn because the window is hidden is waited for.
     held: Arc<AtomicBool>,
-    /// The folder of what websites keep, where the window keeps it. The last field, so that it
-    /// is dropped after the engine has written its files.
-    websites: Option<websites::Websites>,
+}
+
+impl std::ops::Deref for Engine {
+    type Target = Core;
+
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
+
+/// A window that closes takes its pages with it. What they sent may still be on the way, so the
+/// blocker is told of each, as for a tab that is closed.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        for view in &self.views {
+            self.remember_closed(view);
+        }
+        if self.forget_private.get() {
+            self.closed.borrow_mut().forget_private();
+        }
+    }
 }
 
 /// The program that runs the pages, if they are to run in content processes. Unset: they run in
@@ -1484,38 +1515,73 @@ impl Engine {
             servo.set_preference(name, PrefValue::Bool(true));
         }
 
-        let mut engine = Engine {
-            proxy_password: Rc::default(),
-            views: Vec::new(),
-            active: 0,
+        let core = Rc::new(Core {
             servo,
-            context,
-            private_blocker: blocker.clone(),
+            private_blocker: RefCell::new(blocker.clone()),
             blocker,
-            kind: WindowKind::Ordinary,
             closed,
             drawing_stopped,
-            scale: Cell::new(scale),
-            zoom: Cell::new(1.0),
-            keyboard: Cell::new(true),
-            minimised: Cell::new(false),
             place: Rc::default(),
             source: Rc::default(),
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
+            websites,
+        });
+        let engine = Engine::over(core, context, clock, scale, 1.0);
+        engine.set_less_motion(less_motion);
+        limit::step("making the first page");
+        Ok(engine.with_first_page(url))
+    }
+
+    /// A window's part of the engine, with no page yet.
+    fn over(
+        core: Rc<Core>,
+        context: Rc<SoftwareRenderingContext>,
+        clock: Clock,
+        scale: f32,
+        zoom: f32,
+    ) -> Engine {
+        Engine {
+            proxy_password: Rc::default(),
+            views: Vec::new(),
+            active: 0,
+            core,
+            context,
+            scale: Cell::new(scale),
+            zoom: Cell::new(zoom),
+            keyboard: Cell::new(true),
+            minimised: Cell::new(false),
+            kind: WindowKind::Ordinary,
+            forget_private: Cell::new(false),
             clock,
             gather: RefCell::default(),
             gather_asked: Cell::new(None),
             held: Arc::default(),
-            websites,
-        };
-        engine.set_less_motion(less_motion);
-        limit::step("making the first page");
-        let first = engine.make_view(url, None);
-        // The first page is the one that is shown.
+        }
+    }
+
+    /// Makes the first page of a window, which is the one that is shown.
+    fn with_first_page(mut self, url: Url) -> Engine {
+        let first = self.make_view(url, None);
         first.webview.show();
-        engine.views.push(first);
-        Ok(engine)
+        self.views.push(first);
+        self
+    }
+
+    /// The engine of one more window: the same Servo, and so the same cookies, storage and
+    /// cache (rule WN2), with pages, a rendering context and a clock of its own. It starts with
+    /// one page, at `size` physical pixels, showing `url`.
+    pub fn another_window(
+        &self,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+    ) -> Result<Engine, EngineError> {
+        let clock = Clock::default();
+        let driver = Rc::new(Paced(clock.clone()));
+        let context = page_context(size, driver)?;
+        let engine = Engine::over(self.core.clone(), context, clock, scale, self.zoom.get());
+        Ok(engine.with_first_page(url))
     }
 
     /// Whether pages are told that the person wants less motion (the setting
@@ -1551,7 +1617,7 @@ impl Engine {
             .delegate(Rc::new(Delegate(
                 shared.clone(),
                 if self.kind.is_private() {
-                    self.private_blocker.clone()
+                    self.private_blocker.borrow().clone()
                 } else {
                     self.blocker.clone()
                 },
@@ -1580,8 +1646,14 @@ impl Engine {
     }
 
     /// The blocker of private pages: it lets go what was turned off in a private window.
-    pub fn set_private_blocker(&mut self, blocker: Option<Hook>) {
-        self.private_blocker = blocker;
+    pub fn set_private_blocker(&self, blocker: Option<Hook>) {
+        self.private_blocker.replace(blocker);
+    }
+
+    /// The last private window is going: what closed private pages left is
+    /// forgotten as this window's engine goes.
+    pub fn forget_private_at_close(&self) {
+        self.forget_private.set(true);
     }
 
     /// The kind of the pages that are opened from now on: a private page has the cookies,
@@ -1651,7 +1723,21 @@ impl Engine {
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.
         let view = self.views.remove(index);
-        // What it sent may still be on the way.
+        self.remember_closed(&view);
+        drop(view);
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.views.len() - 1);
+        if was_shown {
+            self.show_active();
+        }
+        true
+    }
+
+    /// Keeps what the blocker needs of a page that is going: what it sent may still be on the
+    /// way.
+    fn remember_closed(&self, view: &View) {
         if let Some(url) = view.webview.url() {
             self.closed.borrow_mut().remember(
                 view.webview.id(),
@@ -1664,15 +1750,6 @@ impl Engine {
                 Instant::now(),
             );
         }
-        drop(view);
-        if index < self.active {
-            self.active -= 1;
-        }
-        self.active = self.active.min(self.views.len() - 1);
-        if was_shown {
-            self.show_active();
-        }
-        true
     }
 
     /// Shows the page with this number, and hides the one that was shown. The page that is shown

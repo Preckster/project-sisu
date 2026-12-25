@@ -502,6 +502,8 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::NextTab |
         Command::PreviousTab |
         Command::ReopenTab |
+        Command::NewWindow |
+        Command::CloseWindow |
         Command::MoveTabLeft |
         Command::MoveTabRight |
         Command::GoToTab(_) |
@@ -779,6 +781,8 @@ impl State {
             Command::NextTab |
             Command::PreviousTab |
             Command::ReopenTab |
+            Command::NewWindow |
+            Command::CloseWindow |
             Command::MoveTabLeft |
             Command::MoveTabRight |
             Command::GoToTab(_) |

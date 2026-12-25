@@ -9,7 +9,7 @@ use std::fs::create_dir_all;
 use std::rc::Rc;
 #[cfg(feature = "webgl")]
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitflags::bitflags;
 use crossbeam_channel::Sender;
@@ -124,6 +124,9 @@ pub(crate) type PendingCallbacks = Rc<RefCell<Vec<Box<dyn FnOnce()>>>>;
 /// `Paint` and all of its contained structs should **never** block on the Constellation,
 /// because sometimes the Constellation blocks on us.
 pub struct Paint {
+    /// When graphics devices were lost, for all windows: they share a driver.
+    device_losses: RefCell<Vec<Instant>>,
+
     /// All of the [`Painters`] for this [`Paint`]. Each [`Painter`] handles painting to
     /// a single [`RenderingContext`].
     painters: Vec<Rc<RefCell<Painter>>>,
@@ -245,6 +248,7 @@ impl Paint {
         };
         Rc::new(RefCell::new(Paint {
             painters: Default::default(),
+            device_losses: Default::default(),
             pending_callbacks: Default::default(),
             drawing_stopped: Default::default(),
             paint_proxy: state.paint_proxy,
@@ -310,6 +314,38 @@ impl Paint {
         );
 
         painter_id
+    }
+
+    /// Puts the connection and adapter of a renewed context in place of the old ones, or
+    /// WebGL would open the old adapter again. Says whether there are any.
+    pub(crate) fn replace_surfman_details(
+        &self,
+        painter_id: PainterId,
+        rendering_context: &Rc<dyn RenderingContext>,
+    ) -> bool {
+        self.painter_surfman_details_map.remove(painter_id);
+        // The WebGL thread keeps a device for each painter.
+        #[cfg(feature = "webgl")]
+        if !self
+            .webgl_paint
+            .webgl_threads
+            .clear_painter_resources(painter_id)
+        {
+            warn!("Could not clear {painter_id:?} resources in WebGLThread");
+        }
+        let (Some(connection), Some(adapter)) =
+            (rendering_context.connection(), rendering_context.adapter())
+        else {
+            return false;
+        };
+        self.painter_surfman_details_map.insert(
+            painter_id,
+            PainterSurfmanDetails {
+                connection,
+                adapter,
+            },
+        );
+        true
     }
 
     fn remove_painter(&mut self, painter_id: PainterId) {
@@ -837,8 +873,17 @@ impl Paint {
         // when calling `handle_new_webrender_frame_ready`.
         let mut saw_webrender_frame_ready_for_painter = HashMap::new();
         messages.retain(|message| match message {
-            PaintMessage::NewWebRenderFrameReady(painter_id, _document_id, need_repaint) => {
-                if let Some(painter) = self.maybe_painter(*painter_id) {
+            PaintMessage::NewWebRenderFrameReady(
+                painter_id,
+                _document_id,
+                need_repaint,
+                generation,
+            ) => {
+                // A report of a WebRender that has been replaced counts for nothing.
+                if let Some(painter) = self
+                    .maybe_painter(*painter_id)
+                    .filter(|painter| painter.webrender_generation == *generation)
+                {
                     painter.decrement_pending_frames();
                     *saw_webrender_frame_ready_for_painter
                         .entry(*painter_id)
@@ -876,6 +921,13 @@ impl Paint {
 
         for painter in &self.painters {
             let mut painter = painter.borrow_mut();
+            if painter.take_renewal_due() {
+                if note_loss(&mut self.device_losses.borrow_mut(), Instant::now()) {
+                    painter.renew(self);
+                } else {
+                    warn!("The graphics device is lost too often to go on");
+                }
+            }
             if painter.notice_end_of_drawing() {
                 self.drawing_stopped.set(true);
             }
@@ -1040,7 +1092,7 @@ impl Paint {
         let painter_id = webview_id.into();
         let image_key = self.maybe_painter(painter_id).map_or_else(
             || ImageKey::new(painter_id.into(), 0),
-            |painter| painter.webrender_api.generate_image_key(),
+            |painter| painter.generate_image_key(),
         );
         let _ = result_sender.send(image_key);
     }
@@ -1061,7 +1113,7 @@ impl Paint {
             .map(|_| {
                 painter.as_ref().map_or_else(
                     || ImageKey::new(painter_id.into(), 0),
-                    |painter| painter.webrender_api.generate_image_key(),
+                    |painter| painter.generate_image_key(),
                 )
             })
             .collect();
@@ -1106,5 +1158,33 @@ impl Paint {
                 .webview_renderer(webview_id)?
                 .map_rect_to_device_pixel(pipeline_rect.pipeline_id, pipeline_rect.rect),
         )
+    }
+}
+
+/// More losses of the graphics device than this within [`LOSSES_COUNTED_FOR`] end the drawing:
+/// a page may be bringing them about.
+const MOST_LOSSES: usize = 6;
+const LOSSES_COUNTED_FOR: Duration = Duration::from_secs(120);
+
+/// Notes a loss at `now` among the earlier ones. Says whether the device is to be made anew.
+fn note_loss(losses: &mut Vec<Instant>, now: Instant) -> bool {
+    losses.retain(|loss| now.duration_since(*loss) < LOSSES_COUNTED_FOR);
+    losses.push(now);
+    losses.len() <= MOST_LOSSES
+}
+
+#[cfg(test)]
+mod loss_tests {
+    use super::*;
+
+    #[test]
+    fn the_seventh_loss_in_two_minutes_is_one_too_many() {
+        let start = Instant::now();
+        let mut losses = Vec::new();
+        for second in 0..6 {
+            assert!(note_loss(&mut losses, start + Duration::from_secs(second)));
+        }
+        assert!(!note_loss(&mut losses, start + Duration::from_secs(6)));
+        assert!(note_loss(&mut losses, start + Duration::from_secs(300)));
     }
 }
