@@ -37,16 +37,15 @@ use crate::server::{Server, THIRD_SITE};
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
-    end_content_processes, find_servoshell, give_back_broker_refusals, running_content_processes,
-    take_broker_passes, take_broker_refusals,
+    Shell, end_content_processes, find_servoshell, give_back_broker_refusals,
+    running_content_processes, take_broker_passes, take_broker_refusals,
 };
 use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
-/// it. A page that is right at once costs none of it. The longest honest one is `gallery.html`:
-/// its 400 fetches go to one site, which has 64 connections at most (#743), so they are answered
-/// in seven turns of 1.5 seconds.
-const PAGE_PATIENCE: Duration = Duration::from_secs(30);
+/// it. A page that is right at once costs none of it. The longest honest one is
+/// `media-reclaim-waits.html`, which gives each of its steps up to 60 seconds (#797).
+const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
@@ -114,6 +113,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    report(check_taken_port(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
     // A frame of the page's own site is `a`, of another site `b`; the outermost first.
@@ -161,6 +161,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_new_addresses_over_two_frames(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
+    // The built programs on Windows have no GStreamer.
+    #[cfg(not(windows))]
+    report(check_click_on_a_video(&server, &options.load));
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
         #[cfg(target_os = "linux")]
@@ -197,7 +200,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_windows_pieces(&server, &pages[0], &options.load));
         if options.load.shell.multiprocess {
             for page in TEXT_PAGES {
-                report(check_text_under_the_first_shape(&server, page, options));
+                report(check_text_under_the_lockdown(&server, page, options));
             }
         }
     }
@@ -475,6 +478,52 @@ fn check_webdriver_cookies(server: &Server, options: &LoadOptions) -> CheckResul
             .push(format!("the first process refused: {refusals:?}"));
     }
     result
+}
+
+/// What a person clicks is played although every media player is taken (issue #797). Only a
+/// real click gives the page the activation that this needs, so WebDriver makes it.
+#[cfg(not(windows))]
+fn check_click_on_a_video(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clicked video plays when every player is taken".to_owned(),
+        problems: Vec::new(),
+    };
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = click_on_a_video(&mut run.client, server);
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok(said) if said == "media click: all right" || said == "nothing is decoded here" => {},
+        Ok(said) => result.problems.push(format!("the page said {said:?}")),
+        Err(error) => result.problems.push(format!("the click failed: {error}")),
+    }
+    result
+}
+
+/// Loads `media-click.html`, clicks its button and returns what the page says then.
+#[cfg(not(windows))]
+fn click_on_a_video(client: &mut Client, server: &Server) -> Result<String> {
+    client.navigate(&server.url("/media-click.html"))?;
+    let out = client.find_element("#out")?;
+    let button = client.find_element("#play")?;
+    let wait_while = |client: &mut Client, waiting: &str| -> Result<String> {
+        let mut said = client.element_text(&out)?;
+        for _ in 0..300 {
+            if said != waiting {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            said = client.element_text(&out)?;
+        }
+        Ok(said)
+    };
+    let said = wait_while(client, "loading")?;
+    if said != "ready" {
+        return Ok(said);
+    }
+    client.click_element(&button)?;
+    wait_while(client, "ready")
 }
 
 /// The names of the cookies in the answer to Get All Cookies.
@@ -1775,6 +1824,42 @@ fn shortened(text: &str) -> String {
     cut
 }
 
+/// An engine that cannot have the port of its WebDriver server must be reported as not started.
+/// The one that has the port answers there, and whoever took that answer for its own engine would
+/// drive another run's, and break it (issue #1371).
+fn check_taken_port(options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "webdriver: an engine whose port is taken is not taken for the one that has it"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let first = match Shell::start(&options.shell) {
+        Ok(shell) => shell,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let mut taken = options.shell.clone();
+    taken.port = Some(first.port());
+    match Shell::start(&taken) {
+        Ok(_) => result.problems.push(format!(
+            "a second engine on port {} was reported as ready",
+            first.port()
+        )),
+        Err(error)
+            if error
+                .to_string()
+                .contains("could not start its WebDriver server") => {},
+        Err(error) => result
+            .problems
+            .push(format!("the second engine failed in another way: {error}")),
+    }
+    result
+}
+
 /// A page that cannot be loaded must be reported as an error, not as a page: nothing listens on
 /// the address, and the engine's own "could not load" page must not pass for a result.
 fn check_unreachable(options: &LoadOptions) -> CheckResult {
@@ -2113,8 +2198,8 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 #[cfg(windows)]
 fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     use crate::shell::{
-        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, policies_that_are_on,
-        windows_level_under, windows_policies_under,
+        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, loaded_libraries,
+        policies_that_are_on, window_system_in, windows_level_under, windows_policies_under,
     };
 
     let mut result = CheckResult {
@@ -2155,6 +2240,9 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
         let mut content = Vec::new();
         for pid in run.content_processes()? {
             content.push((pid, integrity_level(pid)?, policies_that_are_on(pid)?));
+            result
+                .problems
+                .extend(window_system_in(pid, &loaded_libraries(pid)?));
         }
         Ok((engine_level, content))
     });
@@ -2218,23 +2306,24 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
-/// A page of text is drawn the same, to the byte, with the pieces that are turned on and under
-/// the first shape of the lockdown that is proposed, in which the content process can open no
-/// file and load no library (issue #943). The page's rules must hold in both runs, so that two
-/// empty pictures do not pass, and each content process of the second run must be at untrusted
-/// integrity, so that two runs without the shape do not pass either.
+/// A page of text is drawn the same, to the byte, under the plainest piece and under the pieces
+/// that are turned on, in which the content process can open no file and load no library
+/// (issues #943 and #945). The page's rules must hold in both runs, so that two empty pictures
+/// do not pass, and each content process of the second run must be at untrusted integrity, so
+/// that two runs without the lockdown do not pass either.
 #[cfg(windows)]
-fn check_text_under_the_first_shape(
+fn check_text_under_the_lockdown(
     server: &Server,
     name: &str,
     options: &SmokeOptions,
 ) -> CheckResult {
     use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_FIRST_SHAPE, WINDOWS_PIECES_VARIABLE, integrity_level,
+        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE,
+        WINDOWS_PLAINEST_PIECES, integrity_level, loaded_libraries, window_system_in,
     };
 
     let mut result = CheckResult {
-        name: format!("lockdown: {name}.html is drawn the same under the first shape of the token"),
+        name: format!("lockdown: {name}.html is drawn the same as without the lockdown"),
         problems: Vec::new(),
     };
     let expectation = match fs::read_to_string(options.pages_dir.join(format!("{name}.expect")))
@@ -2263,28 +2352,34 @@ fn check_text_under_the_first_shape(
         })
         .and_then(|page| {
             let mut levels = Vec::new();
+            let mut windows = Vec::new();
             for pid in run.content_processes()? {
                 levels.push(integrity_level(pid)?);
+                windows.extend(window_system_in(pid, &loaded_libraries(pid)?));
             }
-            Ok((page, levels))
+            Ok((page, levels, windows))
         });
         run.finish();
         read
     };
-    let (turned_on, first_shape) = match (load(None), load(Some(WINDOWS_FIRST_SHAPE))) {
-        (Ok((turned_on, _)), Ok((first_shape, levels))) => {
+    // Without the variable the second run has what the engine itself turns on. A variable that a
+    // person has set, to try other pieces, must not decide what this check compares with.
+    let shape = std::env::var_os(WINDOWS_PIECES_VARIABLE).map(|_| WINDOWS_PIECES_TURNED_ON);
+    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(shape)) {
+        (Ok((plain, ..)), Ok((locked, levels, windows))) => {
+            result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
                 result.problems.push(format!(
-                    "the content processes of the second run are not under the first shape: \
+                    "the content processes of the second run are not under the lockdown: \
                      integrity levels {levels:x?}"
                 ));
             }
-            (turned_on, first_shape)
+            (plain, locked)
         },
-        (turned_on, first_shape) => {
+        (plain, locked) => {
             for (which, run) in [
-                ("with the pieces that are turned on", turned_on),
-                ("under the first shape", first_shape),
+                ("without the lockdown", plain),
+                ("under the lockdown", locked),
             ] {
                 if let Err(error) = run {
                     result
@@ -2297,26 +2392,26 @@ fn check_text_under_the_first_shape(
     };
     if let Some(out_dir) = &options.out_dir {
         let _ = fs::write(
-            out_dir.join(format!("{name}-first-shape.png")),
-            &first_shape.screenshot_png,
+            out_dir.join(format!("{name}-lockdown.png")),
+            &locked.screenshot_png,
         );
     }
-    for problem in expectation.check(&first_shape.text, &first_shape.screenshot_png) {
+    for problem in expectation.check(&locked.text, &locked.screenshot_png) {
         result
             .problems
-            .push(format!("under the first shape: {problem}"));
+            .push(format!("under the lockdown: {problem}"));
     }
-    if first_shape.text != turned_on.text {
+    if locked.text != plain.text {
         result.problems.push(format!(
-            "the text differs: {:?} under the first shape, {:?} without it",
-            shortened(&first_shape.text),
-            shortened(&turned_on.text)
+            "the text differs: {:?} under the lockdown, {:?} without it",
+            shortened(&locked.text),
+            shortened(&plain.text)
         ));
     }
-    if first_shape.screenshot_png != turned_on.screenshot_png {
+    if locked.screenshot_png != plain.screenshot_png {
         result
             .problems
-            .push("the picture differs from the one without the shape".to_owned());
+            .push("the picture differs from the one without the lockdown".to_owned());
     }
     result
 }

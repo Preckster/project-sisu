@@ -26,9 +26,9 @@ use crate::{notice_view, question_view};
 
 /// The widths of the window in logical pixels: 480 pixels of screen with the text at 200%, 150%,
 /// 125% and 100%, then 600 and 1000 the same way, and the widths where a shape changes.
-const WIDTHS: [f32; 16] = [
+const WIDTHS: [f32; 17] = [
     240.0, 300.0, 320.0, 359.0, 360.0, 384.0, 400.0, 479.0, 480.0, 500.0, 600.0, 639.0, 640.0,
-    667.0, 1000.0, 2000.0,
+    667.0, 720.0, 1000.0, 2000.0,
 ];
 
 /// The places of everything that has an id.
@@ -81,8 +81,7 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
     let mut page: Element<'_, Message> = column![element].padding(look::GAP).width(Fill).into();
     let renderer = crate::drawing::processor_renderer(crate::fonts::REGULAR, Pixels(16.0));
     let mut tree = Tree::new(&page);
-    // The window's edge, where it draws its own title bar.
-    let room = Size::new(width - 2.0 * look::EDGE_WIDTH, 2000.0);
+    let room = Size::new(width, 2000.0);
     let node =
         page.as_widget_mut()
             .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, room));
@@ -94,7 +93,7 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
 
 /// The control is in the window, with the panel's room to its right.
 fn inside(width: f32, place: Rectangle, what: &str) {
-    let right = width - 2.0 * look::EDGE_WIDTH - look::GAP - look::PANEL_PADDING;
+    let right = width - look::GAP - look::PANEL_PADDING;
     assert!(
         place.x >= look::GAP && place.x + place.width <= right + 0.5,
         "{what} at {width}: {place:?} ends after {right}"
@@ -143,13 +142,40 @@ fn every_control_of_the_find_bar_is_in_the_window_and_whole() {
         } else {
             1.0
         };
-        assert!(height <= rows * 56.0, "the bar at {width} is {height} high");
+        let most = 2.0 * look::BAR_BLOCK + rows * 48.0;
+        assert!(height <= most, "the bar at {width} is {height} high");
+        if rows == 1.0 {
+            for command in commands {
+                let place = places.of(Id::new(command.name()));
+                seven_above_and_below(places.of(Id::new(BAR_ID)), place, width);
+            }
+        }
     }
+}
+
+/// Sketch 9's room round the controls of the line, which the find bar has as well: the same
+/// above as below.
+fn seven_above_and_below(row: Rectangle, control: Rectangle, width: f32) {
+    let above = control.y - row.y;
+    let below = row.y + row.height - control.y - control.height;
+    assert!(
+        (above - 7.0).abs() < 0.5 && (below - 7.0).abs() < 0.5,
+        "at {width}: {above} above and {below} below"
+    );
 }
 
 #[test]
 fn the_field_gets_narrower_before_the_words_give_way() {
     let field = |width| bar(width).of(Id::new(FIELD_ID)).width;
+    // Sketch 12's field, with the ring round it.
+    let face = look::FIND_FIELD_WIDTH - 2.0 * (look::RING_WIDTH + look::RING_GAP);
+    for width in [720.0, 1000.0, 2000.0] {
+        assert!(
+            (field(width) - face).abs() < 0.5,
+            "at {width}: {}",
+            field(width)
+        );
+    }
     assert!(field(2000.0) > field(660.0));
     assert!(field(660.0) >= 100.0);
     let sign = |width| bar(width).of(Id::new(Command::FindNext.name())).width;
@@ -171,7 +197,7 @@ fn the_line_under_the_toolbar_is_in_the_window() {
         let stacked = crate::toolbar::rows_are_stacked(width);
         let places = laid_out(
             width,
-            notice_view::line(paint(), &shown, None, |_| Message::CloseMenu, stacked),
+            notice_view::line(paint(), &shown, None, |_| Message::CloseMenu, stacked, 1.0),
         );
         for index in 0..2 {
             let place = places.of(Id::from(format!("line-button-{index}")));
@@ -186,6 +212,13 @@ fn the_line_under_the_toolbar_is_in_the_window() {
         // In the narrowest windows the buttons are under each other, below the sentence.
         let most = if width < 360.0 { 320.0 } else { 180.0 };
         assert!(height < most, "the line at {width} is {height} high");
+        // Where the sentence is on one row, the room is that of the sketch.
+        if width >= 1000.0 {
+            for index in 0..2 {
+                let place = places.of(Id::from(format!("line-button-{index}")));
+                seven_above_and_below(places.of(Id::new("line")), place, width);
+            }
+        }
     }
 }
 
@@ -199,6 +232,7 @@ fn the_question_of_a_site_is_in_the_window() {
             question_view::card(
                 paint(),
                 &question,
+                1.0,
                 Focus::Page,
                 |_| Message::CloseMenu,
                 stacked,
@@ -206,8 +240,7 @@ fn the_question_of_a_site_is_in_the_window() {
         );
         let card = places.of(Id::new(question_view::QUESTION_ID));
         assert!(
-            card.x + card.width <= width - 2.0 * look::EDGE_WIDTH - look::GAP + 0.5 &&
-                card.width <= look::QUESTION_WIDTH,
+            card.x + card.width <= width - look::GAP + 0.5 && card.width <= look::QUESTION_WIDTH,
             "the question at {width}: {card:?}"
         );
         for answer in Answer::ALL {

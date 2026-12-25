@@ -7,6 +7,8 @@
 //! A font that the system font service has listed and whose file is then taken away, as when a
 //! font is uninstalled while the browser runs (issue #1183). The real service lists two test
 //! fonts, which a Fontconfig file of the test's own names, and a real `FontContext` uses them.
+//! The file can also go after it was last looked at and before WebRender opens it (issue #1272):
+//! WebRender's real glyph rasterizer is then given what `Paint` was given.
 //!
 //! Fontconfig reads its file once in a process, and whether there is one process or several is
 //! also decided once. So each case runs this test program again, with the Fontconfig file and
@@ -38,7 +40,10 @@ mod font_file_gone {
         FontSynthesisStyle, FontWeight, FontWidth, SingleFontFamily,
     };
     use stylo_atoms::Atom;
-    use webrender_api::{FontInstanceFlags, FontInstanceKey, FontKey, IdNamespace};
+    use webrender_api::{
+        FontInstanceFlags, FontInstanceKey, FontKey, FontTemplate, IdNamespace, NativeFontHandle,
+    };
+    use wr_glyph_rasterizer::GlyphRasterizer;
 
     const CASE: &str = "PRECK_TEST_FONT_FILE_GONE";
     const GONE: &str = "csstest-ascii.ttf";
@@ -256,6 +261,34 @@ mod font_file_gone {
         assert_eq!(case.loaded(&font), [Loaded::FromBytes(bytes)]);
     }
 
+    /// The file is gone when WebRender opens it, after the handle for it has been made: the
+    /// font has no glyphs, a line is logged, and the process goes on.
+    fn gone_after_the_handle_is_made(case: &Case) {
+        let font = case.font_for_a();
+        assert_eq!(file_of(&font), GONE);
+        let loaded = case.loaded(&font);
+        let [Loaded::FromFile(path)] = &loaded[..] else {
+            panic!("Paint is given the file");
+        };
+        case.take_away(GONE);
+
+        let workers = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a thread");
+        let mut rasterizer = GlyphRasterizer::new(Arc::new(workers), None, true);
+        let key = FontKey::new(IdNamespace(3), 1);
+        rasterizer.add_font(
+            key,
+            FontTemplate::Native(NativeFontHandle {
+                path: path.clone(),
+                index: 0,
+            }),
+        );
+        assert_eq!(rasterizer.get_glyph_index(key, 'a'), None);
+        assert!(case.warned("cannot be opened"), "a line in the log");
+    }
+
     /// Run `test` of this program again, on fonts of its own.
     fn run(test: &str, case: fn(&Case)) {
         if let Ok(several) = std::env::var(CASE) {
@@ -309,6 +342,14 @@ mod font_file_gone {
         run(
             "a_listed_font_whose_file_is_gone_is_passed_over",
             gone_before_its_bytes_are_read,
+        );
+    }
+
+    #[test]
+    fn a_font_whose_file_goes_before_webrender_opens_it_has_no_glyphs() {
+        run(
+            "a_font_whose_file_goes_before_webrender_opens_it_has_no_glyphs",
+            gone_after_the_handle_is_made,
         );
     }
 

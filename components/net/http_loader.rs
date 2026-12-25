@@ -1531,6 +1531,11 @@ pub async fn http_redirect_fetch(
     // Step 14: If request’s body is non-null, then set request’s body to the body of the result of
     // safely extracting request’s body’s source.
     if let Some(body) = request.body.as_mut() {
+        // A 303 passes step 11 whatever the source is, and step 12 leaves the body of a `GET` or
+        // `HEAD` request in place. Without a source it cannot be sent again.
+        if body.source_is_null() {
+            return Response::network_error(NetworkError::ConnectionFailure);
+        }
         body.extract_source();
     }
 
@@ -2743,6 +2748,8 @@ async fn handle_response_stream(
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
     let unclosed = response_stream.extensions().get::<EndUnknown>().cloned();
+    // Its length, its chunks or its HTTP/2 stream say where it ends.
+    let says_its_end = unclosed.is_none();
     let mut body_stream = response_stream.into_body();
 
     let response_body2 = response_body.clone();
@@ -2901,7 +2908,14 @@ async fn handle_response_stream(
         };
         *body = ResponseBody::Done(completed_body);
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-        let _ = done_sender.send(Data::Done);
+        // `Other` is an error of the connection or the stream: a cancelled load gives
+        // `Interrupted`, a body that cannot be decompressed `InvalidData`. A body that only
+        // the end of the connection ends is taken as far as it came.
+        let _ = done_sender.send(if says_its_end && error.kind() == std::io::ErrorKind::Other {
+            Data::Error(NetworkError::BrokenOff)
+        } else {
+            Data::Done
+        });
         match error.kind() {
             std::io::ErrorKind::InvalidData => Data::Error(NetworkError::DecompressionError),
             // Cut off or cancelled: who waits in the cache for this body asks the server again.
