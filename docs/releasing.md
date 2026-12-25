@@ -17,7 +17,7 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 ## How to use it
 
 1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of the release branch (`$release`, set below), which is what the tag will hold, so a fault is found before anything is public. Only step 16 reads `dev`.
-2. **After the tag is cut and the release is published:** wait for the two files and for the run to end (about an hour, once it has begun), download them, and go through every step. Do this before the release is announced anywhere.
+2. **After the tag is cut and the release is published:** wait for the three files (the zip, its `.sha256` file and the recorded profile, `.profdata`, about 90 MB) and for the run to end (about two hours, once it has begun), download them, and go through every step. Do this before the release is announced anywhere.
 3. **Write down what was found,** in a comment on the release pull request: [the list](#the-list-to-copy) with its ticks, and under each step the lines that its commands printed. Each step is written down as met, or as not met with what it waits for, or, for steps 10 to 13, as not applying because no program in the package has the blocker. None is left out.
 4. **A release passes when every step that applies is met.** This page does not decide what is done with a release that does not pass. Whoever merges the release pull request has the list in front of them, and to publish with a step that is not met is a decision for the owner of the repository, written on that pull request.
 5. **If a step that was thought to be met turns out wrong after the release is published:** a release note is corrected where it stands (`gh release edit <tag> --notes-file <file> --repo preck-dev/project-sisu`). A package cannot be corrected: take its files off the release (`gh release delete-asset <tag> <file> --repo preck-dev/project-sisu`), fix the fault on `dev`, and cut the next version. The tag stays where it is (step 1).
@@ -30,7 +30,7 @@ tag=v1.2.3                                                # the tag of the relea
 release=origin/release/${tag#v}                           # its branch, for the commands "before the tag"
 git fetch origin --tags
 dir=$(mktemp -d)
-gh release download "$tag" --repo "$repo" --dir "$dir"    # the zip and its .sha256 file
+gh release download "$tag" --repo "$repo" --dir "$dir"    # the zip, its .sha256 file and the profile (about 90 MB)
 zip=$dir/shell-${tag#v}-windows-x64.zip
 ( cd "$dir" && sha256sum -c "${zip##*/}.sha256" )         # must print: <the name of the zip>: OK
 ```
