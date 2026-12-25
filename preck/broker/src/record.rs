@@ -40,6 +40,7 @@ use uuid::Uuid;
 use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::answers::{AnswerBounds, Answers};
+use crate::budget::DescriptorBudget;
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
@@ -211,6 +212,9 @@ pub const ANNOUNCE_PASSES_VARIABLE: &str = "PRECK_BROKER_ANNOUNCE";
 /// more (a page that makes this many requests in the life of a process has them in flight for
 /// a short time each).
 pub const MOST_REQUESTS: usize = 65_536;
+
+/// How long the `keepalive` requests of a process that has ended may go on.
+pub const KEEPALIVE_AFTER_CLOSE: Duration = Duration::from_secs(30);
 
 /// How many file tokens a record remembers that the process was given. A token that is never
 /// revoked (the one that a transfer disowns) is forgotten when this many newer ones were given.
@@ -559,6 +563,8 @@ struct Name {
 struct Initiator {
     pipeline: PipelineId,
     origin: ImmutableOrigin,
+    /// The page was put into the process at `about:blank`, whose origin is its initiator's.
+    of_blank_page: bool,
 }
 
 /// What the constellation said of the load of a page that it put into the process (checks 52 and
@@ -821,6 +827,10 @@ struct Held {
     /// (check 19).
     requests: VecDeque<RequestId>,
     request_set: HashSet<RequestId>,
+    /// Those of them that are `keepalive`, which may outlive the process for a moment.
+    keepalive_requests: HashSet<RequestId>,
+    /// Where the requests went, so that they are cancelled when the process ends.
+    network: Option<GenericSender<CoreResourceMsg>>,
     /// Whether what a page can fill has had to forget something, or turn something away
     /// (check 50): see the methods of these names.
     forgot_a_name: bool,
@@ -910,7 +920,12 @@ impl ProcessRecord {
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
         let label = label.into();
         Arc::new(ProcessRecord {
-            answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
+            answers: Arc::new(Answers::new(
+                &label,
+                true,
+                AnswerBounds::default(),
+                DescriptorBudget::of_this_process(),
+            )),
             unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
@@ -929,7 +944,9 @@ impl ProcessRecord {
         })
     }
 
-    /// A record whose refusals are kept and counted but not written to standard error.
+    /// A record whose refusals are kept and counted but not written to standard error. It is for
+    /// tests, which make many records at once, so it shares no budget of descriptors with the
+    /// others.
     pub fn quiet(label: impl Into<String>) -> Arc<ProcessRecord> {
         ProcessRecord::quiet_with_answer_bounds(label, AnswerBounds::default())
     }
@@ -940,9 +957,19 @@ impl ProcessRecord {
         label: impl Into<String>,
         bounds: AnswerBounds,
     ) -> Arc<ProcessRecord> {
+        ProcessRecord::quiet_with_budget(label, bounds, DescriptorBudget::unlimited())
+    }
+
+    /// [`quiet_with_answer_bounds`](ProcessRecord::quiet_with_answer_bounds), with a budget of
+    /// descriptors that the test shares between its processes (#532); the others have none.
+    pub fn quiet_with_budget(
+        label: impl Into<String>,
+        bounds: AnswerBounds,
+        budget: Arc<DescriptorBudget>,
+    ) -> Arc<ProcessRecord> {
         let label = label.into();
         Arc::new(ProcessRecord {
-            answers: Arc::new(Answers::new(&label, false, bounds)),
+            answers: Arc::new(Answers::new(&label, false, bounds, budget)),
             unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
@@ -986,6 +1013,9 @@ impl ProcessRecord {
     /// that address from now on, and a `file:` page if the address is one. This does not let the
     /// process navigate anywhere: [`name_page`](ProcessRecord::name_page) does, once.
     pub fn hold_url(&self, url: &ServoUrl) {
+        if let Some(site) = registered_domain_name(url) {
+            self.answers.set_site(&site);
+        }
         Self::hold_site(&mut self.held(), url);
     }
 
@@ -1079,7 +1109,7 @@ impl ProcessRecord {
     /// receives it may use it for the navigation of that page and for no other request (check 7,
     /// [`is_initiator_of`](ProcessRecord::is_initiator_of)). An opaque origin names no site and
     /// needs no name.
-    pub fn name_initiator(&self, pipeline: PipelineId, origin: &ImmutableOrigin) {
+    pub fn name_initiator(&self, pipeline: PipelineId, url: &ServoUrl, origin: &ImmutableOrigin) {
         if matches!(origin, ImmutableOrigin::Opaque(_)) {
             return;
         }
@@ -1089,6 +1119,7 @@ impl ProcessRecord {
         let initiator = Initiator {
             pipeline,
             origin: origin.clone(),
+            of_blank_page: url.matches_about_blank(),
         };
         held.forgot_a_name |= keep_newest(&mut held.initiators, MOST_NAMED_PAGES, initiator);
     }
@@ -1117,7 +1148,7 @@ impl ProcessRecord {
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
         if let LoadOrigin::Script(initiator) = &load.load_origin {
-            self.name_initiator(pipeline, initiator.immutable());
+            self.name_initiator(pipeline, &load.url, initiator.immutable());
         }
         let mut held = self.held();
         held.body_writers
@@ -1278,6 +1309,19 @@ impl ProcessRecord {
             .initiators
             .iter()
             .any(|initiator| initiator.pipeline == pipeline && initiator.origin == *origin)
+    }
+
+    /// Whether the constellation named `origin` as the initiator of `pipeline`'s page, and put
+    /// that page into the process at `about:blank`: the one page that has its initiator's origin
+    /// although its process does not hold that site (check 15).
+    pub fn is_initiator_of_blank_page(
+        &self,
+        pipeline: PipelineId,
+        origin: &ImmutableOrigin,
+    ) -> bool {
+        self.held().initiators.iter().any(|initiator| {
+            initiator.pipeline == pipeline && initiator.of_blank_page && initiator.origin == *origin
+        })
     }
 
     /// The network's answer to a navigation of `pipeline` names `response` (the address that
@@ -1456,9 +1500,13 @@ impl ProcessRecord {
     }
 
     /// Whether the record held `pipeline` once, and the constellation closed it so long ago that
-    /// the process may not name it any more.
+    /// the process may not name it any more. Who made its number is not asked: a frame of the same
+    /// site has a number of the process's own, which stays the process's after the frame has gone.
     pub(crate) fn has_gone(&self, pipeline: PipelineId) -> bool {
-        !self.holds_pipeline(pipeline) && self.held().gone.contains(&pipeline)
+        let held = self.held();
+        !held.pipelines.contains_key(&pipeline) &&
+            !Self::recently_released(&held).any(|(id, _)| id == pipeline) &&
+            held.gone.contains(&pipeline)
     }
 
     /// As [`has_gone`](ProcessRecord::has_gone), for a pipeline that painting names by WebRender's
@@ -2334,6 +2382,7 @@ impl ProcessRecord {
     /// site of that origin from now on. An opaque origin has no site, so nothing is held.
     pub fn hold_origin(&self, origin: &ImmutableOrigin) {
         if let Some(site) = site_of_origin(origin) {
+            self.answers.set_site(&site);
             self.held().sites.insert(site);
         }
     }
@@ -2938,6 +2987,7 @@ impl ProcessRecord {
         self.frames_changed.notify_all();
         self.answers.close();
         COOKIE_LISTENERS.release_all(self.owner);
+        self.cancel_requests();
         // The gates of the canvas and WebGL threads end with the process, and let go
         // of what the process still held (checks 33 and 34).
         self.close_gpu();
@@ -2959,6 +3009,57 @@ impl ProcessRecord {
             let Some(oldest) = held.requests.pop_front()
         {
             held.request_set.remove(&oldest);
+            held.keepalive_requests.remove(&oldest);
+        }
+    }
+
+    /// The request `id`, which [`note_request`](ProcessRecord::note_request) has noted, is a
+    /// `keepalive` one.
+    pub(crate) fn note_keepalive(&self, id: RequestId) {
+        self.held().keepalive_requests.insert(id);
+    }
+
+    /// `network` is where the process's requests are passed on to. When the record is closed,
+    /// those that were passed on are cancelled there: the network would keep them, and their
+    /// descriptors, for as long as their servers do, and the next process would start with a
+    /// share of its own.
+    pub fn cancel_at_close(&self, network: GenericSender<CoreResourceMsg>) {
+        self.held().network = Some(network);
+    }
+
+    /// A `Cancel` for a request that has ended does nothing, so all that are remembered are
+    /// named. The `keepalive` ones have [`KEEPALIVE_AFTER_CLOSE`] to be sent.
+    fn cancel_requests(&self) {
+        let (network, now, later) = {
+            let mut held = self.held();
+            let Some(network) = held.network.take() else {
+                return;
+            };
+            let (later, now): (Vec<RequestId>, Vec<RequestId>) = held
+                .requests
+                .iter()
+                .partition(|id| held.keepalive_requests.contains(id));
+            (network, now, later)
+        };
+        // A network that is gone has no request left.
+        if !now.is_empty() {
+            let _ = network.send(CoreResourceMsg::Cancel(now));
+        }
+        if later.is_empty() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name(format!("Gate:keepalive:{}", self.label))
+            .spawn(move || {
+                std::thread::sleep(KEEPALIVE_AFTER_CLOSE);
+                let _ = network.send(CoreResourceMsg::Cancel(later));
+            });
+        if let Err(error) = spawned {
+            eprintln!(
+                "preck-broker: content process {}: no thread to cancel its keepalive requests: \
+                 {error}",
+                self.label
+            );
         }
     }
 
@@ -3087,8 +3188,17 @@ impl ProcessRecord {
 
     /// The gates for this process's tokens: the ones that were made, or the ones that `make`
     /// makes now (the lock is held, so that two answers at once make one pair).
-    pub(crate) fn token_gates_or_make(&self, make: impl FnOnce() -> TokenGates) -> TokenGates {
-        self.held().token_gates.get_or_insert_with(make).clone()
+    pub(crate) fn token_gates_or_make(
+        &self,
+        make: impl FnOnce() -> Result<TokenGates, String>,
+    ) -> Result<TokenGates, String> {
+        let mut held = self.held();
+        if let Some(gates) = &held.token_gates {
+            return Ok(gates.clone());
+        }
+        let gates = make()?;
+        held.token_gates = Some(gates.clone());
+        Ok(gates)
     }
 
     /// Whether this is a test or WebDriver session, in which the file manager selects the files
@@ -3491,9 +3601,10 @@ mod tests {
         let record = ProcessRecord::quiet("test");
         let parent = url("http://a.example/").origin();
         let other = url("http://b.example/").origin();
-        record.hold_url(&url("http://c.example/"));
+        let page = url("http://c.example/");
+        record.hold_url(&page);
         assert!(!record.is_initiator_of(pipeline(1), &parent));
-        record.name_initiator(pipeline(1), &parent);
+        record.name_initiator(pipeline(1), &page, &parent);
         assert!(record.is_initiator_of(pipeline(1), &parent));
         // It names the origin, for that page: not another origin, not another page, and not the
         // site (the process does not come to hold it).
@@ -3502,11 +3613,11 @@ mod tests {
         assert!(!record.holds_site_of_origin(&parent));
         // A page has one initiator: naming another replaces it. An opaque origin names no site and
         // is not kept.
-        record.name_initiator(pipeline(1), &other);
+        record.name_initiator(pipeline(1), &page, &other);
         assert!(!record.is_initiator_of(pipeline(1), &parent));
         assert!(record.is_initiator_of(pipeline(1), &other));
         let opaque = ImmutableOrigin::new_opaque();
-        record.name_initiator(pipeline(3), &opaque);
+        record.name_initiator(pipeline(3), &page, &opaque);
         assert!(!record.is_initiator_of(pipeline(3), &opaque));
     }
 
