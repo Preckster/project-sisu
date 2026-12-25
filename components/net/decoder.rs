@@ -110,7 +110,7 @@ enum Inner {
     /// A `Brotli` decoder will uncompress the brotli-encoded response content before returning it.
     Brotli(FramedRead<BrotliDecoder<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>),
     /// A `Zstd` decoder will uncompress the zstd-encoded response content before returning it.
-    Zstd(FramedRead<ZstdReader<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>),
+    Zstd(Box<FramedRead<ZstdReader<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>>),
     /// A decoder that doesn't have a value yet.
     Pending(Pending),
 }
@@ -313,11 +313,11 @@ impl Future for Pending {
                 BytesCodec::new(),
                 DECODER_BUFFER_SIZE,
             )))),
-            DecoderType::Zstd => Poll::Ready(Ok(Inner::Zstd(FramedRead::with_capacity(
+            DecoderType::Zstd => Poll::Ready(Ok(Inner::Zstd(Box::new(FramedRead::with_capacity(
                 ZstdReader::new(StreamReader::new(body)),
                 BytesCodec::new(),
                 DECODER_BUFFER_SIZE,
-            )))),
+            ))))),
         }
     }
 }

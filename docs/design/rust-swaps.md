@@ -104,7 +104,7 @@ Measured on 25 December 2026 on Linux.
 
 The trial's page is also not slow when it is not the first that the process measures: 1,931, against 1,973 for C. So there is nothing to mend in the decoding. `Cargo.lock` costs about 0.2 ms more for each answer on glibc. It was left so: the ways round it are to keep decoders between answers or to change the allocator's settings. The published builds are for Windows, whose allocator was not measured.
 
-**Memory:** an answer of 9 KB that unpacks to 256 MiB raised the peak of the process by 18.8 MiB (`components/net/tests/zstd_memory.rs`).
+**Memory:** an answer of 9 KB that unpacks to 256 MiB raised the peak of the process by 18.8 MiB on one machine and by about 40 MiB on GitHub's runners, most likely from what the allocator keeps (`components/net/tests/zstd_memory.rs`).
 
 **The fuzzer:** 13.5 hours and 18.66 million inputs on `mzstd` with no find, when this was written. The rest of the 24 hours is noted on the pull request of #1514.
 

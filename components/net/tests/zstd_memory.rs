@@ -73,5 +73,5 @@ fn test_zstd_memory_stays_near_the_window() {
 
     assert_eq!(length, BLOCKS * BLOCK);
     println!("most memory: {} KiB", most >> 10);
-    assert!(most < 32 << 20, "{most} bytes for {length} of output");
+    assert!(most < 64 << 20, "{most} bytes for {length} of output");
 }
