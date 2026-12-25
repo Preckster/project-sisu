@@ -1262,11 +1262,8 @@ fn check_50_a_canvas_destroyed_as_the_process_is_found_out_is_destroyed() {
             message
         },
     );
-    gate.send((
-        id,
-        CanvasCommand::ProcessBatchMessages(vec![CanvasCommand::Destroy]),
-    ))
-    .expect("the gate is there");
+    gate.send((id, vec![CanvasCommand::Destroy]))
+        .expect("the gate is there");
     wait_until("the canvas to go", || !canvas.live(id.0));
     assert_eq!(p.record.canvases_held(), 0);
     assert_eq!(canvas.bogus(), 0);

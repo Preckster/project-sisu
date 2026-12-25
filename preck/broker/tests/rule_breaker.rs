@@ -12,6 +12,7 @@
 //! second look. The last check
 //! of the thread of painting is in `tests/display_list.rs`.
 
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Once};
 use std::thread;
@@ -157,13 +158,8 @@ where
 fn a_gate_passes_what_gives_something_back() {
     // Also for the numbers of the cookie listener and the history state.
     let (_, page, _) = process();
-    let canvas = |command| (CanvasId(1), command);
-    let batch = |last| {
-        canvas(CanvasCommand::ProcessBatchMessages(vec![
-            CanvasCommand::PopClips(0),
-            last,
-        ]))
-    };
+    let canvas = |command| (CanvasId(1), vec![command]);
+    let batch = |last| (CanvasId(1), vec![CanvasCommand::PopClips(0), last]);
     assert!(passes_though_decided_during_the_rule(canvas(
         CanvasCommand::Destroy
     )));
@@ -208,6 +204,7 @@ fn a_gate_passes_what_gives_something_back() {
     assert!(passes_though_decided_during_the_rule(
         MediaProcessRequest::Lost {
             event_loop: None,
+            page: (1, NonZeroU32::MIN),
             number: 1,
         }
     ));

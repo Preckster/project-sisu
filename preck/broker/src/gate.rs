@@ -43,13 +43,10 @@ use crate::record::ProcessRecord;
 /// **A rule that takes something off the record, or off what the gate itself gives back when it
 /// ends, names its message here** (painting has its own look, in `paint.rs`).
 fn gives_back(message: &dyn Any) -> bool {
-    if let Some((_, command)) = message.downcast_ref::<CanvasMsg>() {
-        return match command {
-            CanvasCommand::ProcessBatchMessages(commands) => commands
-                .iter()
-                .any(|command| matches!(command, CanvasCommand::Destroy)),
-            command => matches!(command, CanvasCommand::Destroy),
-        };
+    if let Some((_, commands)) = message.downcast_ref::<CanvasMsg>() {
+        return commands
+            .iter()
+            .any(|command| matches!(command, CanvasCommand::Destroy));
     }
     matches!(
         message.downcast_ref::<CoreResourceMsg>(),
