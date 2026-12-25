@@ -634,3 +634,20 @@ fn test_broken_upload_cancel_resets_an_http2_stream_that_is_answered() {
         "the stream was not reset"
     );
 }
+
+/// HTTP/2, after the answer has begun: a stall does not reach hyper by the fetch's end either.
+#[test]
+fn test_broken_upload_stall_resets_an_http2_stream_that_is_answered() {
+    limit_stalls();
+    let upload = http2_upload(true);
+
+    assert_eq!(
+        upload.answered.recv_timeout(WAIT),
+        Ok(Some(NetworkError::ConnectionFailure))
+    );
+    assert_eq!(
+        upload.ended.recv_timeout(WAIT),
+        Ok(false),
+        "the stream was not reset"
+    );
+}
