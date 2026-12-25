@@ -170,6 +170,9 @@ struct Shared {
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
     crashed: RefCell<Option<String>>,
+    /// Whether a title was not taken because the page had crashed: the title is read from the
+    /// engine again when the next document has loaded.
+    title_held: Cell<bool>,
     /// What the engine's own page for a load that failed says, while that page is on screen
     /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
     failure: RefCell<Option<LoadFailure>>,
@@ -495,11 +498,21 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_url_changed(&self, _webview: WebView, url: Url) {
+        // The page shown for a crash has the address of the page that was lost. Another address
+        // is another page, which something other than the window asked for.
+        if self.0.url.borrow().as_ref() != Some(&url) {
+            *self.0.crashed.borrow_mut() = None;
+        }
         *self.0.url.borrow_mut() = Some(url);
         self.0.changed();
     }
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        // The engine's page for a crash must not rename the tab.
+        if self.0.crashed.borrow().is_some() {
+            self.0.title_held.set(true);
+            return;
+        }
         *self.0.title.borrow_mut() = title;
         self.0.changed();
         read_failure(&self.0, &webview);
@@ -535,6 +548,14 @@ impl WebViewDelegate for Delegate {
         // A page that was stopped has loaded all that it is going to.
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.0.loads.set(self.0.loads.get() + 1);
+        }
+        // The engine says nothing of a title that is the same as the one before, which may be
+        // one that was not taken.
+        if status == LoadStatus::Complete &&
+            self.0.crashed.borrow().is_none() &&
+            self.0.title_held.take()
+        {
+            *self.0.title.borrow_mut() = webview.page_title();
         }
         self.0.status.set(Some(status));
         self.0.changed();

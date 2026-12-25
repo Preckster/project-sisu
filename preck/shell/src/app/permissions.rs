@@ -16,9 +16,16 @@ impl App {
     /// have finished is not what it was, so that a page that fails again after "Try again" is new.
     pub(super) fn focus_new_notice(&mut self) -> Task<Message> {
         let screen = self.ours();
-        let key = screen.as_ref().map(|_| {
+        let key = screen.as_ref().map(|screen| {
             let page = &self.tabs.active().page;
-            (page.url.clone().unwrap_or_default(), page.loads)
+            // The page of a lost process stands before the engine's own page for it has loaded,
+            // and stays the same page when that has: the keyboard is not taken a second time.
+            let loads = if screen.is_crash() {
+                u64::MAX
+            } else {
+                page.loads
+            };
+            (page.url.clone().unwrap_or_default(), loads)
         });
         if key == self.notice_shown {
             return Task::none();

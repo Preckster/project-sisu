@@ -17,9 +17,11 @@ impl App {
         let ours = self.ours();
         let report = self.report_screen();
         let mut tabs: Vec<String> = self.tabs.iter().map(|tab| self.tab_name(tab)).collect();
-        if let (Some(screen), Some(label)) = (&ours, tabs.get_mut(self.tabs.active_index())) {
+        if let Some(title) = ours.as_ref().and_then(notice::Screen::title) &&
+            let Some(label) = tabs.get_mut(self.tabs.active_index())
+        {
             // The heading of a page of ours is the tab's title (NA5).
-            label.clone_from(&screen.heading);
+            title.clone_into(label);
         }
         let mut state = access::State {
             title: self.title(),
