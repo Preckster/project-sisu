@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use crate::data_folder::Nothing;
 use crate::look::{Choice, Scheme};
 
 pub const USAGE: &str = concat!(
@@ -99,12 +100,22 @@ Options:
   --lists FILE         Put every request of a page to the content blocker, with the lists file
                        FILE (the form of docs/design/blocker-lists.md). Without it nothing is
                        blocked: no lists file is shipped with the program yet.
-  --profile DIR        Keep the sites where blocking was turned off in the folder DIR (one file
-                       in it). Without it they are forgotten when the window closes.
+  --check-smooth       Scroll a page for ten seconds with the wheel's steps (the page at
+                       ADDRESS, or one of the program's own), open and close a tab and the
+                       menu, print how smooth it was, and exit. The report holds no address.
+  --profile DIR        Keep bookmarks, history, settings, the open tabs and what websites store
+                       in the folder DIR instead of the account's own folder
+                       (%LOCALAPPDATA%\\web-browser on Windows, ~/.local/share/web-browser or
+                       $XDG_DATA_HOME/web-browser elsewhere). One window at a time uses a
+                       folder: a second start hands its address to the first window.
+  --no-profile         Keep nothing: all of it is gone when the window closes. A run of a check
+                       or for a picture does this too, unless --profile names a folder.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
   --software           Draw the window on the processor. Without it the graphics card draws it,
                        and the processor where there is no card that can.
+  --lose-card          With --check: take the graphics device away under the window, which must
+                       go on with a new one.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are not locked down.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
@@ -167,8 +178,15 @@ pub struct Options {
     pub stats: bool,
     /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
     pub lists: Option<PathBuf>,
-    /// A folder to keep the choices of the site button in: the sites where blocking is off.
+    /// The folder where what a person does is kept (`data_folder.rs`): what `--profile` names,
+    /// and, when the window starts, the folder that is in use; none where nothing is kept.
     pub profile: Option<PathBuf>,
+    /// Keep nothing (`--no-profile`).
+    pub no_profile: bool,
+    /// Why nothing is kept, set at the start, and not by the command line.
+    pub keeps_nothing: Option<Nothing>,
+    /// The window holds its folder, and takes what a second start hands over. Set at the start.
+    pub takes_second_starts: bool,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
     /// Keep the system's title bar (`--system-title-bar`), and do not draw one.
@@ -192,12 +210,18 @@ pub struct Options {
     pub check_system_location: bool,
     /// Run the page test of the place in Settings in the window (`check_place.rs`).
     pub check_place: bool,
+    /// Scroll a page, open and close a tab and the menu, and print how smooth it was
+    /// (`smooth.rs`).
+    pub check_smooth: bool,
     /// Run the page test of stopping a load in the window (`check_stop.rs`).
     pub check_stop: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
     /// `--software`: the processor draws the window (`drawing.rs`).
     pub software: bool,
+    /// `--lose-card`: with `--check`, the graphics device is destroyed under the window, which
+    /// must go on with a new one.
+    pub lose_card: bool,
 }
 
 impl Default for Options {
@@ -217,6 +241,9 @@ impl Default for Options {
             stats: false,
             lists: None,
             profile: None,
+            no_profile: false,
+            keeps_nothing: None,
+            takes_second_starts: false,
             size: (1100, 800),
             system_title_bar: false,
             colours: Choice::System,
@@ -228,9 +255,11 @@ impl Default for Options {
             check_location: false,
             check_system_location: false,
             check_place: false,
+            check_smooth: false,
             check_stop: false,
             multiprocess: false,
             software: false,
+            lose_card: false,
         }
     }
 }
@@ -248,11 +277,16 @@ impl Options {
             self.check_typing ||
             self.check_downloads ||
             self.check_place ||
+            self.check_smooth ||
             self.check_stop
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value, made once at the start of the program"
+)]
 pub enum Command {
     Run(Options),
     Help,
@@ -282,6 +316,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-location" => options.check_location = true,
             "--check-system-location" => options.check_system_location = true,
             "--check-place" => options.check_place = true,
+            "--check-smooth" => options.check_smooth = true,
             "--check-stop" => options.check_stop = true,
             "--downloads-folder" => {
                 let path = args
@@ -291,6 +326,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             },
             "--multiprocess" => options.multiprocess = true,
             "--software" => options.software = true,
+            "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
@@ -304,6 +340,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 let path = args.next().ok_or("--profile needs the path of a folder")?;
                 options.profile = Some(PathBuf::from(path));
             },
+            "--no-profile" => options.no_profile = true,
             "--licences" => options.licences = true,
             "--write-licences" => {
                 let file = args
@@ -342,6 +379,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.address = Some(arg);
             },
         }
+    }
+    if options.lose_card && (!options.check || options.software) {
+        return Err(
+            "--lose-card tries the graphics card during --check: give --check, without --software"
+                .to_string(),
+        );
+    }
+    if options.no_profile && options.profile.is_some() {
+        return Err(
+            "--no-profile keeps nothing and --profile names a folder: give one of them".to_string(),
+        );
     }
     if options.check && options.address.is_some() {
         return Err("--check uses its own pages; leave the address out".to_string());
@@ -527,6 +575,27 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             );
         }
     }
+    if options.check_smooth {
+        let alone = Options {
+            check_smooth: true,
+            address: options.address.clone(),
+            size: options.size,
+            lists: options.lists.clone(),
+            system_title_bar: options.system_title_bar,
+            colours: options.colours,
+            palette: options.palette,
+            multiprocess: options.multiprocess,
+            software: options.software,
+            ..Options::default()
+        };
+        if options != alone {
+            return Err(
+                "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
+                 --lists, --colours, --palette, --system-title-bar, --software and --multiprocess"
+                    .to_string(),
+            );
+        }
+    }
     if options.licences &&
         (options.address.is_some() ||
             options.check ||
@@ -610,6 +679,16 @@ mod tests {
         assert_eq!(options.address.as_deref(), Some("example.org"));
         assert!(options.stats);
         assert_eq!(options.size, (800, 600));
+    }
+
+    #[test]
+    fn losing_the_card_is_part_of_the_check() {
+        let Ok(Command::Run(options)) = parse_all(&["--check", "--lose-card"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.lose_card);
+        assert!(parse_all(&["--lose-card"]).is_err());
+        assert!(parse_all(&["--check", "--lose-card", "--software"]).is_err());
     }
 
     #[test]
@@ -794,6 +873,31 @@ mod tests {
     }
 
     #[test]
+    fn the_smoothness_check_takes_an_address_and_a_size_and_nothing_that_keeps() {
+        let Ok(Command::Run(options)) =
+            parse_all(&["--check-smooth", "example.org", "--size", "1920x1080"])
+        else {
+            panic!("expected a run");
+        };
+        assert!(options.check_smooth && options.has_time_limit());
+        assert_eq!(options.address.as_deref(), Some("example.org"));
+        assert!(parse_all(&["--check-smooth"]).is_ok());
+        // To compare the two renderers on one computer.
+        assert!(parse_all(&["--check-smooth", "--software"]).is_ok());
+        for other in [
+            &["--check"][..],
+            &["--welcome"],
+            &["--profile", "folder"],
+            &["--screenshot", "a.png"],
+            &["--stats"],
+        ] {
+            let mut all = vec!["--check-smooth"];
+            all.extend_from_slice(other);
+            assert!(parse_all(&all).is_err(), "{other:?}");
+        }
+    }
+
+    #[test]
     fn the_start_page_check_is_asked_for_alone() {
         let Ok(Command::Run(options)) =
             parse_all(&["--check-start-pages", "--screenshot", "a.png"])
@@ -805,6 +909,16 @@ mod tests {
         assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
+    }
+
+    #[test]
+    fn keeping_nothing_is_asked_for_and_is_not_a_folder_too() {
+        let Ok(Command::Run(options)) = parse_all(&["--no-profile"]) else {
+            panic!("--no-profile is a run");
+        };
+        assert!(options.no_profile);
+        assert!(!Options::default().no_profile);
+        assert!(parse_all(&["--no-profile", "--profile", "folder"]).is_err());
     }
 
     #[test]

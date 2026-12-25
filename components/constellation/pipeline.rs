@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
-use embedder_traits::{AnimationState, FocusSequenceNumber};
+use embedder_traits::{AnimationState, FocusSequenceNumber, LoadStatus};
 use layout_api::ScriptThreadFactory;
 use log::{debug, error, warn};
 use paint_api::{CompositionPipeline, PaintMessage, PaintProxy};
@@ -20,6 +20,44 @@ use servo_url::ServoUrl;
 
 use crate::Constellation;
 use crate::event_loop::EventLoop;
+
+/// The address of the page at the top of a tab, by which the requests of that page and of its
+/// frames are judged (docs/design/process-broker.md, check 45). The first process keeps it, and
+/// the frames share it with the page. It holds nothing when the engine is built without several
+/// processes.
+#[derive(Clone)]
+pub(crate) struct TabPage(#[cfg(feature = "multiprocess")] preck_broker::PageAddress);
+
+impl TabPage {
+    fn new(url: &ServoUrl) -> TabPage {
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = url;
+        TabPage(
+            #[cfg(feature = "multiprocess")]
+            preck_broker::PageAddress::new(url),
+        )
+    }
+
+    fn set(&self, url: &ServoUrl) {
+        #[cfg(feature = "multiprocess")]
+        self.0.set(url);
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = url;
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn address(&self) -> &preck_broker::PageAddress {
+        &self.0
+    }
+
+    /// Say to the process of `event_loop` that `pipeline` is in the tab of this address.
+    pub(crate) fn tell(&self, event_loop: &EventLoop, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        event_loop.set_page_of(pipeline, self.0.clone());
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (event_loop, pipeline);
+    }
+}
 
 /// A `Pipeline` is the constellation's view of a `Window`. Each pipeline has an event loop
 /// (executed by a script thread). A script thread may be responsible for many pipelines.
@@ -45,6 +83,13 @@ pub struct Pipeline {
     /// Note that this URL can change, for example if the page navigates
     /// to a hash URL.
     pub url: ServoUrl,
+
+    /// Whether this is an iframe of another page.
+    is_frame: bool,
+
+    /// The address of the tab's page: this one's own, or the one of the page that it is a frame
+    /// of. `None` for a frame of a page that the constellation no longer knows.
+    pub(crate) tab_page: Option<TabPage>,
 
     /// Whether this pipeline is currently running animations. Pipelines that are running
     /// animations cause composites to be continually scheduled.
@@ -77,6 +122,10 @@ pub struct Pipeline {
 
     /// Has this pipeline reported the end of its load? (No matter aborted or not)
     pub load_finished: bool,
+
+    /// How far the load of this page is, if it is the page of a tab. It is kept while another
+    /// page is shown, and told to the embedder when this one is shown again (issue #1245).
+    pub load_status: LoadStatus,
 
     /// The title of this pipeline's document.
     pub title: String,
@@ -115,6 +164,13 @@ impl Pipeline {
             new_pipeline_info.parent_info.is_some(),
             is_in_its_tab,
         );
+        let tab_page = match new_pipeline_info.parent_info {
+            Some(parent) => constellation.tab_page_of(parent),
+            None => Some(TabPage::new(&new_pipeline_info.load_data.url)),
+        };
+        if let Some(tab_page) = &tab_page {
+            tab_page.tell(&event_loop, new_pipeline_info.new_pipeline_id);
+        }
         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
             new_pipeline_info.clone(),
         )) {
@@ -133,6 +189,7 @@ impl Pipeline {
             new_pipeline_info.load_data,
             new_pipeline_info.parent_info.is_some(),
             is_in_its_tab,
+            tab_page,
         ))
     }
 
@@ -149,10 +206,19 @@ impl Pipeline {
         load_data: LoadData,
         is_frame: bool,
         is_in_its_tab: bool,
+        frame_of: Option<TabPage>,
     ) -> Self {
         // For a page that the process made in its own iframe, the pipeline was not sent by
         // `spawn`: it is the process's from the moment the constellation knows it.
         event_loop.hold_pipeline(id, webview_id, &load_data.url, is_frame, is_in_its_tab);
+        // A page at the top of a tab that was not sent by `spawn` has an address of its own.
+        let tab_page = match frame_of {
+            Some(tab_page) => Some(tab_page),
+            None => (!is_frame).then(|| TabPage::new(&load_data.url)),
+        };
+        if let Some(tab_page) = &tab_page {
+            tab_page.tell(&event_loop, id);
+        }
         let pipeline = Self {
             id,
             browsing_context_id,
@@ -161,6 +227,8 @@ impl Pipeline {
             event_loop,
             paint_proxy,
             url: load_data.url.clone(),
+            is_frame,
+            tab_page,
             children: vec![],
             animation_state: AnimationState::NoAnimationsPresent,
             document_callbacks_active: false,
@@ -171,6 +239,7 @@ impl Pipeline {
             sandboxing_flags: SandboxingFlagSet::empty(),
             completely_loaded: false,
             load_finished: false,
+            load_status: LoadStatus::Started,
             title: String::new(),
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.
@@ -185,6 +254,17 @@ impl Pipeline {
         pipeline.send_webview_hidden(webview_hidden);
 
         pipeline
+    }
+
+    /// The page is at `url` from now on. The frames of a page at the top of a tab are judged by
+    /// its new address too.
+    pub(crate) fn set_url(&mut self, url: ServoUrl) -> ServoUrl {
+        if !self.is_frame &&
+            let Some(tab_page) = &self.tab_page
+        {
+            tab_page.set(&url);
+        }
+        std::mem::replace(&mut self.url, url)
     }
 
     /// Let the `ScriptThread` for this [`Pipeline`] know that it has exited. If the `ScriptThread` hasn't

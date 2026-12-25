@@ -72,7 +72,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 | --- | --- | --- |
 | 0. Engine choice | A measurement of Servo's source and a trial port to Boa | Done |
 | 1. All-Rust prototype | The fork, every non-Rust part swapped, the split into processes, a headless mode and a minimal interface | **In progress** |
-| 2. Usable browser | Tabs, bookmarks, settings, downloads, built-in ad blocking, the Windows sandbox lockdown | **Begun:** tabs, bookmarks, settings and downloads are in the window; the blocker has no lists; the lockdown is in pieces |
+| 2. Usable browser | Tabs, bookmarks, settings, downloads, built-in ad blocking, the Windows sandbox lockdown | **Begun:** tabs, bookmarks, settings and downloads are in the window; the blocker has no lists; the Windows lockdown is a test lockdown, not audited |
 | 3. Faster JavaScript | A baseline JIT for Boa | Not started |
 | 4. Extensions and protected video | Extension support with our own store; DRM through PlayReady | Not started |
 | 5. Calls and screen sharing (proposed) | WebRTC | Not started |
@@ -146,6 +146,7 @@ Everything in this table is on `dev`, and each row links to where it is document
 | Search the web with Qwant: type words in the address field and press Enter. While you type, a panel under the field says what Enter will do and offers open tabs, bookmarks and history from your computer; nothing is sent while you type | [docs/shell.md](docs/shell.md#using-it), [docs/design/ux/address-field.md](docs/design/ux/address-field.md#46-as-built) |
 | Reach new tabs, bookmarks, history, downloads, zoom, find and settings from one menu. On Windows and Linux the tabs are in the title bar | [docs/design/ux/menu.md](docs/design/ux/menu.md), [title-bar.md](docs/design/ux/title-bar.md) |
 | Open several pages in tabs, with the keys that Firefox and Chrome share, and have the tabs come back at the next start if you choose that | [docs/design/ux/tabs.md](docs/design/ux/tabs.md) |
+| Keep bookmarks, history, settings and the sign-ins that sites remember from one start to the next, in a folder of your own account that Settings shows and opens | [docs/shell.md, Where the window keeps things](docs/shell.md#where-the-window-keeps-things-issue-1126) |
 | Type into the fields of a page | [docs/shell.md, Typing into a page](docs/shell.md#typing-into-a-page-issue-331) |
 | Keep bookmarks with the star in the address field, put them in folders, search them, and bring them in from or write them to the HTML file that Firefox and Chrome use | [docs/design/ux/bookmarks.md](docs/design/ux/bookmarks.md) |
 | See the pages you visited in a page of history with a search, get them as suggestions in the address field, and clear what the browser has kept | [docs/design/ux/history.md](docs/design/ux/history.md) |
@@ -164,7 +165,7 @@ Everything in this table is on `dev`, and each row links to where it is document
 | Get a fresh, isolated session for every run: no cookies, storage or cache shared between runs, and nothing read from or written to your own profile | [docs/headless.md, Isolation](docs/headless.md#isolation) |
 | Run page content in content processes, apart from the first process. This is the default of `preck-headless` | [docs/headless.md, In several processes](docs/headless.md#in-several-processes) |
 | Have the first process check what each content process asks of it: the network, storage, fonts, the clipboard, painting, canvas and WebGL. Some channels are not checked yet | [docs/design/process-broker.md](docs/design/process-broker.md) |
-| Start content processes under a test lockdown (`--sandbox`): on Linux they cannot open a file, make a socket or start a program; on Windows they get some of the pieces of a lockdown. It is a test tool and not a security boundary | [docs/headless.md, With the test lockdown](docs/headless.md#with-the-test-lockdown) |
+| Start content processes under a test lockdown (`--sandbox`): on Linux they cannot open a file, make a socket or start a program; on Windows they can also open no other process and no key of the registry, and cannot call into the window system. It is a test tool and not a security boundary, and nobody has audited either | [docs/headless.md, With the test lockdown](docs/headless.md#with-the-test-lockdown) |
 | Test the headless program, its content processes and its isolation with one command that a script can rely on | [docs/headless.md, The smoke test](docs/headless.md#the-smoke-test) |
 | Test the window with its own check, which uses it as a person would and can take a picture, in a virtual display if there is no screen | [docs/shell.md, The self-check](docs/shell.md#the-self-check-and-the-screenshot) |
 | Have every pull request checked for style, dependencies and their licences, sign-off, lints, and a build with tests on Linux and on Windows | [docs/checks.md](docs/checks.md#the-six-checks) |
@@ -178,7 +179,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 | Our own interface, written from scratch in Iced. The window on `dev` has tabs, bookmarks, history, downloads, settings, find and zoom, and part of a [new design](docs/design/ux/main-window.md), and searches with Qwant from the address field; suggestions from Qwant, and a page's own dialogs, pickers and menus, are not there yet | Phases 1 and 2 ([roadmap, Architecture](ROADMAP.md#architecture)) |
 | JavaScript on Boa and WebAssembly on Wasmtime, in place of SpiderMonkey. Under way ([how it is built](#how-it-is-built)) | Phase 1 ([roadmap, JavaScript](ROADMAP.md#javascript)) |
 | Built-in blocking of ads and trackers, with Brave's [adblock-rust](https://github.com/brave/adblock-rust). The blocker is in the window; the lists, the job that makes the lists file and a release check are not built ([docs/design/blocker-lists.md](docs/design/blocker-lists.md)) | Phase 2 ([roadmap, Built-in ad blocking](ROADMAP.md#built-in-ad-blocking)) |
-| A sandbox: content processes with almost no permissions, locked down on Windows first. A test lockdown on Linux and some pieces on Windows are on `dev`. The rest of the Windows design, the media process that audio and video need under a lockdown, and the security audit are not ([docs/design/process-lockdown-windows.md](docs/design/process-lockdown-windows.md), [docs/design/process-broker/454-media-process.md](docs/design/process-broker/454-media-process.md)) | Phase 2 ([roadmap, Sandboxing](ROADMAP.md#sandboxing)) |
+| A sandbox: content processes with almost no permissions, locked down on Windows first. A test lockdown on Linux and the token of the Windows design are on `dev`, behind `--sandbox`. The media process that audio and video need under a lockdown, and the security audit are not ([docs/design/process-lockdown-windows.md](docs/design/process-lockdown-windows.md), [docs/design/process-broker/454-media-process.md](docs/design/process-broker/454-media-process.md)) | Phase 2 ([roadmap, Sandboxing](ROADMAP.md#sandboxing)) |
 | A baseline JIT for Boa, so that heavy web apps run at usable speed | Phase 3 ([roadmap, JavaScript](ROADMAP.md#javascript)) |
 | Extensions, and protected video | Phase 4 ([roadmap, Features](ROADMAP.md#features)) |
 | Calls and screen sharing | Phase 5, proposed ([roadmap, Features](ROADMAP.md#calls-and-screen-sharing-phase-5-proposed)) |
@@ -213,9 +214,9 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 The main ones. [docs/limitations.md](docs/limitations.md) has each in full.
 
 - **It is not a browser yet.** No dialogs, pickers or context menus of a page, no second or private window, no stop button, and Tab does not go through a page's links.
+- **What you do is kept unencrypted on your computer,** in a folder of your account that Settings shows. Whoever can read your files can read it.
 - **Nothing is blocked by default:** no blocker lists are shipped.
 - **No updates, no crash reports and no first-run screen.** Watch the releases yourself.
-- **The window keeps nothing unless you ask it to.** Bookmarks, history and settings are gone when it closes, unless you start it with a folder for them: `--profile FOLDER`.
 - **There is no sandbox that holds, and there has been no security audit.** The window runs the engine in one process. The process split and the test lockdowns are for testing.
 - **Barely tried by people.** The downloads are unsigned test builds for Windows without audio or video. Nobody has used the window on a real screen, or followed the Windows build steps by hand. Linux is tested by hand on Debian 13 only.
 - **JavaScript runs on SpiderMonkey (C++),** and will be slower on Boa, which has no JIT compiler.

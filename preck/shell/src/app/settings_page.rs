@@ -8,6 +8,8 @@
 
 use super::reveal::Reveal;
 use super::*;
+use crate::data_folder::Nothing;
+use crate::download_manager;
 use crate::settings::describe::Region;
 use crate::sidebar::Stands;
 
@@ -30,6 +32,13 @@ impl App {
             facts
                 .notices
                 .push(strings::settings::BLOCKER_NOT_STARTED.to_owned());
+        }
+        // Why nothing is kept, in the place of the general sentence.
+        if let Some(said) = self.options.keeps_nothing.as_ref().and_then(Nothing::said) {
+            facts
+                .notices
+                .retain(|notice| notice != strings::settings::PROFILE_NONE);
+            facts.notices.insert(0, said);
         }
         facts
     }
@@ -213,6 +222,9 @@ impl App {
         if self.history_has_the_keyboard() {
             return self.history_input(input);
         }
+        if self.downloads_search_has_the_keyboard() {
+            return self.downloads_input(input);
+        }
         if !self.settings_has_the_keyboard() {
             return Task::none();
         }
@@ -274,6 +286,7 @@ impl App {
         // browser") are not on a page of this build (rule EE10).
         let pressed = page.take_pressed();
         let profile = page.profile.clone();
+        let text_scale = self.text_scale;
         if profile != self.loaded.profile {
             self.apply_profile(&profile);
             let facts = self.settings_facts();
@@ -281,15 +294,27 @@ impl App {
                 page.facts = facts;
             }
         }
+        // A larger text size needs a wider window.
+        let fit = if self.text_scale == text_scale {
+            Task::none()
+        } else {
+            self.fit_window()
+        };
         if pressed.contains(&settings_window::LICENCES) {
             self.open_licences();
         }
+        // "Open the folder" opens it in the system's file manager.
+        if pressed.contains(&settings_window::DATA_FOLDER) &&
+            let Some(folder) = &self.options.profile
+        {
+            download_manager::open(folder);
+        }
         // "Clear browsing data" opens the form on the history page (rule CL1 of the history page).
         if pressed.contains(&settings_window::CLEAR_DATA) {
-            return self.open_clearing();
+            return Task::batch([fit, self.open_clearing()]);
         }
         self.refresh_settings();
-        self.scroll_settings_to_keyboard()
+        Task::batch([fit, self.scroll_settings_to_keyboard()])
     }
 
     /// The part that scrolls shows the stop that has the keyboard (rule EO5). The row of the

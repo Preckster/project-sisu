@@ -10,9 +10,10 @@
 # 56 bytes), which it took as a download; "Show all downloads" was then pressed in the panel of the
 # downloads button, through UI Automation. The button is after the address field, named
 # "Downloads". The page is a Document named by its heading, which is also the name of the tab and
-# the window's title; its list has one row, named for the file, with the state and the host as
-# text and the three buttons of a finished file, each named for what it does and to which file
-# (rule DL8), and "Clear the list" after the list. The panel is closed again.
+# the window's title; the search field, the sentence and the two buttons of its head come first,
+# then the heading of the day over a list of that name. The list has one row, named for the
+# file, with the state and the host as text, "Open", "Show in folder" and the button with three
+# dots, behind which "Remove from the list" is (rule DL8). The panel is closed again.
 #
 # The step "Read the window through UI Automation" of `Windows build and test` compares this file
 # with the running preck-shell.exe in the same way as with uia-expected-tree.txt (see there for
@@ -43,11 +44,16 @@ Window "Downloads - Preck"
     Button "Menu"
   Group "Page"
   Document "Downloads"
-    List "Downloads"
+    Edit "Search downloads"
+    Text "Downloads"
+    Text "Files you downloaded. Clearing the list keeps the files."
+    Button "Clear the list"
+    Button "Open folder"
+    Text "Today"
+    List "Today"
       ListItem "download-sample.bin"
         Text "56 B, finished. From 127.0.0.1:8732"
         Button "Open: download-sample.bin"
         Button "Show in folder: download-sample.bin"
-        Button "Remove from the list: download-sample.bin"
-    Button "Clear the list"
+        Button "More for download-sample.bin"
   StatusBar "Status"

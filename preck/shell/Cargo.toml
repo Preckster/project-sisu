@@ -37,6 +37,7 @@ window = [
     "dep:iced",
     "dep:iced_renderer",
     "dep:iced_tiny_skia",
+    "dep:iced_wgpu",
     "dep:image",
     "dep:preck-process",
     "dep:rfd",
@@ -83,6 +84,9 @@ iced_renderer = { version = "0.14", optional = true, default-features = false }
 # two frames. Already the renderer of `iced`. Not a dev-dependency: those are built also without
 # the window, where `softbuffer` has no backend and does not compile.
 iced_tiny_skia = { version = "0.14", optional = true, default-features = false }
+# Iced's GPU renderer by name, for `--lose-card`. Already in `iced`, and ours is taken in its
+# place (third_party/iced_wgpu).
+iced_wgpu = { version = "0.14", optional = true, default-features = false }
 image = { workspace = true, optional = true }
 # The days and clock times of the history page, in the system's time zone (issue #549). The
 # engine already holds it, so the lock file gains no new package. Not optional, so that the tests
@@ -258,6 +262,16 @@ required-features = ["window"]
 # asked for again after `Engine::clear_cache`.
 [[test]]
 name = "clear_page"
+required-features = ["window"]
+
+# The page test of what websites keep from one run to the next (issue #1126), and of clearing it.
+[[test]]
+name = "kept_page"
+required-features = ["window"]
+
+# A second start on a folder that is held hands its address over and ends (issue #1126).
+[[test]]
+name = "second_start"
 required-features = ["window"]
 
 # The page test of downloads (issue #348): a server of its own sends files slowly; a download

@@ -16,7 +16,7 @@
 //! tests of the plan run against a model, with no window.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -109,6 +109,7 @@ fn answer(mut stream: TcpStream) {
         );
     }
     let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 /// What the window says of one row of its list.
@@ -162,7 +163,8 @@ pub enum Expect {
     /// The panel is open, with the keyboard on its first button and the row in it (rule DL6).
     PanelOpen,
     PanelClosed,
-    /// The page of downloads is shown with the row, and the keyboard on its first button (DL7).
+    /// The page of downloads is shown with the row, and the keyboard in its search field, its
+    /// first stop (DL7).
     OnPage,
     /// The keyboard is on the stop of the page with this number.
     OnStop(usize),
@@ -253,17 +255,7 @@ pub fn plan(server: &Server) -> Vec<Step> {
         step(
             key(false, false, Key::Tab),
             Expect::OnStop(1),
-            "Tab went to \"Show in folder\"",
-        ),
-        step(
-            key(false, false, Key::Tab),
-            Expect::OnStop(2),
-            "Tab went to \"Remove from the list\"",
-        ),
-        step(
-            key(false, false, Key::Tab),
-            Expect::OnStop(3),
-            "Tab went to \"Clear the list\"",
+            "Tab went from the search field to \"Clear the list\"",
         ),
         step(
             key(false, false, Key::Enter),
