@@ -7529,6 +7529,7 @@ where
                     NeedsToReload::Yes(pipeline_id, load_data),
                 );
             }
+            self.keep_state_of_let_go(webview_id, pipeline_id);
             self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
         }
         // Those pages, and the ones that were discarded before.
@@ -8634,8 +8635,10 @@ where
         url: ServoUrl,
         url_before: ServoUrl,
     ) {
-        self.note_history_state(pipeline_id, history_state_id);
         let ended = self.end_traversal_of_frames(pipeline_id);
+        // After it: ending a traversal can close pages, and so prune what is kept of states
+        // that no entry names.
+        self.note_history_state(pipeline_id, history_state_id);
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_history_state_id = pipeline.history_state_id;
