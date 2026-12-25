@@ -135,6 +135,7 @@ use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{Referrer, UpgradeInsecureNavigations};
+use net_traits::response::PendingRedirect;
 use net_traits::{self, AsyncRuntime, FetchThread, ReferrerPolicy, ResourceThreads};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
@@ -212,12 +213,14 @@ use crate::frame_request::{FrameLoad, load_for_parent, route_frame_load};
 use crate::left_page::left_page_to_discard;
 use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
-use crate::media_processes::{MediaProcessSetup, MediaProcesses};
+use crate::media_processes::{MediaProcessSetup, MediaProcesses, web_view_of_page};
 #[cfg(feature = "multiprocess")]
 use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
 use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortBacklog, PortSender, what_goes_after};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
+#[cfg(feature = "multiprocess")]
+use crate::redirect::{Redirected, follow_redirect, redirected_load};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::serviceworker_updates::{PendingStateUpdates, ServiceWorkerManagerKey};
 use crate::session_history::{
@@ -253,6 +256,10 @@ struct AskedFrameLoad {
     source_id: PipelineId,
     load_data: LoadData,
     history_handling: NavigationHistoryBehavior,
+    /// The load is that of a redirect to another site (#941): the pending page that it takes the
+    /// place of, and the redirect.
+    #[cfg(feature = "multiprocess")]
+    redirected: Option<(PipelineId, PendingRedirect)>,
 }
 
 #[derive(Debug)]
@@ -446,6 +453,22 @@ pub struct Constellation<STF, SWF> {
     /// via a per-process installer.
     namespace_receiver: RoutedReceiver<PipelineNamespaceRequest>,
     pub(crate) namespace_ipc_sender: GenericSender<PipelineNamespaceRequest>,
+
+    /// The navigations of content processes that were redirected to another site, from the
+    /// gates of their network channels (#941).
+    #[cfg(feature = "multiprocess")]
+    redirect_receiver: Receiver<(PipelineId, Redirected)>,
+    #[cfg(feature = "multiprocess")]
+    pub(crate) redirect_sender: Sender<(PipelineId, Redirected)>,
+
+    /// The requests for a pipeline namespace of the processes that have a gate, each with the
+    /// record of the process that asked.
+    #[cfg(feature = "multiprocess")]
+    process_namespace_receiver: Receiver<preck_broker::NamespaceAsked>,
+
+    /// What the gate of a new process is given to put its requests into.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) process_namespace_sender: Sender<preck_broker::NamespaceAsked>,
 
     /// What content processes say about their media processes, through their gates.
     #[cfg(feature = "multiprocess")]
@@ -879,12 +902,17 @@ where
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+                #[cfg(feature = "multiprocess")]
+                let (process_namespace_sender, process_namespace_receiver) = unbounded();
 
                 #[cfg(feature = "multiprocess")]
                 let (media_ipc_sender, media_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 #[cfg(feature = "multiprocess")]
                 let media_receiver = media_ipc_receiver.route_preserving_errors();
+
+                #[cfg(feature = "multiprocess")]
+                let (redirect_sender, redirect_receiver) = unbounded();
 
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
@@ -954,6 +982,14 @@ where
                     service_workers_pending_update: Default::default(),
                     namespace_receiver,
                     namespace_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    redirect_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    redirect_sender,
+                    #[cfg(feature = "multiprocess")]
+                    process_namespace_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    process_namespace_sender,
                     #[cfg(feature = "multiprocess")]
                     media_receiver,
                     #[cfg(feature = "multiprocess")]
@@ -1296,6 +1332,9 @@ where
         // Set for a page that is made in another browsing context group than its tab's, in an
         // event loop of its own.
         other_group: Option<&Rc<RefCell<BrowsingContextGroup>>>,
+        // A redirect to another site that the page follows in place of fetching its address
+        // (issue #941).
+        redirect: Option<PendingRedirect>,
     ) {
         if self.shutting_down {
             return;
@@ -1374,7 +1413,10 @@ where
         event_loop.hold_url(&load_data.url);
         // It is also named for this pipeline: the one navigation that the page makes for itself is
         // the only one that the process is given an address for (check 8, a name is used up).
-        event_loop.name_page(new_pipeline_id, &load_data);
+        match &redirect {
+            Some(redirect) => event_loop.name_redirect(new_pipeline_id, &load_data, redirect),
+            None => event_loop.name_page(new_pipeline_id, &load_data),
+        }
         // If another process made this page's number (an iframe of another site), that process
         // may no longer speak for it.
         #[cfg(feature = "multiprocess")]
@@ -1397,9 +1439,10 @@ where
             webview_hidden,
             target_snapshot_params,
             frame_name: name,
+            redirect: redirect.map(Box::new),
         };
         let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
-        let mut pipeline = match Pipeline::spawn(
+        let pipeline = match Pipeline::spawn(
             new_pipeline_info,
             event_loop,
             self,
@@ -1409,7 +1452,6 @@ where
             Ok(pipeline) => pipeline,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
-        pipeline.sandboxing_flags = sandboxing_flags;
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
@@ -1537,8 +1579,13 @@ where
             ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
+            /// The same from a process that has a gate of its own, with its record.
+            #[cfg(feature = "multiprocess")]
+            ProcessPipelineNamespace(PipelineNamespaceRequest, Arc<preck_broker::ProcessRecord>),
             #[cfg(feature = "multiprocess")]
             MediaProcess(MediaProcessRequest),
+            #[cfg(feature = "multiprocess")]
+            Redirect(PipelineId, Redirected),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
             BackgroundHangMonitor(HangAlert),
             Embedder(EmbedderToConstellationMessage),
@@ -1579,9 +1626,17 @@ where
 
         #[cfg(feature = "multiprocess")]
         sel.recv(&self.media_receiver);
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.redirect_receiver);
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.process_namespace_receiver);
 
         // The lifelines of the processes come after the receivers above.
-        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 8 } else { 7 };
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") {
+            10
+        } else {
+            7
+        };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
@@ -1632,6 +1687,20 @@ where
                     .recv(&self.media_receiver)
                     .expect("Unexpected media process channel panic in constellation")
                     .map(Request::MediaProcess),
+                #[cfg(feature = "multiprocess")]
+                8 => {
+                    let (pipeline_id, redirect) = oper
+                        .recv(&self.redirect_receiver)
+                        .expect("The constellation holds a sender of the redirects");
+                    Ok(Request::Redirect(pipeline_id, redirect))
+                },
+                #[cfg(feature = "multiprocess")]
+                9 => {
+                    let (record, request) = oper
+                        .recv(&self.process_namespace_receiver)
+                        .expect("Unexpected namespace channel panic in constellation");
+                    request.map(|request| Request::ProcessPipelineNamespace(request, record))
+                },
                 _ => {
                     // A process has ended and has been collected.
                     let process_index = index - FIRST_LIFELINE;
@@ -1668,10 +1737,27 @@ where
                 self.handle_request_from_service_worker_manager(message, is_private);
             },
             Request::PipelineNamespace(message) => {
-                self.handle_request_for_pipeline_namespace(message)
+                self.handle_request_for_pipeline_namespace(message, |_| {})
             },
             #[cfg(feature = "multiprocess")]
+            Request::ProcessPipelineNamespace(message, record) => self
+                .handle_request_for_pipeline_namespace(message, |namespace| {
+                    record.note_namespace(namespace)
+                }),
+            #[cfg(feature = "multiprocess")]
             Request::MediaProcess(message) => self.handle_media_process_request(message),
+            #[cfg(feature = "multiprocess")]
+            Request::Redirect(pipeline_id, Redirected::Away(redirect)) => {
+                self.handle_redirect_to_another_site(pipeline_id, *redirect)
+            },
+            #[cfg(feature = "multiprocess")]
+            Request::Redirect(pipeline_id, Redirected::Within(status)) => {
+                // The load of the page is now the request that follows the redirect: what a
+                // later redirect or a reload starts from.
+                if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
+                    follow_redirect(&mut pipeline.load_data, status);
+                }
+            },
             Request::Embedder(message) => self.handle_request_from_embedder(message),
             Request::Script(message) => {
                 self.handle_request_from_script(message);
@@ -1716,6 +1802,7 @@ where
         match request {
             MediaProcessRequest::Start {
                 event_loop,
+                page,
                 number,
                 reply,
             } => {
@@ -1729,29 +1816,51 @@ where
                 // after the process's `RemoveProcess`, which would leave a media process that
                 // no entry ends.
                 let record = record.filter(|record| record.media_start_wanted(number));
-                match (event_loop, record, &self.media_process) {
-                    (Some(event_loop), Some(record), Some(setup)) => self
+                // The page is one that the process holds, so that muting a page mutes it, and
+                // one that is open, so that its close ends what is started for it. A pipeline
+                // that is closing does not count: its exit ends what the process has for it.
+                let held = self
+                    .pipelines
+                    .values()
+                    .filter(|pipeline| Some(pipeline.event_loop.id()) == event_loop)
+                    .filter(|pipeline| !pipeline.event_loop.is_closing_pipeline(pipeline.id))
+                    .map(|pipeline| pipeline.webview_id);
+                let webview =
+                    web_view_of_page(page, held, |webview| self.webviews.contains_key(webview));
+                match (event_loop, record, webview, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(webview), Some(setup)) => self
                         .media_processes
-                        .start(event_loop, number, record, setup, reply),
-                    // The content process is gone meanwhile.
-                    _ => {
+                        .start(event_loop, webview, number, record, setup, reply),
+                    // The content process or the page is gone meanwhile.
+                    (_, record, ..) => {
+                        if let Some(record) = record {
+                            record.media_ended(number);
+                        }
                         let _ = reply.send(None);
                     },
                 }
             },
-            MediaProcessRequest::Lost { event_loop, .. } => {
+            MediaProcessRequest::Lost {
+                event_loop, number, ..
+            } => {
                 if let Some(event_loop) = event_loop {
-                    self.media_processes.end(event_loop);
+                    self.media_processes.end_lost(event_loop, number);
                 }
             },
         }
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_request_for_pipeline_namespace(&mut self, request: PipelineNamespaceRequest) {
+    fn handle_request_for_pipeline_namespace(
+        &mut self,
+        request: PipelineNamespaceRequest,
+        note: impl FnOnce(PipelineNamespaceId),
+    ) {
         let PipelineNamespaceRequest(sender) = request;
         match self.next_pipeline_namespace_id() {
             Some(namespace_id) => {
+                // Before the answer: the process names numbers of it as soon as it has it.
+                note(namespace_id);
                 let _ = sender.send(namespace_id);
             },
             None => {
@@ -1914,13 +2023,7 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
-                let cuts_ties = self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
-                    let shown_origin = match &pipeline.load_data.load_origin {
-                        LoadOrigin::Script(origin) => Some(origin.immutable()),
-                        LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
-                    };
-                    goes_to_another_site(pipeline.url(), shown_origin, &load_data.url)
-                });
+                let cuts_ties = self.leaves_site(webview_id, pipeline_id, &load_data.url);
                 // What waits in the history does not follow the newer wish of the person.
                 let dropped = self.drop_queued_history_traversals(webview_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
@@ -1949,6 +2052,15 @@ where
                 self.tell_event_loops_of_closed_tab(webview_id);
                 self.fire_beforeunload_in_closed_page(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
+            },
+            EmbedderToConstellationMessage::SetWebViewMuted(webview_id, muted) => {
+                // Nothing is kept for a web view that is closed.
+                #[cfg(feature = "multiprocess")]
+                if self.webviews.contains_key(&webview_id) {
+                    self.media_processes.set_muted(webview_id, muted);
+                }
+                #[cfg(not(feature = "multiprocess"))]
+                let _ = (webview_id, muted);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
                 webview_id,
@@ -3219,7 +3331,7 @@ where
                 preck_broker::admit_font_service(record, &senders.system_font_service_sender);
             senders.namespace_request_sender = preck_broker::admit_namespace_requests(
                 record,
-                senders.namespace_request_sender.clone(),
+                self.process_namespace_sender.clone(),
             );
             return Some(record.clone());
         }
@@ -4022,18 +4134,33 @@ where
                     None => constellation_sender,
                 };
 
+                // Its channel to the font service is its own as well, as a content process's is
+                // (check 32): it asks under its own number, and ends no process.
+                #[cfg(feature = "multiprocess")]
+                let system_font_service_sender = match &manager_record {
+                    Some(record) => preck_broker::admit_font_service(
+                        record,
+                        &self.system_font_service.to_sender(),
+                    ),
+                    None => self.system_font_service.to_sender(),
+                };
+                #[cfg(not(feature = "multiprocess"))]
+                let system_font_service_sender = self.system_font_service.to_sender();
+
                 let sw_senders = SWManagerSenders {
                     constellation_sender,
                     resource_threads,
                     own_sender: own_sender.clone(),
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
-                    system_font_service_sender: self.system_font_service.to_sender(),
+                    system_font_service_sender,
                     namespace_request_sender: self.namespace_ipc_sender.clone(),
                 };
-                // What a manager that is a process writes for painting and for namespaces is read
-                // in its own group of the router (#1450). No rules are applied to it (F21). Its
-                // channel to the constellation is the gate above.
+                // What a manager that is a process writes for painting is read in its own group of
+                // the router (#1450); no rules are applied to it (F21). Its requests for
+                // namespaces pass a gate with the rate of check 31, and what it is given is noted
+                // on its record, for its service workers' numbers (check 64). Its channel to the
+                // constellation is the gate above.
                 #[cfg(feature = "multiprocess")]
                 let sw_senders = match &manager_record {
                     Some(record) if opts::get().multiprocess => SWManagerSenders {
@@ -4041,6 +4168,10 @@ where
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
                             record.router_group(),
+                            {
+                                let writer = record.unreadable_report();
+                                move || writer.end_at_panic()
+                            },
                             |message| match message {
                                 Ok(message) => Some(message),
                                 Err(error) => {
@@ -4050,10 +4181,13 @@ where
                             },
                         )
                         .expect("a channel for the content process"),
-                        namespace_request_sender: preck_broker::admit_relay(
-                            record,
-                            sw_senders.namespace_request_sender,
-                        ),
+                        namespace_request_sender: {
+                            record.serves_service_workers_of(&origin);
+                            preck_broker::admit_namespace_requests(
+                                record,
+                                self.process_namespace_sender.clone(),
+                            )
+                        },
                         ..sw_senders
                     },
                     _ => sw_senders,
@@ -4522,6 +4656,16 @@ where
         self.fail_javascript_evaluations(pipeline_id);
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
+        // The media process of a page ends when its content process holds the page no more.
+        #[cfg(feature = "multiprocess")]
+        if !self.pipelines.values().any(|other| {
+            other.webview_id == pipeline.webview_id &&
+                other.event_loop.id() == pipeline.event_loop.id()
+        }) {
+            self.media_processes
+                .end_page(pipeline.event_loop.id(), pipeline.webview_id);
+        }
+
         // The network keeps the answers of the page's preloads; no request will use them now.
         // Every way a page goes ends here, the loss of its process too.
         let resource_threads = if pipeline.event_loop.is_private() {
@@ -4682,6 +4826,20 @@ where
         backtrace: &Option<String>,
     ) {
         let top_level = BrowsingContextId::from(webview_id);
+        // The tab's page is lost with whatever was loading (issue #1383). The history goes back
+        // to the entry of that page first, so that the crash page is put there.
+        let shown = self
+            .browsing_contexts
+            .get(&top_level)
+            .map(|context| context.pipeline_id)
+            .filter(|pipeline_id| lost.contains(pipeline_id));
+        if let Some(shown) = shown {
+            self.end_loads_of_lost_tab(webview_id, shown);
+            // A send to the lost process that failed there has seen to all of this already.
+            if !self.pipelines.contains_key(&shown) {
+                return;
+            }
+        }
         let Some(webview) = self.webviews.get(&webview_id) else {
             return warn!("Lost pages of unknown WebView: {webview_id:?}");
         };
@@ -4696,12 +4854,6 @@ where
             .filter(|pipeline| pipeline.webview_id == webview_id)
             .map(|pipeline| (pipeline.id, pipeline.browsing_context_id))
             .collect();
-        let tab_is_lost = pages.iter().any(|(pipeline_id, context_id)| {
-            *context_id == top_level &&
-                (pending.contains(pipeline_id) ||
-                    is_shown(&self.pipelines, &self.browsing_contexts, *pipeline_id))
-        });
-
         for (pipeline_id, context_id) in &pages {
             if !pending.contains(pipeline_id) &&
                 !is_shown(&self.pipelines, &self.browsing_contexts, *pipeline_id)
@@ -4710,20 +4862,34 @@ where
             }
         }
 
-        if tab_is_lost {
+        if shown.is_some() {
             return self.handle_panic_in_webview(webview_id, reason, backtrace);
         }
 
         for (pipeline_id, context_id) in pages {
-            if context_id == top_level || self.is_in_a_lost_page(webview_id, context_id, lost) {
+            if self.is_in_a_lost_page(webview_id, context_id, lost) {
                 continue;
             }
             if pending.contains(&pipeline_id) {
-                self.replace_pending_frame_load(webview_id, pipeline_id, reason, backtrace);
+                self.replace_pending_load(webview_id, pipeline_id, reason, backtrace);
             } else if is_shown(&self.pipelines, &self.browsing_contexts, pipeline_id) {
                 self.replace_lost_frame(webview_id, context_id, pipeline_id, reason, backtrace);
             }
         }
+    }
+
+    /// The page `shown` of a tab is lost: what the tab and its frames were loading ends, and
+    /// the history is on the entry of the documents shown again, as before a traversal. What
+    /// waited behind a traversal is not applied to the crash page.
+    fn end_loads_of_lost_tab(&mut self, webview_id: WebViewId, shown: PipelineId) {
+        self.drop_queued_history_traversals(webview_id);
+        let top_level = BrowsingContextId::from(webview_id);
+        let (distance, pipelines_to_close) =
+            self.end_pending_load(webview_id, top_level, true, Some(shown));
+        if distance != 0 {
+            self.notify_history_changed(webview_id);
+        }
+        self.close_ended_pipelines(webview_id, pipelines_to_close);
     }
 
     /// Whether one of the pages that hold the frame `context_id` is among `lost`.
@@ -4835,6 +5001,7 @@ where
             TargetSnapshotParams::default(),
             None,
             None,
+            None,
         );
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return;
@@ -4853,8 +5020,9 @@ where
         });
     }
 
-    /// The load of a frame ends in the crash page: the process of the new page is gone.
-    fn replace_pending_frame_load(
+    /// A load ends in the crash page: the process of the new page is gone. The page shown in
+    /// its place so far stays until the crash page is there.
+    fn replace_pending_load(
         &mut self,
         webview_id: WebViewId,
         pipeline_id: PipelineId,
@@ -4864,7 +5032,28 @@ where
         let Some(old_load_data) = self.refresh_load_data(pipeline_id) else {
             return warn!("{pipeline_id}: lost load is missing");
         };
-        let Some(change) = self
+        let opener = self
+            .pipelines
+            .get(&pipeline_id)
+            .and_then(|pipeline| pipeline.opener);
+        // The crash page of the tab is lost before it is there. The load ends as by Stop, or
+        // the history would stay on the entry that the load was for (issue #1383).
+        let top_level = BrowsingContextId::from(webview_id);
+        if old_load_data.crash.is_some() &&
+            self.browsing_contexts.contains_key(&top_level) &&
+            self.pipelines
+                .get(&pipeline_id)
+                .is_some_and(|pipeline| pipeline.browsing_context_id == top_level)
+        {
+            self.drop_queued_history_traversals(webview_id);
+            let (_, pipelines_to_close) = self.end_pending_load(webview_id, top_level, false, None);
+            self.notify_history_changed(webview_id);
+            self.set_frame_tree_for_webview(webview_id);
+            self.close_ended_pipelines(webview_id, pipelines_to_close);
+            self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
+            return error!("crash page crashed");
+        }
+        let Some(mut change) = self
             .webviews
             .get_mut(&webview_id)
             .and_then(|webview| webview.remove_pending_change_for_pipeline(pipeline_id))
@@ -4879,22 +5068,31 @@ where
                 None => return warn!("{pipeline_id}: lost load of a closed frame"),
             },
         };
+        let is_tab = change.browsing_context_id == BrowsingContextId::from(webview_id);
         if old_load_data.crash.is_some() {
+            if is_tab {
+                self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
+            }
             return error!("crash page crashed");
         }
 
+        // The group that was made for a page without ties may still know the lost event loop.
+        if let Some(cut) = change.cuts_ties.as_mut() {
+            cut.group = Default::default();
+        }
         let new_pipeline_id = PipelineId::new();
         self.new_pipeline(
             new_pipeline_id,
             change.browsing_context_id,
             webview_id,
             parent_pipeline_id,
-            None,
+            opener.filter(|_| is_tab && change.cuts_ties.is_none()),
             change.viewport_details,
             crash_load_data(&old_load_data, reason, backtrace),
             is_private,
             TargetSnapshotParams::default(),
             None,
+            change.cuts_ties.as_ref().map(|cut| &cut.group),
             None,
         );
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
@@ -4908,17 +5106,36 @@ where
                 .insert(new_pipeline_id);
         }
         // A load from history keeps the entry that it was for, so that the crash page gets there.
+        // The tab's page goes into the history as the lost one would have.
         let replace = match change.replace {
             Some(NeedsToReload::Yes(..)) => change.replace.clone(),
+            _ if is_tab => change.replace.clone(),
+            // Told to the parent as a document that no `<iframe>` of its asked for.
             _ => Some(NeedsToReload::Yes(pipeline_id, old_load_data)),
         };
+        // The tab's page stays, so its crash page can end like any load: by Stop, Back or
+        // another address. The embedder hears of the crash when the page is there.
+        if is_tab {
+            webview.crash_to_report = Some((new_pipeline_id, reason.to_owned(), backtrace.clone()));
+        }
         webview.add_pending_change(SessionHistoryChange {
             new_pipeline_id,
-            // Told to the parent as a document that no `<iframe>` of its asked for.
             replace,
-            in_place_of_lost_page: true,
+            in_place_of_lost_page: !is_tab,
             ..change
         });
+    }
+
+    fn tell_embedder_of_crash(
+        &self,
+        webview_id: WebViewId,
+        reason: String,
+        backtrace: Option<String>,
+    ) {
+        self.constellation_to_embedder_proxy
+            .send(ConstellationToEmbedderMsg::Panic(
+                webview_id, reason, backtrace,
+            ));
     }
 
     fn handle_panic_in_webview(
@@ -4927,12 +5144,7 @@ where
         reason: &str,
         backtrace: &Option<String>,
     ) {
-        self.constellation_to_embedder_proxy
-            .send(ConstellationToEmbedderMsg::Panic(
-                webview_id,
-                reason.to_owned(),
-                backtrace.clone(),
-            ));
+        self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
 
         let browsing_context_id = BrowsingContextId::from(webview_id);
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
@@ -4977,6 +5189,7 @@ where
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             webview.lost_page = Some(LostPage {
                 pipeline_id,
+                opener,
                 load_data: old_load_data.clone(),
                 entry: replace.clone(),
             });
@@ -5001,6 +5214,7 @@ where
             new_load_data,
             is_private,
             TargetSnapshotParams::default(),
+            None,
             None,
             None,
         );
@@ -5330,6 +5544,7 @@ where
             TargetSnapshotParams::default(),
             None,
             None,
+            None,
         );
 
         self.system_font_service
@@ -5390,6 +5605,10 @@ where
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
         debug!("{webview_id}: Closing");
+
+        // Here, so that a page that closes itself ends its media process too.
+        #[cfg(feature = "multiprocess")]
+        self.media_processes.close_webview(webview_id);
 
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         self.webdriver_load_status_senders.remove(&webview_id);
@@ -5708,6 +5927,28 @@ where
                 return debug!("{browsing_context_id}: The load that was asked for is replaced");
             }
             let asked = asked.remove();
+            #[cfg(feature = "multiprocess")]
+            if let Some((old_pipeline_id, redirect)) = asked.redirected {
+                let pending = self
+                    .webviews
+                    .get(&webview_id)
+                    .is_some_and(|webview| webview.pipeline_is_pending(old_pipeline_id));
+                if !pending {
+                    self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
+                    return;
+                }
+                let mut load_data = asked.load_data;
+                load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+                return self.restart_redirected_page(
+                    old_pipeline_id,
+                    new_pipeline_id,
+                    Some(parent_pipeline_id),
+                    load_data,
+                    target_snapshot_params,
+                    name,
+                    redirect,
+                );
+            }
             // As when it was asked: a page that the frame has left meanwhile loads nothing.
             let source = self.get_activity(asked.source_id);
             if route_frame_load(false, source, false) == FrameLoad::Drop {
@@ -5803,6 +6044,7 @@ where
             target_snapshot_params,
             name,
             None,
+            None,
         );
 
         // A new address for a frame that history is loading again ends the whole traversal: the
@@ -5836,6 +6078,189 @@ where
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
         }
         self.close_ended_pipelines(webview_id, ended_pipelines);
+    }
+
+    /// The network redirected the load of the pending page `pipeline_id` to another site, and
+    /// its process was not told (#941). The page is started again in the process of that site.
+    #[cfg(feature = "multiprocess")]
+    fn handle_redirect_to_another_site(
+        &mut self,
+        pipeline_id: PipelineId,
+        redirect: PendingRedirect,
+    ) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
+        };
+        let (webview_id, browsing_context_id) = (pipeline.webview_id, pipeline.browsing_context_id);
+        // A load that was ended or replaced meanwhile goes nowhere.
+        let Some(replaces) = self
+            .webviews
+            .get(&webview_id)
+            .and_then(|webview| webview.pending_change_for_pipeline(pipeline_id))
+            .map(|change| change.replace.is_some())
+        else {
+            return;
+        };
+        let Some(load_data) = redirected_load(&pipeline.load_data, &redirect) else {
+            return;
+        };
+        if browsing_context_id == BrowsingContextId::from(webview_id) {
+            let target_snapshot_params = pipeline.target_snapshot_params;
+            return self.restart_redirected_page(
+                pipeline_id,
+                PipelineId::new(),
+                None,
+                load_data,
+                target_snapshot_params,
+                None,
+                redirect,
+            );
+        }
+
+        // The number of a frame's page is made by its parent's event loop, as for any load of a
+        // frame. A load that the frame has asked for since wins.
+        if self.asked_frame_loads.contains_key(&browsing_context_id) {
+            return;
+        }
+        let Some(parent_pipeline_id) = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| browsing_context.parent_pipeline_id)
+        else {
+            return;
+        };
+        let Some(parent_loop) = self
+            .pipelines
+            .get(&parent_pipeline_id)
+            .map(|parent| parent.event_loop.clone())
+        else {
+            return;
+        };
+        let history_handling = if replaces {
+            NavigationHistoryBehavior::Replace
+        } else {
+            NavigationHistoryBehavior::Push
+        };
+        self.last_frame_request += 1;
+        let request = self.last_frame_request;
+        parent_loop.expect_frame_load(browsing_context_id, request);
+        self.asked_frame_loads.insert(
+            browsing_context_id,
+            AskedFrameLoad {
+                request,
+                source_id: pipeline_id,
+                load_data,
+                history_handling: history_handling.clone(),
+                redirected: Some((pipeline_id, redirect)),
+            },
+        );
+        let msg = ScriptThreadMessage::NavigateIframe(
+            parent_pipeline_id,
+            browsing_context_id,
+            // The parent sends this load back, and the gate refuses one from a content
+            // process that says it is the constellation's own.
+            LoadData::new_for_no_page(
+                ServoUrl::parse("about:blank").expect("about:blank is a valid URL"),
+            ),
+            history_handling,
+            Some(request),
+        );
+        if let Err(error) = parent_loop.send(msg) {
+            self.handle_send_error(parent_pipeline_id, error);
+        }
+    }
+
+    /// Start the pending page `old_pipeline_id` again as `new_pipeline_id`, to follow
+    /// `redirect`. It takes the place of the old one in the pending change, so what becomes of
+    /// the history and of the window is what it would have been.
+    #[cfg(feature = "multiprocess")]
+    #[expect(clippy::too_many_arguments)]
+    fn restart_redirected_page(
+        &mut self,
+        old_pipeline_id: PipelineId,
+        new_pipeline_id: PipelineId,
+        parent_pipeline_id: Option<PipelineId>,
+        load_data: LoadData,
+        target_snapshot_params: TargetSnapshotParams,
+        name: Option<String>,
+        redirect: PendingRedirect,
+    ) {
+        let Some(pipeline) = self.pipelines.get(&old_pipeline_id) else {
+            return;
+        };
+        let (webview_id, opener) = (pipeline.webview_id, pipeline.opener);
+        let Some(mut change) = self
+            .webviews
+            .get_mut(&webview_id)
+            .and_then(|webview| webview.remove_pending_change_for_pipeline(old_pipeline_id))
+        else {
+            return;
+        };
+        let Some(is_private) = change
+            .new_browsing_context_info
+            .as_ref()
+            .map(|info| info.is_private)
+            .or_else(|| {
+                self.browsing_contexts
+                    .get(&change.browsing_context_id)
+                    .map(|context| context.is_private)
+            })
+        else {
+            return;
+        };
+
+        // A resize that came since the load began was sent to the old page only, and is kept
+        // where `replace_first_page` finds it.
+        change.viewport_details = self
+            .browsing_contexts
+            .get(&change.browsing_context_id)
+            .map(|context| context.viewport_details)
+            .or_else(|| {
+                self.webviews
+                    .get_mut(&webview_id)?
+                    .take_pending_viewport_details(&change.browsing_context_id)
+            })
+            .unwrap_or(change.viewport_details);
+
+        // An address of the same site that the person asked for, and that leads to another one:
+        // the tab's ties are cut as for an address of that site.
+        let top_level = BrowsingContextId::from(webview_id);
+        if change.cuts_ties.is_none() &&
+            change.asked_by == LoadAskedBy::Person &&
+            change.browsing_context_id == top_level &&
+            !load_data.reload_navigation &&
+            self.browsing_contexts.get(&top_level).is_some_and(|shown| {
+                self.leaves_site(webview_id, shown.pipeline_id, &load_data.url)
+            })
+        {
+            change.cuts_ties = Some(TiesCut {
+                group: Default::default(),
+            });
+        }
+
+        self.new_pipeline(
+            new_pipeline_id,
+            change.browsing_context_id,
+            webview_id,
+            parent_pipeline_id,
+            opener.filter(|_| change.cuts_ties.is_none()),
+            change.viewport_details,
+            load_data,
+            is_private,
+            target_snapshot_params,
+            name,
+            change.cuts_ties.as_ref().map(|cut| &cut.group),
+            Some(redirect),
+        );
+
+        change.new_pipeline_id = new_pipeline_id;
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview.pending_pipeline_replaced(old_pipeline_id, new_pipeline_id);
+            webview.add_pending_change(change);
+        }
+        // Closed only now: with no change pending, a waiting screenshot would be taken of the
+        // old page.
+        self.close_pipeline(old_pipeline_id, DiscardBrowsingContext::No);
     }
 
     /// A load that the parent's event loop was asked a number for is not made. Its `<iframe>`
@@ -5914,7 +6339,7 @@ where
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
         self.place_page(Some(parent_pipeline_id), new_pipeline_id, webview_id);
-        let mut pipeline = Pipeline::new_already_spawned(
+        let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
             webview_id,
@@ -5927,10 +6352,10 @@ where
             true,
             self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
             self.tab_page_of(parent_pipeline_id),
-        );
-        pipeline.sandboxing_flags = sandbox_limits::of_nested_page(
-            self.sandboxing_flags_of(parent_pipeline_id),
-            target_snapshot_params.sandboxing_flags,
+            sandbox_limits::of_nested_page(
+                self.sandboxing_flags_of(parent_pipeline_id),
+                target_snapshot_params.sandboxing_flags,
+            ),
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -6174,7 +6599,7 @@ where
             &load_data,
             popup_sandboxing_flags,
         );
-        let mut pipeline = Pipeline::new_already_spawned(
+        let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
             new_webview_id,
@@ -6190,8 +6615,8 @@ where
             false,
             true,
             None,
+            popup_sandboxing_flags,
         );
-        pipeline.sandboxing_flags = popup_sandboxing_flags;
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
             new_pipeline_id,
@@ -6683,6 +7108,7 @@ where
             TargetSnapshotParams::default(),
             None,
             None,
+            None,
         );
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
@@ -6778,7 +7204,13 @@ where
             asked_by == LoadAskedBy::Person && self.lost_page(webview_id, source_id).is_some();
         let (browsing_context_id, opener) = match self.pipelines.get(&source_id) {
             Some(pipeline) => (pipeline.browsing_context_id, pipeline.opener),
-            None if from_lost_page => (BrowsingContextId::from(webview_id), None),
+            None if from_lost_page => (
+                BrowsingContextId::from(webview_id),
+                self.webviews
+                    .get(&webview_id)
+                    .and_then(|webview| webview.lost_page.as_ref())
+                    .and_then(|lost| lost.opener),
+            ),
             None => {
                 warn!("{}: Loaded after closure", source_id);
                 return None;
@@ -6813,6 +7245,9 @@ where
             },
         };
 
+        // Set where the load is the constellation's own stored load of an `about:srcdoc` page.
+        let mut loads_srcdoc_again = false;
+
         // A reload of the page shown for a crash (its button, or the embedder's) brings back the
         // page that crashed. What the crash page's own document says about it is not used.
         if load_data.reload_navigation &&
@@ -6822,6 +7257,7 @@ where
                 .and_then(|pipeline| load_after_crash(&pipeline.load_data))
         {
             load_data = restored_after_crash(before_crash, &load_data);
+            loads_srcdoc_again = load_data.url.as_str() == "about:srcdoc";
             // The window's popup flags are added below, as for every load.
             target_snapshot_params = TargetSnapshotParams::default();
         }
@@ -6838,6 +7274,20 @@ where
             // Still a reload: the page's other entries stay with what takes its place.
             load_data.reload_navigation = true;
             load_data.turn_into_resubmission_notice();
+        }
+
+        // A reload of a `srcdoc` frame's page is made of the load that made it: the page that
+        // asks has neither the text nor what says that the `srcdoc` attribute made it (issue
+        // #1347). Nothing of what the asking process says about the load is used.
+        if load_data.reload_navigation &&
+            load_data.crash.is_none() &&
+            let Some(shown) = self.refresh_load_data(source_id) &&
+            shown.crash.is_none() &&
+            shown.url.as_str() == "about:srcdoc"
+        {
+            load_data = shown;
+            load_data.reload_navigation = true;
+            loads_srcdoc_again = true;
         }
 
         load_data.inherited_upgrade_insecure_navigations_set = upgrade_insecure_navigations_set;
@@ -6869,9 +7319,11 @@ where
                 // As for a tab below: a page that the frame has left cannot take the frame back.
                 // Its process may still be there, and send this late or after it was taken over.
                 // Only the `srcdoc` attribute in the parent's page makes an `about:srcdoc` page.
+                // So does a reload of such a page, whose load is the constellation's own.
                 let never_asked_for = load_data.url.scheme() == "javascript" ||
                     (load_data.url.as_str() == "about:srcdoc" &&
-                        load_data.js_eval_result.is_none());
+                        load_data.js_eval_result.is_none() &&
+                        !loads_srcdoc_again);
                 let what = route_frame_load(
                     source.event_loop.id() == parent_loop.id(),
                     self.get_activity(source_id),
@@ -6914,6 +7366,8 @@ where
                             source_id,
                             load_data,
                             history_handling: history_handling.clone(),
+                            #[cfg(feature = "multiprocess")]
+                            redirected: None,
                         },
                     );
                     // The parent's process sends this back in its answer, so it is a load that
@@ -6928,19 +7382,18 @@ where
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
                 let load_data = load_for_parent(load_data);
-                if !parent_loop.carry_body(parent_pipeline_id, browsing_context_id, &load_data) {
-                    warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
-                    return None;
-                }
-                let msg = ScriptThreadMessage::NavigateIframe(
+                match parent_loop.navigate_iframe(
                     parent_pipeline_id,
                     browsing_context_id,
                     load_data,
                     history_handling,
                     frame_request,
-                );
-                if let Err(e) = parent_loop.send(msg) {
-                    self.handle_send_error(parent_pipeline_id, e);
+                ) {
+                    Ok(true) => {},
+                    Ok(false) => {
+                        warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
+                    },
+                    Err(e) => self.handle_send_error(parent_pipeline_id, e),
                 }
 
                 None
@@ -7006,6 +7459,7 @@ where
                     target_snapshot_params,
                     None,
                     cuts_ties.as_ref().map(|cut| &cut.group),
+                    None,
                 );
 
                 // An address given while history loads the tab's page again ends that traversal:
@@ -7040,6 +7494,29 @@ where
 
                 Some(new_pipeline_id)
             },
+        }
+    }
+
+    /// Whether `destination`, asked for by the person, is of another site than the page
+    /// `shown_id`: the one that the tab shows, or the one that a crash has just taken from it.
+    fn leaves_site(
+        &self,
+        webview_id: WebViewId,
+        shown_id: PipelineId,
+        destination: &ServoUrl,
+    ) -> bool {
+        let judge = |url: &ServoUrl, load_data: &LoadData| {
+            let shown_origin = match &load_data.load_origin {
+                LoadOrigin::Script(origin) => Some(origin.immutable()),
+                LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
+            };
+            goes_to_another_site(url, shown_origin, destination)
+        };
+        match self.pipelines.get(&shown_id) {
+            Some(shown) => judge(shown.url(), &shown.load_data),
+            None => self
+                .lost_page(webview_id, shown_id)
+                .is_some_and(|(lost, _)| judge(&lost.url, &lost)),
         }
     }
 
@@ -7996,6 +8473,7 @@ where
                     target_snapshot_params,
                     None,
                     None,
+                    None,
                 );
 
                 let webview = self
@@ -8416,6 +8894,7 @@ where
             load_data,
             is_private,
             target_snapshot_params,
+            None,
             None,
             None,
         );
@@ -9205,11 +9684,13 @@ where
                 },
             };
 
-        // Looked at before the history changes: whether the tab has ties now.
+        // Looked at before the history changes: whether the tab has ties now. A page that a
+        // crash took is gone, and what opened the tab is still in its group.
         let tied = change.cuts_ties.is_some() &&
-            old_pipeline_id
-                .and_then(|id| self.pipelines.get(&id))
-                .is_some_and(|old| self.has_ties(change.webview_id, old.opener));
+            old_pipeline_id.is_some_and(|id| {
+                let opener = self.pipelines.get(&id).and_then(|old| old.opener);
+                self.has_ties(change.webview_id, opener)
+            });
 
         if let Some(old_pipeline_id) = old_pipeline_id {
             // A window shows another page than its first one: nothing may be copied into its
@@ -9568,6 +10049,17 @@ where
         }
 
         self.change_session_history(change);
+
+        // After the new address, which an embedder takes for the end of an earlier crash.
+        if let Some((_, reason, backtrace)) =
+            self.webviews.get_mut(&webview_id).and_then(|webview| {
+                webview
+                    .crash_to_report
+                    .take_if(|(page, ..)| *page == pipeline_id)
+            })
+        {
+            self.tell_embedder_of_crash(webview_id, reason, backtrace);
+        }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             webview.send_screenshot_readiness_requests_to_pipelines(
@@ -9991,11 +10483,15 @@ where
     }
 
     /// Returns the [LoadData] associated with the given pipeline if it exists,
-    /// containing the most recent URL associated with the given pipeline.
+    /// containing the most recent URL associated with the given pipeline. A `srcdoc` frame's
+    /// page keeps the address it was made at when only a fragment was added to it: at any
+    /// other address than `about:srcdoc` itself, its text is not parsed.
     fn refresh_load_data(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.pipelines.get(&pipeline_id).map(|pipeline| {
             let mut load_data = pipeline.load_data.clone();
-            load_data.url = pipeline.url().clone();
+            if load_data.url.as_str() != "about:srcdoc" || !pipeline.url().matches_about_srcdoc() {
+                load_data.url = pipeline.url().clone();
+            }
             load_data
         })
     }

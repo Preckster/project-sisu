@@ -946,7 +946,7 @@ fn check_44_what_shows_nothing_goes_on_for_a_page_in_the_history() {
         ),
         (
             "GenerateImageKeysForPipeline",
-            Said::Paint(PaintMessage::GenerateImageKeysForPipeline(tab, page(1))),
+            Said::Paint(PaintMessage::GenerateImageKeysForPipeline(tab, page(1), 1)),
         ),
         (
             "UpdateImages",

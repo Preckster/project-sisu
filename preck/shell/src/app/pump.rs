@@ -27,10 +27,12 @@ impl App {
                 // What was asked of the old document is gone with it (rules PQ9 and PG6).
                 self.new_document = true;
             }
-            self.blocked_days.see(&seen, blocked_days::today());
+            self.blocked_days
+                .borrow_mut()
+                .see(&seen, blocked_days::today());
             self.site.see(seen);
         }
-        self.blocked_days.save_soon();
+        self.blocked_days.borrow_mut().save_soon();
         // The addresses that a page sent the tab to and that the browser cannot open (NM8): the
         // tab stayed where it was, and the line says so.
         for address in engine.take_refused() {
@@ -304,7 +306,7 @@ impl App {
             },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
-                screenshot_task()
+                self.screenshot_task()
             },
             Action::Finish(result) => {
                 // The tree the window describes itself with must have a node for each of its
@@ -372,7 +374,7 @@ impl App {
         }
         bench.started = Some(Instant::now());
         self.bench = Some(bench);
-        screenshot_task()
+        self.screenshot_task()
     }
 
     pub(super) fn page_event(&mut self, event: PageEvent) -> Task<Message> {
@@ -384,9 +386,7 @@ impl App {
                 self.apply_size();
                 if first {
                     // The window is open now, so it can be asked for its scale.
-                    return window::oldest()
-                        .and_then(window::scale_factor)
-                        .map(Message::Scale);
+                    return self.window_task(|id| window::scale_factor(id).map(Message::Scale));
                 }
             },
             PageEvent::Moved(point) => {

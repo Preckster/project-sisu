@@ -87,6 +87,12 @@ Options:
                        address, one of whose addresses is never answered; the load is stopped
                        with the button and with Escape. Cannot be combined with an address or
                        another check.
+  --check-windows      Run the page test of a second window: a small server on the loopback
+                       address sets a cookie for a page of the first window, \"New window\"
+                       opens a second, whose page reads the cookie, and the windows are
+                       closed one after the other. Cannot be combined with an address or
+                       another check. With --screenshot FILE it saves pictures of the second
+                       window and of the menu beside FILE.
   --check-typing       Open two pages of the program's own and type in the address field, one
                        character at a time, with a bookmark and open tabs to suggest. Nothing may
                        be sent while typing; the automated checks watch that with strace. Needs
@@ -124,9 +130,11 @@ Options:
   --lose-card          With --check: take the graphics device away under the window, which must
                        go on with a new one.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
-                       without it. The processes are not locked down without --sandbox.
-  --sandbox            With --multiprocess: put the content processes under the system's
-                       lockdown (Windows and Linux). A test tool, not a security boundary.
+                       without it. The processes are locked down only with --sandbox.
+  --sandbox            Lock the content processes down, as far as the lockdown is built for this
+                       system; it implies --multiprocess. Off without it. The lockdown is for
+                       testing and is not a security boundary: docs/shell.md says what it holds
+                       and what it does not. It opens a window of its own where one is open.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
                        the tabs are in the title bar, on Windows and Linux.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
@@ -236,9 +244,11 @@ pub struct Options {
     pub check_smooth: bool,
     /// Run the page test of stopping a load in the window (`check_stop.rs`).
     pub check_stop: bool,
+    /// Run the page test of a second window (`app/windows/check.rs`).
+    pub check_windows: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
-    /// `--sandbox`: content processes run under the system's lockdown. Only with `multiprocess`.
+    /// Lock the content processes down; `multiprocess` is then set too.
     pub sandbox: bool,
     /// `--software`: the processor draws the window (`drawing.rs`).
     pub software: bool,
@@ -287,6 +297,7 @@ impl Default for Options {
             check_place: false,
             check_smooth: false,
             check_stop: false,
+            check_windows: false,
             multiprocess: false,
             sandbox: false,
             software: false,
@@ -297,11 +308,22 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Whether this start keeps to itself and hands no address to a window that is open: a run
+    /// that ends by itself, a page that belongs to this start, and `--sandbox`, as the window
+    /// that is open may have no lockdown.
+    pub fn stays_here(&self) -> bool {
+        self.has_time_limit() || self.licences || self.welcome || self.sandbox
+    }
+
     /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
     /// ends by itself once it has saved a picture.
     pub fn has_time_limit(&self) -> bool {
-        self.screenshot.is_some() ||
-            self.check ||
+        self.screenshot.is_some() || self.check_windows || self.has_another_check()
+    }
+
+    /// Whether a check other than that of a second window was asked for.
+    fn has_another_check(&self) -> bool {
+        self.check ||
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
@@ -324,6 +346,35 @@ pub enum Command {
     Run(Options),
     Help,
     Version,
+}
+
+impl Options {
+    /// The options of a window that "New window" opens (rule WN1): those of the program, without
+    /// what only its first window does: the address it was given, a check or a picture.
+    pub fn for_another_window(&self) -> Options {
+        Options {
+            address: None,
+            then_open: None,
+            welcome: false,
+            check: false,
+            check_start_pages: false,
+            check_tabs: false,
+            check_tabs_again: false,
+            check_tabs_restarted: false,
+            check_typing: false,
+            check_typing_enter: None,
+            screenshot: None,
+            after_notification: false,
+            stats: false,
+            check_downloads: false,
+            check_place: false,
+            check_smooth: false,
+            check_stop: false,
+            check_windows: false,
+            lose_card: false,
+            ..self.clone()
+        }
+    }
 }
 
 /// Reads the arguments that follow the program's name.
@@ -351,6 +402,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-place" => options.check_place = true,
             "--check-smooth" => options.check_smooth = true,
             "--check-stop" => options.check_stop = true,
+            "--check-windows" => options.check_windows = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -418,6 +470,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             },
         }
     }
+    // There is nothing to lock down without content processes.
+    options.multiprocess |= options.sandbox;
     if options.card_for_pages && options.software {
         return Err("give --card-for-pages or --software, not both".to_string());
     }
@@ -512,6 +566,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             );
         }
     }
+    if options.check_windows &&
+        (options.address.is_some() || options.welcome || options.has_another_check())
+    {
+        return Err("--check-windows runs alone, with no address".to_string());
+    }
     if options.check_typing_enter.is_some() && !options.check_typing {
         return Err("--check-typing-enter is a part of --check-typing".to_string());
     }
@@ -591,13 +650,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             );
         }
     }
-    if options.sandbox && !options.multiprocess {
-        return Err(
-            "--sandbox locks down content processes, and there are none without \
-             --multiprocess: add it"
-                .to_string(),
-        );
-    }
     if options.check_location {
         let alone = Options {
             check_location: true,
@@ -608,7 +660,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         if options != alone {
             return Err(
                 "--check-location starts the engine with no window and runs alone: leave every \
-                 option but --multiprocess and the address out"
+                 option but --multiprocess, --sandbox and the address out"
                     .to_string(),
             );
         }
@@ -623,7 +675,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         if options != alone {
             return Err(
                 "--check-system-location starts the engine with no window and runs alone: leave \
-                 every option but --multiprocess and the address out"
+                 every option but --multiprocess, --sandbox and the address out"
                     .to_string(),
             );
         }
@@ -647,7 +699,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err(
                 "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
                  --lists, --colours, --palette, --system-title-bar, --software, \
-                 --card-for-pages and --multiprocess"
+                 --card-for-pages, --multiprocess and --sandbox"
                     .to_string(),
             );
         }
@@ -722,16 +774,31 @@ mod tests {
     }
 
     #[test]
-    fn the_lockdown_needs_content_processes() {
+    fn the_sandbox_is_off_unless_asked_for_and_implies_content_processes() {
         let asked = |args: &[&str]| match parse_all(args) {
-            Ok(Command::Run(options)) => options.sandbox,
+            Ok(Command::Run(options)) => (options.sandbox, options.multiprocess),
             other => panic!("{other:?}"),
         };
-        assert!(!asked(&["--multiprocess"]));
-        assert!(asked(&["--multiprocess", "--sandbox"]));
-        assert!(asked(&["--sandbox", "--multiprocess", "--check-location"]));
-        let refused = parse_all(&["--sandbox"]).unwrap_err();
-        assert!(refused.contains("--multiprocess"), "{refused}");
+        assert_eq!(asked(&[]), (false, false));
+        assert_eq!(asked(&["--multiprocess"]), (false, true));
+        assert_eq!(asked(&["--sandbox"]), (true, true));
+        assert_eq!(asked(&["--check-location", "--sandbox"]), (true, true));
+        assert_eq!(
+            asked(&["--sandbox", "--check-system-location"]),
+            (true, true)
+        );
+        assert_eq!(asked(&["--sandbox", "--check-smooth"]), (true, true));
+    }
+
+    #[test]
+    fn a_start_with_the_sandbox_hands_no_address_to_a_window_that_is_open() {
+        let stays = |args: &[&str]| match parse_all(args) {
+            Ok(Command::Run(options)) => options.stays_here(),
+            other => panic!("{other:?}"),
+        };
+        assert!(!stays(&["https://example.org/"]));
+        assert!(!stays(&["--multiprocess", "https://example.org/"]));
+        assert!(stays(&["--sandbox", "https://example.org/"]));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use profile_traits::{
     generic_callback as profile_generic_callback, generic_channel as profile_generic_channel,
 };
 use rand::{Rng, rng};
-use request::RequestId;
+use request::{RequestId, UnreadableReport};
 use rustc_hash::FxHashMap;
 use rustls::{CipherSuite, NamedGroup, ProtocolVersion};
 use rustls_pki_types::CertificateDer;
@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{FromInto, serde_as};
 use servo_base::generic_channel::{
     self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericReceiver, GenericSend,
-    GenericSender, RouterGroup, SendResult,
+    GenericSender, SendResult,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -416,8 +416,8 @@ pub struct ChannelFetchTaskTarget {
     pub expect_backpressure: bool,
     retain_response_for_cache: bool,
     opaque_body: Option<OpaqueResponseBodySender>,
-    /// The group of the router of the process that asked (issue #1450).
-    group: RouterGroup,
+    /// The process that asked (issue #1450).
+    writer: UnreadableReport,
 }
 
 impl ChannelFetchTaskTarget {
@@ -426,14 +426,14 @@ impl ChannelFetchTaskTarget {
         sender: GenericCallback<FetchResponseMsg>,
         expect_backpressure: bool,
         retain_response_for_cache: bool,
-        group: RouterGroup,
+        writer: UnreadableReport,
     ) -> Self {
         Self {
             sender,
             expect_backpressure,
             retain_response_for_cache,
             opaque_body: None,
-            group,
+            writer,
         }
     }
 }
@@ -470,7 +470,7 @@ impl FetchTaskTarget for ChannelFetchTaskTarget {
                         FilteredMetadata::Opaque | FilteredMetadata::OpaqueRedirect(_)
                     ) {
                         let (body, completion) =
-                            opaque_response_body(self.group).map_err(|error| {
+                            opaque_response_body(self.writer).map_err(|error| {
                                 NetworkError::ResourceLoadError(format!(
                                     "Could not create opaque response body channel: {error:?}"
                                 ))
@@ -1127,6 +1127,8 @@ enum ToFetchThreadMessage {
     WaitForTurn(RequestId, Sender<()>),
     /// The request of that thread is over.
     EndTurn(RequestId),
+    /// See [`keep_alive_bytes_of_page`].
+    KeepAliveBytes(PipelineId, Sender<u64>),
     /// Stop the background thread.
     Exit,
 }
@@ -1166,6 +1168,9 @@ pub struct FetchThread {
     /// In a process whose requests go to another process: how many are under way, and those
     /// that wait for their turn (see [`MOST_FETCHES_AT_ONCE`]).
     turns: Turns<Waiting>,
+    /// The `keepalive` requests that wait for a turn or are under way: the page of each, and
+    /// the length of its body.
+    keep_alive: FxHashMap<RequestId, (PipelineId, u64)>,
 }
 
 impl FetchThread {
@@ -1174,8 +1179,15 @@ impl FetchThread {
 
         let sender_clone = sender.clone();
         let to_fetch_sender = GenericCallback::new(move |message| {
-            let message: FetchResponseMsg = message.unwrap();
-            let _ = sender_clone.send(ToFetchThreadMessage::FetchResponse(message));
+            // A message that does not read was given up by its sender (the first process, on
+            // Windows: a large answer that was not taken in time), which then says so in a
+            // message of its own (issue #1617).
+            match message {
+                Ok(message) => {
+                    let _ = sender_clone.send(ToFetchThreadMessage::FetchResponse(message));
+                },
+                Err(error) => log::warn!("An answer to a fetch does not read: {error:?}"),
+            }
         })
         .expect("Couldn't create fetch callback");
         let join_handle = thread::Builder::new()
@@ -1190,6 +1202,7 @@ impl FetchThread {
                     } else {
                         usize::MAX
                     }),
+                    keep_alive: FxHashMap::default(),
                 };
                 fetch_thread.run();
             })
@@ -1222,6 +1235,12 @@ impl FetchThread {
                     core_resource_thread,
                 )) => {
                     let id = request_builder.id;
+                    if request_builder.keep_alive &&
+                        let Some(page) = request_builder.pipeline_id
+                    {
+                        let length = request_builder.keep_alive_body_length();
+                        self.keep_alive.insert(id, (page, length));
+                    }
                     let ahead = goes_ahead(&request_builder);
                     let fetch = Waiting::Fetch(Box::new(WaitingFetch {
                         request_builder,
@@ -1245,11 +1264,22 @@ impl FetchThread {
                 Ok(ToFetchThreadMessage::EndTurn(id)) => {
                     self.end_turns(&[id]);
                 },
+                Ok(ToFetchThreadMessage::KeepAliveBytes(page, answer)) => {
+                    let bytes = self
+                        .keep_alive
+                        .values()
+                        .filter(|(of, _)| *of == page)
+                        .fold(0u64, |sum, (_, length)| sum.saturating_add(*length));
+                    let _ = answer.send(bytes);
+                },
                 Ok(ToFetchThreadMessage::FetchResponse(fetch_response_msg)) => {
                     let request_id = fetch_response_msg.request_id();
                     let fetch_finished =
                         matches!(fetch_response_msg, FetchResponseMsg::ProcessResponseEOF(..));
+                    // Also for a request that was cancelled or forgotten: the network holds
+                    // its bytes until it has ended there.
                     if fetch_finished {
+                        self.keep_alive.remove(&request_id);
                         self.end_turns(&[request_id]);
                     }
                     self.turns.answered(request_id);
@@ -1288,6 +1318,7 @@ impl FetchThread {
                         let Waiting::Fetch(mut fetch) = waiting else {
                             continue;
                         };
+                        self.keep_alive.remove(&request_id);
                         if forget {
                             continue;
                         }
@@ -1308,7 +1339,22 @@ impl FetchThread {
                     let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids.clone()));
                     self.end_turns(&request_ids);
                 },
-                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => {
+                    self.hand_on_keep_alive();
+                    break;
+                },
+            }
+        }
+    }
+
+    /// Send the `keepalive` requests that still wait for a turn, as this thread ends and its
+    /// process with it: they outlive their page (issue #1509). They go without a turn, for
+    /// there is no later one. The first process holds them to the 64 KiB of the standard and
+    /// to its budgets, as it does any request.
+    fn hand_on_keep_alive(&mut self) {
+        for waiting in self.turns.take_waiting() {
+            if matches!(&waiting, Waiting::Fetch(fetch) if fetch.request_builder.keep_alive) {
+                self.start(waiting);
             }
         }
     }
@@ -1350,6 +1396,7 @@ impl FetchThread {
         if core_resource_thread.send(message).is_err() {
             // The network thread of this request has ended: that of a private session ends
             // while the browser runs. Only this request fails.
+            self.keep_alive.remove(&request_builder_id);
             Self::fail(request_builder_id, callback);
             return Some(request_builder_id);
         }
@@ -1452,6 +1499,21 @@ pub fn fetch_async(
     callback: BoxedFetchCallback,
 ) {
     FetchThread::fetch_async(core_resource_thread, request, response_init, callback);
+}
+
+/// The bytes of the bodies of the `keepalive` requests of `page` that this process has asked for
+/// and that have not ended: those that wait for a turn too, which the network knows nothing of
+/// (issue #1684). The request of every [`fetch_async`] that this thread made before is counted.
+/// `u64::MAX` if the fetch thread has ended, so that nothing more is allowed.
+pub fn keep_alive_bytes_of_page(page: PipelineId) -> u64 {
+    let Some(fetch_thread) = FETCH_THREAD.get() else {
+        return 0;
+    };
+    let (answer, bytes) = unbounded();
+    let _ = fetch_thread
+        .sender
+        .send(ToFetchThreadMessage::KeepAliveBytes(page, answer));
+    bytes.recv().unwrap_or(u64::MAX)
 }
 
 /// Ask the resource thread for `request`, for a thread that then waits for the answer on the
