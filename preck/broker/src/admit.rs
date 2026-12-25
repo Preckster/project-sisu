@@ -28,7 +28,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_late, gate_late_with_claims};
+use crate::gate::{gate, gate_answering_notify, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{
     Refused, constellation, embedder, fonts, paint, profilers, resource, service_workers, storage,
@@ -136,12 +136,14 @@ pub fn admit_storage_threads(
     record.set_client_storage_gate(client_storage.clone());
     StorageThreads::new(
         client_storage,
-        gate_late(
+        gate_answering_notify(
             record,
             storage::INDEXED_DB,
             storage_threads.sender(),
             storage::indexed_db_rule,
+            storage::answer_indexed_db_turned_away,
             |record, message| storage::check_indexed_db(record, message).is_ok(),
+            || {},
         ),
         gate_late(
             record,
@@ -286,6 +288,7 @@ pub fn admit_font_service(
     let gate = FontGate {
         process: NEXT.fetch_add(1, Ordering::Relaxed),
         service: target.0.clone(),
+        _keys: paint::KeyHolder::new(record),
     };
     SystemFontServiceProxySender(gate_late(
         record,
@@ -308,6 +311,7 @@ pub fn admit_font_service(
 struct FontGate {
     process: u64,
     service: GenericSender<SystemFontServiceMessage>,
+    _keys: paint::KeyHolder,
 }
 
 impl Drop for FontGate {
@@ -319,12 +323,26 @@ impl Drop for FontGate {
     }
 }
 
-/// The process's own channel for its requests for a pipeline namespace (check 31).
+/// A request for a pipeline namespace that has passed a process's gate, with whose it is.
+pub type NamespaceAsked = (
+    Arc<ProcessRecord>,
+    Result<PipelineNamespaceRequest, SendError>,
+);
+
+/// The process's own channel for its requests for a pipeline namespace (check 31). What passes
+/// arrives in `asked` with the process's record, on which the answerer notes the namespace
+/// (check 64).
 pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
-    target: GenericSender<PipelineNamespaceRequest>,
+    asked: Sender<NamespaceAsked>,
 ) -> GenericSender<PipelineNamespaceRequest> {
-    profilers::namespace_gate(record, target)
+    profilers::namespace_gate(
+        record,
+        profilers::NamedAsker {
+            record: Arc::clone(record),
+            asked,
+        },
+    )
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process
@@ -393,13 +411,17 @@ pub fn may_start_worker(requester: &ProcessRecord, origin: &ImmutableOrigin) -> 
 /// gate of its own. A channel that all processes shared would be in a group that they all share.
 pub fn admit_callback<T, F>(
     record: &Arc<ProcessRecord>,
-    callback: F,
+    mut callback: F,
 ) -> Result<GenericCallback<T>, SendError>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     F: FnMut(Result<T, SendError>) + Send + 'static,
 {
-    GenericCallback::new_in_group(record.router_group(), callback)
+    let writer = record.unreadable_report();
+    GenericCallback::new_in_group(writer.group(), move |message| {
+        let _end = writer.end_at_panic();
+        callback(message)
+    })
 }
 
 /// The process's own sender in place of `target`, a sender of the first process that has no rules
@@ -412,15 +434,19 @@ where
     let (sender, receiver) =
         generic_channel::channel::<T>().expect("a channel for the content process");
     let receiver = receiver.into_ipc().expect("several processes");
+    let writer = record.unreadable_report();
     ROUTER.add_typed_route_in_group(
         receiver,
-        record.router_group(),
-        Box::new(move |message| match message {
-            // An error of the send means that the first process is shutting down.
-            Ok(message) => {
-                let _ = target.send(message);
-            },
-            Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+        writer.group(),
+        Box::new(move |message| {
+            let _end = writer.end_at_panic();
+            match message {
+                // An error of the send means that the first process is shutting down.
+                Ok(message) => {
+                    let _ = target.send(message);
+                },
+                Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+            }
         }),
     );
     sender

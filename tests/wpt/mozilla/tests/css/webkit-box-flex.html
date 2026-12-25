@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>-webkit-box-flex and the smallest size of the items of a -webkit-box, as in Chrome</title>
+<link rel="stylesheet" href="/fonts/ahem.css">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  body { margin: 0; font: 20px/20px Ahem; }
+  .row { display: -webkit-box; width: 300px; height: 40px; }
+  .row > div { white-space: nowrap; }
+  .flex { -webkit-box-flex: 1; }
+</style>
+<div class="row" id="inflexible" data-widths="200 200"><div style="width: 200px">X</div><div style="width: 200px">X</div></div>
+<div class="row" id="long-inflexible" data-widths="400 400"><div>XXXXXXXXXXXXXXXXXXXX</div><div>XXXXXXXXXXXXXXXXXXXX</div></div>
+<div class="row" id="shrinks-below-content" data-widths="150 150"><div class="flex">XXXXXXXXXXXXXXXXXXXX</div><div class="flex">XXXXXXXXXXXXXXXXXXXX</div></div>
+<div class="row" id="grows" data-widths="85 215"><div class="flex">X</div><div style="-webkit-box-flex: 3">X</div></div>
+<div class="row" id="one-flexes" data-widths="0 400"><div class="flex">XXXX</div><div style="width: 400px">X</div></div>
+<div class="row" id="min-width" data-widths="180 120"><div class="flex" style="width: 200px; min-width: 180px">X</div><div class="flex" style="width: 200px">X</div></div>
+<div class="row" id="flex-grow-is-ignored" data-widths="20 20"><div style="flex-grow: 1">X</div><div>X</div></div>
+<div class="row" id="column" style="-webkit-box-orient: vertical; height: 100px" data-heights="80 20"><div class="flex">X</div><div>X</div></div>
+<div class="row" id="short-column" style="-webkit-box-orient: vertical; height: 30px" data-heights="10 20"><div class="flex">X</div><div>X</div></div>
+<div class="row" style="display: inline-flex; width: auto" id="not-a-webkit-box" data-widths="20 20"><div class="flex">X</div><div>X</div></div>
+<script>
+for (const row of document.querySelectorAll(".row")) {
+  promise_test(async () => {
+    await document.fonts.ready;
+    const widths = row.dataset.widths;
+    const sizes = [...row.children].map(item => widths ? item.offsetWidth : item.offsetHeight);
+    assert_array_equals(sizes, (widths || row.dataset.heights).split(" ").map(Number));
+  }, row.id);
+}
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const item = document.querySelector("#grows > div:last-child");
+  assert_equals(getComputedStyle(item).webkitBoxFlex, "3");
+  item.style.webkitBoxFlex = "1";
+  assert_equals(item.offsetWidth, 150);
+}, "A change of -webkit-box-flex is laid out again");
+</script>

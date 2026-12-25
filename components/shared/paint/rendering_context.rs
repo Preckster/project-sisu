@@ -89,10 +89,17 @@ pub trait RenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         None
     }
-    /// Whether making the context current has said that its graphics device is lost. It stays
-    /// lost until [`Self::renew`]. A loss that only `glGetError` reports is not seen here.
+    /// Whether the graphics device is lost, by what making the context current has said or,
+    /// where the context reports resets (ANGLE), by its reset status. Asking may make the
+    /// context current. It stays lost until [`Self::renew`]. A loss that only `glGetError`
+    /// reports is not seen here.
     fn is_device_lost(&self) -> bool {
         false
+    }
+    /// Leaves this thread with no context current, so that what would delete the objects of a
+    /// context that cannot be made current does nothing, and takes no other context's.
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        Err(Error::UnsupportedOnThisPlatform)
     }
     /// Replaces the device, the context and the surface by new ones of the same size. What was
     /// taken from the context before ([`Self::gleam_gl_api`], textures) is of no use then.
@@ -116,12 +123,27 @@ struct SurfmanRenderingContext {
     context: RefCell<Context>,
     refresh_driver: Option<Rc<dyn RefreshDriver>>,
     device_lost: Cell<bool>,
+    /// `glGetGraphicsResetStatus`, where the context was asked to report resets.
+    reset_status: Option<ResetStatus>,
+}
+
+/// The signature of `glGetGraphicsResetStatus`.
+type ResetStatus = unsafe extern "system" fn() -> u32;
+
+/// Call this before surfman destroys a surface of `context`: it deletes the framebuffer in
+/// whatever context is current, and another context gives out the same names, so a renewed one
+/// would lose its own. Leaves `context` current, or none if it cannot be.
+fn make_current_to_destroy(device: &Device, context: &Context) {
+    if device.make_context_current(context).is_err() {
+        let _ = device.make_no_context_current();
+    }
 }
 
 impl Drop for SurfmanRenderingContext {
     fn drop(&mut self) {
         let device = &mut self.device.borrow_mut();
         let context = &mut self.context.borrow_mut();
+        make_current_to_destroy(device, context);
         let _ = device.destroy_context(context);
     }
 }
@@ -134,10 +156,14 @@ impl SurfmanRenderingContext {
     ) -> Result<Self, Error> {
         let device = connection.create_device(adapter)?;
 
-        let flags = ContextAttributeFlags::ALPHA |
+        let mut flags = ContextAttributeFlags::ALPHA |
             ContextAttributeFlags::DEPTH |
             ContextAttributeFlags::STENCIL;
         let gl_api = connection.gl_api();
+        // Without this ANGLE shows no sign of a lost context at all (#1416). Mesa is not
+        // asked: what it then does is untried.
+        let reports_resets = cfg!(windows) && matches!(gl_api, GLApi::GLES);
+        flags.set(ContextAttributeFlags::RESET_NOTIFICATION, reports_resets);
         let version = match &gl_api {
             GLApi::GLES => surfman::GLVersion { major: 3, minor: 0 },
             GLApi::GL => surfman::GLVersion { major: 3, minor: 2 },
@@ -177,6 +203,15 @@ impl SurfmanRenderingContext {
             })
         };
 
+        // SAFETY: the signature of `GL_EXT_robustness`.
+        #[expect(unsafe_code)]
+        let reset_status = reports_resets
+            .then(|| device.get_proc_address(&context, "glGetGraphicsResetStatusEXT"))
+            .filter(|address| !address.is_null())
+            .map(|address| unsafe {
+                std::mem::transmute::<*const std::ffi::c_void, ResetStatus>(address)
+            });
+
         Ok(SurfmanRenderingContext {
             gleam_gl,
             glow_gl: Arc::new(glow_gl),
@@ -184,7 +219,44 @@ impl SurfmanRenderingContext {
             context: RefCell::new(context),
             refresh_driver,
             device_lost: Cell::new(false),
+            reset_status,
         })
+    }
+
+    /// See [`RenderingContext::is_device_lost`].
+    fn is_device_lost(&self) -> bool {
+        // The reset status is that of the current context, so it is asked as this one is
+        // made current.
+        if self.reset_status.is_some() {
+            let _ = self.make_current();
+        }
+        self.device_lost.get()
+    }
+
+    /// Has the driver lose the context, with ANGLE's `GL_CHROMIUM_lose_context`. `false`
+    /// where that cannot be done, or would not be noticed.
+    fn lose_by_driver(&self) -> bool {
+        if self.reset_status.is_none() || self.make_current().is_err() {
+            return false;
+        }
+        let address = self
+            .device
+            .borrow()
+            .get_proc_address(&self.context.borrow(), "glLoseContextCHROMIUM");
+        if address.is_null() {
+            return false;
+        }
+        // SAFETY: the signature of GL_CHROMIUM_lose_context.
+        #[expect(unsafe_code)]
+        let lose: unsafe extern "system" fn(u32, u32) = unsafe { std::mem::transmute(address) };
+        const GUILTY_CONTEXT_RESET: u32 = 0x8253;
+        const INNOCENT_CONTEXT_RESET: u32 = 0x8254;
+        // SAFETY: the context that the function was taken from is current.
+        #[expect(unsafe_code)]
+        unsafe {
+            lose(GUILTY_CONTEXT_RESET, INNOCENT_CONTEXT_RESET)
+        };
+        true
     }
 
     fn create_surface(&self, surface_type: SurfaceType<NativeWidget>) -> Result<Surface, Error> {
@@ -250,7 +322,19 @@ impl SurfmanRenderingContext {
         let framebuffer_id = self
             .framebuffer()
             .map_or(0, |framebuffer| framebuffer.0.into());
-        Framebuffer::read_framebuffer_to_image(&self.gleam_gl, framebuffer_id, source_rectangle)
+        let (image, lost) = Framebuffer::read_framebuffer_to_image(
+            &self.gleam_gl,
+            framebuffer_id,
+            source_rectangle,
+        );
+        if lost {
+            self.device_lost.set(true);
+        }
+        image
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.device.borrow().make_no_context_current()
     }
 
     fn make_current(&self) -> Result<(), Error> {
@@ -266,6 +350,19 @@ impl SurfmanRenderingContext {
             Err(Error::MakeCurrentFailed(WindowingApiError::ContextLost))
         ) {
             self.device_lost.set(true);
+        }
+        // ANGLE makes a lost context current like any other: only the reset status tells.
+        if result.is_ok() &&
+            let Some(reset_status) = self.reset_status
+        {
+            // SAFETY: the context that the function was taken from is current.
+            #[expect(unsafe_code)]
+            let status = unsafe { reset_status() };
+            if status != gl::NO_ERROR {
+                warn!("The graphics device was reset (status {status:#x})");
+                self.device_lost.set(true);
+                return Err(Error::MakeCurrentFailed(lost));
+            }
         }
         result
     }
@@ -520,6 +617,37 @@ impl SoftwareRenderingContext {
         })
     }
 
+    /// For handing the picture to other Direct3D code without copying it through memory
+    /// (issue #1225). Calls `take` with the Direct3D 11 device of the context, an
+    /// `ID3D11Device` with a reference that `take` releases, and the DXGI share handle of the
+    /// surface that is being drawn into. The surface is not bound meanwhile, so what was drawn
+    /// is in it and nothing more is drawn until `take` has returned.
+    #[cfg(all(windows, feature = "no-wgl"))]
+    pub fn with_unbound_surface(
+        &self,
+        take: &mut dyn FnMut(*mut std::ffi::c_void, *mut std::ffi::c_void),
+    ) -> Result<(), Error> {
+        let drawn = self.drawn.borrow();
+        let rendering = &drawn.surfman_rendering_info;
+        rendering.make_current()?;
+        rendering.gleam_gl.flush();
+        let device = rendering.device.borrow();
+        let mut context = rendering.context.borrow_mut();
+        let Some(mut surface) = device.unbind_surface_from_context(&mut context)? else {
+            return Err(Error::Failed);
+        };
+        let share = surface.share_handle();
+        if let Some(share) = share {
+            take(device.native_device().d3d11_device.cast(), share.cast());
+        }
+        if let Err((error, returned)) = device.bind_surface_to_context(&mut context, surface) {
+            surface = returned;
+            let _ = device.destroy_surface(&mut context, &mut surface);
+            return Err(error);
+        }
+        share.map(drop).ok_or(Error::Failed)
+    }
+
     /// Makes the context answer as one whose device is lost, until it is renewed. The device
     /// itself is as before: this is not what a driver does.
     #[doc(hidden)]
@@ -530,12 +658,21 @@ impl SoftwareRenderingContext {
             .device_lost
             .set(true);
     }
+
+    /// Has the driver lose the context, which is then noticed as a driver's loss is. This is
+    /// only possible with ANGLE (Windows): `false` elsewhere.
+    #[doc(hidden)]
+    pub fn lose_by_driver_for_testing(&self) -> bool {
+        self.drawn.borrow().surfman_rendering_info.lose_by_driver()
+    }
 }
 
 impl Drop for DrawnWith {
     fn drop(&mut self) {
         let device = &mut self.surfman_rendering_info.device.borrow_mut();
         let context = &mut self.surfman_rendering_info.context.borrow_mut();
+        // The swap chain destroys the surface that is bound to the context.
+        make_current_to_destroy(device, context);
         let _ = self.swap_chain.destroy(device, context);
     }
 }
@@ -630,7 +767,14 @@ impl RenderingContext for SoftwareRenderingContext {
     }
 
     fn is_device_lost(&self) -> bool {
-        self.drawn.borrow().surfman_rendering_info.device_lost.get()
+        self.drawn.borrow().surfman_rendering_info.is_device_lost()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .make_no_context_current()
     }
 
     /// The same kind of device again. On Windows the processor is taken if the card cannot be
@@ -855,6 +999,14 @@ impl RenderingContext for WindowRenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         self.surfman_context.adapter()
     }
+
+    fn is_device_lost(&self) -> bool {
+        self.surfman_context.is_device_lost()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.surfman_context.make_no_context_current()
+    }
 }
 
 struct Framebuffer {
@@ -948,7 +1100,7 @@ impl Framebuffer {
         }
     }
 
-    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> (Option<RgbaImage>, bool) {
         Self::read_framebuffer_to_image(&self.gl, self.framebuffer_id, source_rectangle)
     }
 
@@ -956,7 +1108,7 @@ impl Framebuffer {
         gl: &Rc<dyn Gl>,
         framebuffer_id: u32,
         source_rectangle: DeviceIntRect,
-    ) -> Option<RgbaImage> {
+    ) -> (Option<RgbaImage>, bool) {
         gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer_id);
 
         // For some reason, OSMesa fails to render on the 3rd
@@ -989,11 +1141,13 @@ impl Framebuffer {
             top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
         }
 
-        RgbaImage::from_raw(
+        let image = RgbaImage::from_raw(
             source_rectangle.width() as u32,
             source_rectangle.height() as u32,
             pixels,
-        )
+        );
+        // `GL_CONTEXT_LOST`: reading it has cleared it, so the caller has to note it.
+        (image, gl_error == 0x0507)
     }
 }
 
@@ -1163,7 +1317,11 @@ impl RenderingContext for OffscreenRenderingContext {
     }
 
     fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
-        self.framebuffer.borrow().read_to_image(source_rectangle)
+        let (image, lost) = self.framebuffer.borrow().read_to_image(source_rectangle);
+        if lost {
+            self.parent_context.surfman_context.device_lost.set(true);
+        }
+        image
     }
 
     fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
@@ -1172,6 +1330,14 @@ impl RenderingContext for OffscreenRenderingContext {
 
     fn adapter(&self) -> Option<Adapter> {
         self.parent_context.adapter()
+    }
+
+    fn is_device_lost(&self) -> bool {
+        self.parent_context.is_device_lost()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.parent_context.make_no_context_current()
     }
 }
 
@@ -1267,6 +1433,7 @@ mod test {
             let rect = Box2D::from_origin_and_size(Point2D::zero(), Size2D::new(SIZE, SIZE));
             let img = framebuffer
                 .read_to_image(rect.to_i32())
+                .0
                 .expect("Should have been able to read back image.");
             assert_eq!(img.width(), SIZE);
             assert_eq!(img.height(), SIZE);
@@ -1299,6 +1466,8 @@ mod test {
         let gl = context.gleam_gl_api();
         gl.clear_color(red, 0.0, 0.0, 1.0);
         gl.clear(gl::COLOR_BUFFER_BIT);
+        // A framebuffer that the context has lost can still give the right picture.
+        assert_eq!(gl.get_error(), gl::NO_ERROR);
         let image = context
             .read_to_image(DeviceIntRect::from_size(Size2D::new(4, 4)))
             .expect("a picture");
@@ -1330,6 +1499,30 @@ mod test {
             .read_to_image(DeviceIntRect::from_size(Size2D::new(16, 16)))
             .expect("a picture");
         assert_eq!(whole.dimensions(), (16, 16));
+        assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+    }
+
+    /// A loss that the driver itself brings about, not one that the context is told to claim.
+    /// The whole build takes ANGLE on Windows through this feature.
+    #[cfg(all(windows, feature = "no-wgl"))]
+    #[test]
+    fn a_context_that_the_driver_lost_says_so() {
+        let context = SoftwareRenderingContext::new(PhysicalSize::new(8, 8)).expect("a context");
+        assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+        assert!(!context.is_device_lost());
+
+        assert!(context.lose_by_driver_for_testing());
+        // Asked first, with nothing in between: a loss while a frame is drawn is found so.
+        assert!(context.is_device_lost());
+        assert!(matches!(
+            context.make_current(),
+            Err(surfman::Error::MakeCurrentFailed(
+                surfman::WindowingApiError::ContextLost
+            ))
+        ));
+
+        context.renew().expect("a new device");
+        assert!(!context.is_device_lost());
         assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
     }
 

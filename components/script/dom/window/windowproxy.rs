@@ -16,8 +16,11 @@ use itertools::Either;
 use js::JSCLASS_IS_GLOBAL;
 use js::context::JSContext;
 #[cfg(not(feature = "spidermonkey"))]
+use js::dom::interface::{Context, JsObject, JsResult, native_call};
+#[cfg(not(feature = "spidermonkey"))]
 use js::dom::{
-    MaybeUnreflectedDom, new_window_proxy_object, set_window_proxy_target, window_proxy_object,
+    MaybeUnreflectedDom, new_window_proxy_object, set_window_child_hook, set_window_proxy_target,
+    window_proxy_object,
 };
 #[cfg(feature = "spidermonkey")]
 use js::gc::{HandleId, HandleObject, HandleValue, MutableHandleObject};
@@ -101,9 +104,7 @@ use crate::browsing_context::{
     InitialBrowsingContextDetails, create_a_new_auxiliary_browsing_context_and_document,
     create_a_new_top_level_browsing_context_and_document,
 };
-use crate::dom::bindings::conversions::ToJSValConvertible;
-#[cfg(feature = "spidermonkey")]
-use crate::dom::bindings::conversions::root_from_handleobject;
+use crate::dom::bindings::conversions::{ToJSValConvertible, root_from_handleobject};
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -132,6 +133,24 @@ pub(crate) enum WindowOpenType {
     ExistingOrNone,
     NewAndUnrestricted,
     NewWithNoOpener,
+}
+
+/// The child frame of the window `global` at `index`, for `window[index]` on Boa: what
+/// `window_proxy_for_child_navigable_at_index` answers on SpiderMonkey.
+#[cfg(not(feature = "spidermonkey"))]
+fn child_window_at_index(
+    context: &mut Context,
+    global: &JsObject,
+    index: u32,
+) -> JsResult<Option<*mut js::jsapi::JSObject>> {
+    native_call(context, |cx| {
+        rooted!(&in(cx) let global = js::interop::object_to_pointer(cx, global));
+        let window = root_from_handleobject::<Window>(cx, global.handle()).ok()?;
+        let document = window.Document();
+        let id = document.iframes().at_insertion_index(index as usize)?;
+        let child = ScriptThread::window_proxies().find_window_proxy(id)?;
+        Some(child.reflector().get_jsobject().get())
+    })
 }
 
 #[dom_struct]
@@ -385,6 +404,8 @@ impl WindowProxy {
             unsafe { (*get_object_class(window_jsobject.get())).flags } & JSCLASS_IS_GLOBAL,
             0
         );
+
+        set_window_child_hook(child_window_at_index);
 
         let mut realm = AutoRealm::new_from_handle(cx, window_jsobject);
         let cx = &mut realm;
@@ -1057,28 +1078,28 @@ impl WindowProxy {
             // Substep 8.1. Set chosen to the result of creating a new top-level traversable given
             // currentNavigable's active browsing context, targetName, and currentNavigable.
             // TODO: instead of the boolean, pass the browsing context here
-            let chosen = current_navigable.creating_a_new_top_level_traversable(
+            current_navigable.creating_a_new_top_level_traversable(
                 cx,
                 false,
                 target_name,
                 &current_document,
                 new_sandboxing_flag_set,
-            );
-
-            // Substep 8.2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set,
-            // then set chosen's active browsing context's one permitted sandboxed navigator
-            // to currentNavigable's active browsing context.
-            if sandboxing_flag_set
-                .contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG) &&
-                let Some(ref chosen) = chosen
-            {
-                chosen
-                    .permitted_sandbox_navigator
-                    .set(Some(current_navigable));
-            }
-
-            chosen
+            )
         };
+
+        // Substep 8.2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set,
+        // then set chosen's active browsing context's one permitted sandboxed navigator
+        // to currentNavigable's active browsing context.
+        // Also without an opener, as for a `target=_blank` link: the sandboxed page could not
+        // load anything into the new window otherwise.
+        if sandboxing_flag_set
+            .contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG) &&
+            let Some(ref chosen) = chosen
+        {
+            chosen
+                .permitted_sandbox_navigator
+                .set(Some(current_navigable));
+        }
 
         // Substep 10. Set chosen's is created by web content to true.
         if let Some(window_proxy) = chosen.as_ref() {

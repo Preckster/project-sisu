@@ -142,6 +142,7 @@ pub(crate) struct WebViewInner {
     status_text: Option<String>,
     page_title: Option<String>,
     favicon: Option<Image>,
+    favicon_document: Option<Url>,
     focused: bool,
     animating: bool,
     cursor: Cursor,
@@ -201,6 +202,7 @@ impl WebView {
             status_text: None,
             page_title: None,
             favicon: None,
+            favicon_document: None,
             focused: true,
             animating: false,
             cursor: Cursor::Named(NamedCursor::Pointer),
@@ -426,11 +428,19 @@ impl WebView {
         Ref::filter_map(self.inner(), |inner| inner.favicon.as_ref()).ok()
     }
 
-    pub(crate) fn set_favicon(self, new_value: Option<Image>) {
+    /// The address of the document that [`WebView::favicon`] was read for. It can differ from
+    /// [`WebView::url`], as the two are not told in a fixed order.
+    pub fn favicon_document(&self) -> Option<Url> {
+        self.inner().favicon_document.clone()
+    }
+
+    pub(crate) fn set_favicon(self, new_value: Option<(Url, Image)>) {
         if new_value.is_none() && self.inner().favicon.is_none() {
             return;
         }
-        self.inner_mut().favicon = new_value;
+        let (document, image) = new_value.unzip();
+        self.inner_mut().favicon = image;
+        self.inner_mut().favicon_document = document;
         self.delegate().notify_favicon_changed(self);
     }
 
@@ -553,6 +563,20 @@ impl WebView {
     /// Get the HiDPI scale factor for this [`WebView`].
     pub fn hidpi_scale_factor(&self) -> Scale<f32, DeviceIndependentPixel, DevicePixel> {
         self.inner().hidpi_scale_factor
+    }
+
+    /// Mute or unmute the sound of this [`WebView`], and of no other.
+    ///
+    /// The first process discards the sound itself, so a page cannot undo it. So far this
+    /// reaches only sound that is played by a media process (the `media_process_enabled`
+    /// preference, with several locked-down processes on Linux).
+    pub fn set_muted(&self, muted: bool) {
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::SetWebViewMuted(
+                self.id(),
+                muted,
+            ));
     }
 
     /// Set the HiDPI scale factor for this [`WebView`].
@@ -1345,7 +1369,8 @@ impl WebViewBuilder {
     /// The [`WebView`] loads a link of a page, which
     /// [`WebViewDelegate::notify_middle_clicked_link`] said: the request says of that page what a
     /// click on the link would, and nothing of the person. Ignored for a `WebView` that a page
-    /// asked for.
+    /// asked for. What `link` says of the page is also ignored if this `WebView` is private and
+    /// the page's was not, or the other way round.
     pub fn opened_by_link(mut self, link: LinkLoad) -> Self {
         self.link = Some(link);
         self

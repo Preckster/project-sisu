@@ -10,6 +10,8 @@
 //! The sender of a shader is a content process. So the thread takes the page's own source, and
 //! only what ANGLE makes of it here goes to the driver.
 
+use std::sync::Arc;
+
 use glow::NativeShader;
 use rustc_hash::FxHashMap;
 use servo_canvas_traits::shader_translation::ShaderTarget;
@@ -20,14 +22,50 @@ use servo_canvas_traits::webgl::{
 /// So many shaders are kept in mind before GL is asked which ones are gone.
 const LEAST_KEPT: usize = 64;
 
-/// The shaders of one context, and what they are translated for. Nothing of this is asked of the
-/// content process.
+/// What the shaders of one context are translated for.
 #[derive(Debug)]
-pub(crate) struct Shaders {
+struct Target {
     webgl_version: WebGLVersion,
     api_type: GlType,
     glsl_version: WebGLSLVersion,
     limits: GLLimits,
+}
+
+/// A page's shader that is to be translated, with all that this needs, so that any thread can.
+#[derive(Debug)]
+pub(crate) struct ShaderSource {
+    target: Arc<Target>,
+    kind: u32,
+    source: String,
+    extensions: ShaderExtensions,
+}
+
+impl ShaderSource {
+    /// How many bytes the page's source has.
+    pub(crate) fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    /// What the driver gets, or `None` if the source is not valid in the languages of the
+    /// context's version of WebGL.
+    pub(crate) fn translate(self) -> Option<String> {
+        let target = ShaderTarget {
+            webgl_version: self.target.webgl_version,
+            api_type: self.target.api_type,
+            glsl_version: self.target.glsl_version,
+            limits: &self.target.limits,
+        };
+        target
+            .translate(self.kind, &self.source, self.extensions)
+            .source
+    }
+}
+
+/// The shaders of one context, and what they are translated for. Nothing of this is asked of the
+/// content process.
+#[derive(Debug)]
+pub(crate) struct Shaders {
+    target: Arc<Target>,
     /// `VERTEX_SHADER` or `FRAGMENT_SHADER`, for each shader that the thread made.
     kinds: FxHashMap<NativeShader, u32>,
     /// With so many of them, the thread asks GL which ones are gone.
@@ -53,10 +91,12 @@ impl Shaders {
         limits: GLLimits,
     ) -> Shaders {
         Shaders {
-            webgl_version,
-            api_type,
-            glsl_version,
-            limits,
+            target: Arc::new(Target {
+                webgl_version,
+                api_type,
+                glsl_version,
+                limits,
+            }),
             kinds: FxHashMap::default(),
             look_again_at: LEAST_KEPT,
         }
@@ -78,30 +118,45 @@ impl Shaders {
         self.kinds.insert(shader, kind);
     }
 
-    /// What the driver gets for the page's `source`, or `None` if it is not valid in the
-    /// languages of the context's version of WebGL.
+    /// The page's `source` for this shader, or `None` if the thread did not make the shader.
+    pub(crate) fn source(
+        &self,
+        shader: NativeShader,
+        source: String,
+        extensions: ShaderExtensions,
+    ) -> Option<ShaderSource> {
+        Some(ShaderSource {
+            target: self.target.clone(),
+            kind: *self.kinds.get(&shader)?,
+            source,
+            extensions,
+        })
+    }
+
+    /// What the driver gets for the page's `source`.
+    #[cfg(test)]
     pub(crate) fn translate(
         &self,
         shader: NativeShader,
         source: &str,
         extensions: ShaderExtensions,
     ) -> Option<String> {
-        let kind = *self.kinds.get(&shader)?;
-        let target = ShaderTarget {
-            webgl_version: self.webgl_version,
-            api_type: self.api_type,
-            glsl_version: self.glsl_version,
-            limits: &self.limits,
-        };
-        target.translate(kind, source, extensions).source
+        self.source(shader, source.to_owned(), extensions)?
+            .translate()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
+    use std::time::Duration;
 
     use servo_canvas_traits::shader_macros::MacroWork;
+    use servo_canvas_traits::shader_translation::{
+        Compilation, LARGEST_VARIABLE, LONGEST_TRANSLATION,
+    };
+    use servo_canvas_traits::thread_time::thread_time;
+    use servo_canvas_traits::webgl::{WebGLCommand, WebGLShaderId};
 
     use super::*;
 
@@ -144,13 +199,8 @@ mod tests {
         ),
     ];
 
-    fn translate(
-        (webgl_version, api_type, glsl_version): Context,
-        kind: u32,
-        source: &str,
-        extensions: ShaderExtensions,
-    ) -> Option<String> {
-        let limits = GLLimits {
+    fn limits() -> GLLimits {
+        GLLimits {
             max_vertex_attribs: 16,
             max_vertex_uniform_vectors: 256,
             max_fragment_uniform_vectors: 256,
@@ -161,9 +211,19 @@ mod tests {
             max_vertex_texture_image_units: 16,
             max_combined_texture_image_units: 32,
             max_draw_buffers: 4,
+            max_vertex_uniform_blocks: 12,
+            max_fragment_uniform_blocks: 14,
             ..Default::default()
-        };
-        let mut shaders = Shaders::new(webgl_version, api_type, glsl_version, limits);
+        }
+    }
+
+    fn translate(
+        (webgl_version, api_type, glsl_version): Context,
+        kind: u32,
+        source: &str,
+        extensions: ShaderExtensions,
+    ) -> Option<String> {
+        let mut shaders = Shaders::new(webgl_version, api_type, glsl_version, limits());
         let shader = NativeShader(NonZeroU32::MIN);
         assert_eq!(
             shaders.translate(shader, source, extensions),
@@ -553,6 +613,151 @@ mod tests {
             let translated = translate_in_time(source);
             assert_eq!(translated.is_some(), is_translated, "{work:?}");
         }
+    }
+
+    /// An element of an array has 16 bytes in this layout, so the first one just fits.
+    #[test]
+    fn check_34_the_limit_for_the_size_of_a_variable() {
+        let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+        let largest = LARGEST_VARIABLE / 16;
+        for (elements, is_translated) in [(largest, true), (largest + 1, false)] {
+            let source = format!(
+                "#version 300 es\nlayout(std140) uniform Block {{ float values[{elements}]; }}; \
+                 void main() {{ gl_Position = vec4(values[1]); }}"
+            );
+            let translated = translate(context, VERTEX, &source, NONE);
+            assert_eq!(translated.is_some(), is_translated, "{elements}");
+        }
+    }
+
+    /// A shader may declare as many uniform blocks as the page is told that it may use. Each element
+    /// of an array of blocks is one of them.
+    #[test]
+    fn check_34_the_limit_for_the_number_of_uniform_blocks() {
+        let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+        for (kind, largest, main) in [
+            (VERTEX, 12, "void main() { gl_Position = vec4(1.0); }"),
+            (
+                FRAGMENT,
+                14,
+                "out highp vec4 color; void main() { color = vec4(1.0); }",
+            ),
+        ] {
+            let single = |count| -> String {
+                (0..count)
+                    .map(|i| format!("uniform Block{i} {{ highp vec4 value{i}; }}; "))
+                    .collect()
+            };
+            let array = |count| format!("uniform Array {{ highp vec4 value; }} blocks[{count}]; ");
+            for (blocks, is_translated) in [
+                (single(largest), true),
+                (single(largest + 1), false),
+                (array(largest), true),
+                (array(largest + 1), false),
+                (single(largest - 2) + &array(2), true),
+                (single(largest - 2) + &array(3), false),
+            ] {
+                let source = format!("#version 300 es\n{blocks}{main}");
+                let translated = translate(context, kind, &source, NONE);
+                assert_eq!(translated.is_some(), is_translated, "{source}");
+            }
+        }
+    }
+
+    /// Each use of an input is looked up in the list of all, so the work grows faster than the source.
+    #[test]
+    fn check_34_the_limit_for_the_work() {
+        let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+        for (count, is_translated) in [(3_000, true), (9_000, false)] {
+            let inputs: String = (0..count)
+                .map(|i| format!("in highp float v{i}; "))
+                .collect();
+            let sum = format!("sum += v{}; ", count - 1).repeat(count);
+            let source = format!(
+                "#version 300 es\n{inputs} out highp vec4 color; \
+                 void main() {{ highp float sum = 0.0; {sum} color = vec4(sum); }}"
+            );
+            let work = MacroWork::of(&source).expect("a source that is clear");
+            assert!(!work.is_too_much(), "{work:?}");
+            let translated = translate(context, FRAGMENT, &source, NONE);
+            assert_eq!(translated.is_some(), is_translated, "{count}");
+        }
+    }
+
+    /// What the script does with a vertex shader of WebGL 2.
+    fn compile(source: &str, longest: Duration) -> Compilation {
+        let limits = limits();
+        let target = ShaderTarget {
+            webgl_version: WebGLVersion::WebGL2,
+            api_type: GlType::Gl,
+            glsl_version: GLSL_460,
+            limits: &limits,
+        };
+        let shader = WebGLShaderId::new(NonZeroU32::MIN);
+        target.compile(shader, VERTEX, source.into(), NONE, longest)
+    }
+
+    /// It takes far longer than the 10 ms, also where the clock goes on in steps of 16 ms.
+    #[test]
+    fn check_34_a_shader_that_takes_the_script_too_long_is_not_sent() {
+        let declarations: String = (0..19_000).map(|i| format!("float x{i}, y{i}; ")).collect();
+        let source = format!("void main() {{ {declarations} gl_Position = vec4(1.0); }}\n");
+
+        let refused = compile(&source, Duration::from_millis(10));
+        assert!(refused.command.is_none(), "it is sent");
+        assert_eq!(
+            refused.info_log,
+            "ERROR: this shader takes too long to translate"
+        );
+
+        // If it may take longer, the same source is sent as the page wrote it.
+        let compiled = compile(&source, Duration::MAX);
+        let Some(WebGLCommand::CompileShader(_, sent, _)) = compiled.command else {
+            panic!("it is not sent: {}", compiled.info_log);
+        };
+        assert!(sent == source, "another source is sent");
+    }
+
+    /// The first is about as long as the longest shader of a page of three.js (34 KB).
+    #[test]
+    fn check_34_a_long_ordinary_shader_does_not_take_the_script_too_long() {
+        for count in [100, 200] {
+            let functions: String = (0..count)
+                .map(|i| {
+                    format!(
+                        "vec3 light{i}(vec3 normal, vec3 toLight, float power) {{
+                            float angle = max(dot(normalize(normal), normalize(toLight)), 0.0);
+                            vec3 sum = vec3(0.0);
+                            for (int j = 0; j < 4; j++) {{
+                                if (angle > float(j) * 0.1) {{ sum += pow(angle, power) * colors[j]; }}
+                            }}
+                            return sum;
+                        }}\n"
+                    )
+                })
+                .collect();
+            let calls: String = (0..count)
+                .map(|i| format!("color += light{i}(p.xyz, colors[{}], 2.0);\n", i % 4))
+                .collect();
+            let source = format!(
+                "#version 300 es\nin vec4 p; uniform vec3 colors[4]; out vec3 color;\n{functions}\
+                 void main() {{ color = vec3(0.0);\n{calls} gl_Position = p; }}\n"
+            );
+            assert!(source.len() > 340 * count, "{}", source.len());
+            let before = thread_time();
+            let compiled = compile(&source, LONGEST_TRANSLATION);
+            println!("{} bytes: {:?}", source.len(), thread_time() - before);
+            assert!(compiled.command.is_some(), "{}", compiled.info_log);
+        }
+    }
+
+    /// Otherwise a busy computer would refuse the shaders of ordinary pages.
+    #[test]
+    fn check_34_the_time_that_a_thread_waits_does_not_count() {
+        let before = thread_time();
+        std::thread::sleep(Duration::from_millis(500));
+        let counted = thread_time() - before;
+        assert!(counted < Duration::from_millis(250), "{counted:?}");
     }
 
     /// ANGLE reads bytes, and each byte of such a character is a token.

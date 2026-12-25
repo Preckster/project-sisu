@@ -124,6 +124,10 @@ pub(crate) struct HTMLIFrameElement {
     /// event only if it stays.
     #[no_trace]
     held_load: Cell<Option<PipelineId>>,
+    /// The page shown in this frame, while it loads, if it came after the question that
+    /// `asked_pipeline_id` waits for had reached this element: an older page asked that.
+    #[no_trace]
+    newer_than_question: Cell<Option<PipelineId>>,
     #[conditional_malloc_size_of]
     script_window_proxies: Rc<ScriptWindowProxies>,
     /// <https://html.spec.whatwg.org/multipage/#current-navigation-was-lazy-loaded>
@@ -274,6 +278,8 @@ impl HTMLIFrameElement {
         {
             let load_blocker = if frame_request.is_some() {
                 self.held_load.set(None);
+                // The page that is shown may be the one that asks this.
+                self.newer_than_question.set(None);
                 &self.asked_load_blocker
             } else {
                 &self.load_blocker
@@ -460,8 +466,10 @@ impl HTMLIFrameElement {
             // This element has started a load of its own since.
             return false;
         }
-        let known = self.pipeline_id.get() == Some(current) ||
-            self.pending_pipeline_id.get() == Some(current);
+        // A page newer than the question did not ask it, so it goes on loading.
+        let known = self.newer_than_question.get() != Some(current) &&
+            (self.pipeline_id.get() == Some(current) ||
+                self.pending_pipeline_id.get() == Some(current));
         // Asked before `pipeline_id` changes.
         let own_load = self.own_load_is_on_its_way();
         self.pipeline_id.set(Some(current));
@@ -508,10 +516,17 @@ impl HTMLIFrameElement {
         mode: ProcessingMode,
     ) {
         // Step 2. If element's content navigable's active document is not completely loaded,
-        // then set historyHandling to "replace".
-        let history_handling = if !self
-            .GetContentDocument()
-            .is_some_and(|doc| doc.completely_loaded())
+        // then set historyHandling to "replace". The initial `about:blank` is replaced too,
+        // as <https://html.spec.whatwg.org/multipage/#navigate> says.
+        //
+        // The document is asked whatever its origin is, so not by `GetContentDocument`. One of
+        // another event loop is not here: it is not the initial `about:blank`, and the
+        // constellation replaces it if it has not completely loaded.
+        let history_handling = if self
+            .pipeline_id
+            .get()
+            .and_then(ScriptThread::find_document)
+            .is_some_and(|doc| doc.is_initial_about_blank() || !doc.completely_loaded())
         {
             NavigationHistoryBehavior::Replace
         } else {
@@ -899,6 +914,17 @@ impl HTMLIFrameElement {
             return self.asked_load_is_not_made(cx, new_pipeline_id);
         }
         self.adopt_asked_load(cx, new_pipeline_id);
+        // A page that the frame asked for is shown, and a newer question replaced its number
+        // before this element heard of the page (issue #1564).
+        if reason == UpdatePipelineIdReason::Navigation &&
+            self.asked_pipeline_id.get().is_some() &&
+            self.pending_pipeline_id.get() != Some(new_pipeline_id) &&
+            !self.own_load_is_on_its_way()
+        {
+            self.pending_pipeline_id.set(Some(new_pipeline_id));
+            self.reloaded_pipeline_id.set(None);
+            self.newer_than_question.set(Some(new_pipeline_id));
+        }
         // For all updates except the one for the initial blank document,
         // we need to set the flag back to false because the navigation is complete,
         // because the goal is to, when a navigation is pending, to skip the async load
@@ -943,6 +969,7 @@ impl HTMLIFrameElement {
             asked_pipeline_id: Cell::new(None),
             asked_load_blocker: DomRefCell::new(None),
             held_load: Cell::new(None),
+            newer_than_question: Cell::new(None),
             told_visible_part: Cell::new(None),
             reloaded_pipeline_id: Cell::new(None),
             about_blank_pipeline_id: Cell::new(None),
@@ -1036,8 +1063,12 @@ impl HTMLIFrameElement {
             return;
         }
         self.adopt_asked_load(cx, loaded_pipeline);
+        let newer_than_question = self.newer_than_question.get() == Some(loaded_pipeline);
+        if newer_than_question {
+            self.newer_than_question.set(None);
+        }
         // The page in the frame has asked for another: whether this one stays is not known yet.
-        if self.asked_pipeline_id.get().is_some() {
+        if self.asked_pipeline_id.get().is_some() && !newer_than_question {
             // Another page has ended than the one to come, whose hold on `load` this is: a load
             // of this element's own is on its way, or the page that has ended was given up.
             if (aborted || self.own_load_is_on_its_way()) &&

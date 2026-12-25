@@ -59,8 +59,7 @@ fn show_first_run() -> std::io::Result<std::process::ExitStatus> {
 fn take_folder(options: &mut Options) -> Option<Option<Held>> {
     let opened = match folder_of(options) {
         Ok(folder) => {
-            // A run that ends by itself, and a page that belongs to this start, stay here.
-            let own = options.has_time_limit() || options.licences || options.welcome;
+            let own = options.stays_here();
             // A path is read from this program's working directory, so the first window is
             // given the whole address. What is no address is given as typed, to be refused.
             let typed = options.address.clone().unwrap_or_default();
@@ -98,6 +97,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
+    // For every process of the browser: pages can run in this one and in those it starts.
+    #[cfg(all(feature = "window", feature = "media-gstreamer", target_os = "linux"))]
+    // SAFETY: this is the start of the process, before anything makes a thread.
+    unsafe {
+        servo::choose_playback_pipeline()
+    };
+
     // Before anything else: a program that was started to run pages for another one opens no
     // window and no profile, and reads no other argument (`content_process.rs`).
     if let Some(code) = content_process::run_if_asked() {
@@ -167,6 +173,9 @@ fn run() -> ExitCode {
         });
     if on_the_card {
         preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+    }
+    if options.share_picture {
+        preck_shell::engine::share_the_picture();
     }
 
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says

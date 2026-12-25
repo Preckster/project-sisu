@@ -11,6 +11,7 @@ use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::DOMString;
 use script_bindings::root::DomRoot;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_config::prefs;
 use servo_constellation_traits::{ScriptToConstellationChan, ScriptToConstellationMessage};
 use time::Duration;
 use webrender_api::ExternalScrollId;
@@ -80,6 +81,12 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
 
     fn StateNoSandboxingFlags(_: &GlobalScope) {
         state_no_sandboxing_flags();
+    }
+
+    fn TurnOnServiceWorkersHere(_: &GlobalScope) {
+        let mut preferences = prefs::get().clone();
+        preferences.dom_serviceworker_enabled = true;
+        prefs::set(preferences);
     }
 
     fn Panic(_: &GlobalScope) {

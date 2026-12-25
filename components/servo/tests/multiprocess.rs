@@ -33,63 +33,10 @@ macro_rules! tests {
 
 mod common;
 
-/// The files of the tests. `etc/ci/check_multiprocess_tests.py` (the Style check) fails for a
-/// file that is not named here, and for a test that its file does not name in `tests!`.
-mod multiprocess {
-    pub(crate) mod back_over_pushed_state;
-    pub(crate) mod back_while_loading;
-    pub(crate) mod bitmaprenderer;
-    pub(crate) mod blob_slices;
-    pub(crate) mod blob_slices_collected;
-    pub(crate) mod broken_off_answers;
-    pub(crate) mod cancelled_frame_load;
-    pub(crate) mod ends_with_last_page;
-    pub(crate) mod file_bodies;
-    pub(crate) mod file_dates;
-    pub(crate) mod fonts_that_go;
-    pub(crate) mod form_resubmission;
-    pub(crate) mod frame_src_without_page;
-    pub(crate) mod frame_stop_reload;
-    pub(crate) mod history_fragment_state;
-    pub(crate) mod history_of_replaced_page;
-    pub(crate) mod history_replace_state;
-    pub(crate) mod images_of_its_own;
-    pub(crate) mod indexeddb_stored_values;
-    pub(crate) mod large_glyphs;
-    pub(crate) mod left_frame_of_another_site;
-    pub(crate) mod left_page_beforeunload;
-    pub(crate) mod left_page_frames;
-    pub(crate) mod link_headers;
-    pub(crate) mod link_in_new_tab;
-    pub(crate) mod load_without_page;
-    pub(crate) mod loaded_again;
-    pub(crate) mod many_workers;
-    pub(crate) mod media_process;
-    pub(crate) mod no_cors_body;
-    pub(crate) mod no_cors_delete;
-    pub(crate) mod notify_crashed;
-    pub(crate) mod opened_documents;
-    pub(crate) mod opened_local_files;
-    pub(crate) mod page_zoom;
-    pub(crate) mod port_messages;
-    pub(crate) mod port_messages_kept;
-    pub(crate) mod preference_observer;
-    pub(crate) mod process_end;
-    pub(crate) mod quit_handlers;
-    pub(crate) mod reload_after_crash;
-    pub(crate) mod sandboxing_flags;
-    pub(crate) mod scroll_after_back;
-    pub(crate) mod shown_in_tab;
-    pub(crate) mod stalled_uploads;
-    pub(crate) mod text_of_its_own;
-    pub(crate) mod typed_address;
-    pub(crate) mod unanswered_script;
-    pub(crate) mod unbuilt_gates;
-    pub(crate) mod unopenable_link;
-    pub(crate) mod web_fonts;
-    pub(crate) mod webdriver_file_upload;
-    pub(crate) mod webrtc_proxy;
-}
+// `mod multiprocess { .. }`, one module for each file of `multiprocess/`: `../build.rs` writes it,
+// so a new file needs no line here. `etc/ci/check_multiprocess_tests.py` (the Style check) fails for
+// a test that its file does not name in `tests!`.
+include!(concat!(env!("OUT_DIR"), "/multiprocess_files.rs"));
 
 use std::path::Path;
 use std::process::Command;
@@ -106,6 +53,11 @@ use crate::common::{ServoTest, evaluate_javascript};
 /// The name of the environment variable that tells a content process where to write down its
 /// process id. The content processes of a test are this program again, and they inherit it.
 const CONTENT_PROCESS_LIST_VARIABLE: &str = "SERVO_TEST_CONTENT_PROCESS_LIST";
+
+/// With a file of this name in the list of content processes, a content process reports its panics
+/// to the constellation through its log, as `servoshell`'s content processes do. (A content
+/// process is given only the environment variables on a written list, so it is told by a file.)
+const LOG_PANICS_FILE: &str = "log-panics";
 
 /// The process ids that the content processes started so far have written down (see
 /// [`write_down_content_process`]), in the order they were started.
@@ -186,6 +138,11 @@ fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) ->
 
 /// The bytes that WebRender holds of `kind`: `fonts` or `images`.
 fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
+    reported_bytes(servo_test, ["webrender", kind])
+}
+
+/// The bytes that the memory reports name under `path`.
+fn reported_bytes(servo_test: &ServoTest, path: [&str; 2]) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -203,7 +160,7 @@ fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", kind])
+        .filter(|report| report.path == path)
         .map(|report| report.size)
         .sum()
 }
@@ -232,6 +189,13 @@ fn tests() -> Vec<(&'static str, fn())> {
 }
 
 fn main() {
+    // As the browser does it, for the tests that play media and for their content processes.
+    #[cfg(all(feature = "media-gstreamer", target_os = "linux"))]
+    // SAFETY: this is the start of the process, before anything makes a thread.
+    unsafe {
+        servo::choose_playback_pipeline()
+    };
+
     let mut token = None;
     let mut take_next = false;
     for arg in std::env::args() {
@@ -246,6 +210,15 @@ fn main() {
 
     if let Some(token) = token {
         write_down_content_process();
+        let logs_panics = std::env::var_os(CONTENT_PROCESS_LIST_VARIABLE)
+            .is_some_and(|list| Path::new(&list).join(LOG_PANICS_FILE).exists());
+        if logs_panics {
+            std::panic::set_hook(Box::new(|info| {
+                log::error!("{info}");
+                // The report goes before the news that the process has ended.
+                std::thread::sleep(Duration::from_millis(500));
+            }));
+        }
         return run_content_process(token, ContentProcessParameters::default());
     }
 

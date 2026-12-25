@@ -6,7 +6,7 @@
 
 # When the engine's graphics device is lost
 
-A design note for issue #1416. **Nothing of it is built.** What happens today is in [shell.md](../shell.md#the-engine-on-the-card).
+A design note for issue #1416. **Parts 1 and 2 of section 6 are built**: a loss is noticed, and the software context and WebRender are made anew. What happens on the card is in [shell.md](../shell.md#the-engine-on-the-card).
 
 With `--card-for-pages` the engine draws the pages on the graphics card. A driver update, sleep or a reset can take the card's device away, and WebRender stays on the device it was made with. The window has a device of its own and already replaces it.
 
@@ -20,9 +20,9 @@ The first process makes a new context and a new WebRender and gives it again eve
 
 - making the context current fails with "context lost" (EGL's `EGL_CONTEXT_LOST`);
 - `glGetError` answers `GL_CONTEXT_LOST`;
-- `glGetGraphicsResetStatus` names a reset. It needs a context that was asked to report resets, and surfman does not ask for that (its `create_context` for EGL sets the version and the profile only).
+- `glGetGraphicsResetStatus` names a reset. It needs a context that was asked to report resets. The published surfman does not ask; our copy can (`third_party/surfman/PRECK.md`), and the engine asks for it on Windows with ANGLE, and reads the status each time it makes the context current.
 
-**Not known yet:** which of the first two ANGLE on Windows and Mesa on Linux give without being asked. The first part finds this out. If neither is reliable, we take a copy of surfman that asks for reset notification (as `third_party/iced_wgpu` is our copy), and offer the change upstream later.
+**What ANGLE gives** (a probe on a Windows runner, on WARP, with the context lost by `GL_CHROMIUM_lose_context`): without reset notification no sign at all, neither of the first two; with it, the reset status, and nothing else (GL calls go on as before). So on Windows the third sign is the one that counts. **Not known yet:** what a real driver's loss gives, and which signs Mesa on Linux gives; Mesa is not asked for reset notification, and the first two signs are taken as a loss there.
 
 The question comes before the `debug_assert` on `glGetError` (`assert_no_gl_error`, `assert_gl_framebuffer_complete` in `painter.rs`): reading an error clears it, and in a debug build the assert panics on it. Both asserts take a lost context as the loss, not as a fault.
 
@@ -58,6 +58,8 @@ The painter keeps a record of what its WebRender holds. The new instance gets th
 | Display lists | the last one of each pipeline, until it is removed or the pipeline ends | **a second copy**; to be measured before and after |
 | Scroll offsets, zoom, animated properties | already held by `WebViewRenderer` | none |
 
+**As built so far.** The painter tries once for each loss; trying again at later frames, and going on with WARP after too many losses, are part 4, and so more than 6 losses in 2 minutes end the drawing. Until part 3, a window with a WebGL canvas (or video drawn with GL) is not renewed either. The old WebRender is taken down with its own context current, or with none, never with another one.
+
 Order: fonts, instances, images, the embedded pages' display lists, the root display list, scroll offsets and properties, one frame. Then waiting screenshots are asked for again. Frames of the old WebRender that had not been reported never will be, so the count of frames that wait starts at zero with the new one. A report of the old one may still be queued, and taking it off the new count would take 1 from 0: `NewWebRenderFrameReady` carries the number of the painter's WebRender (one higher at each renewal), and the painter ignores a report with another number. Paint timings that were reported are not reported twice.
 
 **Not chosen:** asking script and layout to send everything again. It needs a new request through every process, with each cache of keys emptied on the way, and a page that is busy in a script would stay blank.
@@ -82,7 +84,7 @@ Order: fonts, instances, images, the embedded pages' display lists, the root dis
 The test page has pictures, text in a web font, a scrolled box, an embedded page and a WebGL canvas. Its picture before the loss and after it must be the same.
 
 - **On both systems:** the software context gets a call for testing that throws its context away and reports it lost. This tries all of sections 2 to 4, but it is not a driver's loss.
-- **Windows:** ANGLE may offer `GL_CHROMIUM_lose_context`, which would give a real lost context. To be tried in the first part.
+- **Windows:** ANGLE's `GL_CHROMIUM_lose_context` loses the context itself, and the tests take it (`lose_by_driver_for_testing`).
 - **Linux:** we know of no way to make Mesa's software renderer lose a device.
 - **The window:** `--check --lose-card` takes the pages' device away as well.
 - **On real computers:** a forced driver reset, a driver update and sleep, on both systems.

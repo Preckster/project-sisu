@@ -932,7 +932,8 @@ pub fn create_callback_interface_object(
 }
 
 /// The object of a namespace: an ordinary object with the static members, the constants and `Symbol.toStringTag`,
-/// defined on `global`, and the world's object for `constructor_id`.
+/// defined on `global`, and the world's object for `constructor_id`. Its prototype is an empty object of its
+/// own, as SpiderMonkey's build makes it and the Console Standard asks of `console`.
 pub fn create_namespace_object(
     cx: &mut JSContext,
     global: &JsObject,
@@ -941,7 +942,8 @@ pub fn create_namespace_object(
     members: &[Member],
     constants: &[ConstantGroup],
 ) -> JsObject {
-    let object = prototype_object(cx, global, None, members);
+    let prototype = JsObject::with_object_proto(cx.boa_context().intrinsics());
+    let object = prototype_object(cx, global, Some(&prototype), members);
     define_to_string_tag(cx, &object, name);
     define_constants(cx, &object, global, constants);
     set_world_interface_object(cx, constructor_id, &object);
@@ -996,9 +998,8 @@ pub struct Arguments {
 }
 
 impl Arguments {
-    /// The first `used` of `args` (or all of them, if there are fewer) as rooted values. A symbol or a big
-    /// integer, which the stand-in has no value for, is a `TypeError` that is left pending, and the result is
-    /// `None`.
+    /// The first `used` of `args` (or all of them, if there are fewer) as rooted values. Every value has a
+    /// `JSVal`, so the result is always `Some`.
     #[must_use]
     pub fn new(cx: &mut JSContext, args: &[JsValue], used: usize) -> Option<Arguments> {
         let undefined = Heap::default();
