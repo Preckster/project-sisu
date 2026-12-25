@@ -2118,6 +2118,40 @@ fn shown_and_history_length(servo_test: &ServoTest, webview: &WebView) -> (Strin
     }
 }
 
+/// A page that is left while it loads says nothing more while it is away, and a page taken out
+/// of the history fires no `load`: the load status is that of the page shown all the same
+/// (issue #1370).
+#[test]
+fn test_load_status_after_a_traversal_is_that_of_the_page_shown() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_showing(&servo_test, &first);
+    let shows_loading = |page: &Url| {
+        spin_for(&servo_test, page.as_str(), || {
+            webview.url().as_ref() == Some(page) && webview.load_status() != LoadStatus::Complete
+        });
+    };
+
+    // The second page is left while its picture is on the way.
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer("/b", "<!DOCTYPE html><img src='/held'>");
+    slow.wait_for_requests(&servo_test, "/held", 1);
+    shows_loading(&slow.url("/b"));
+
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &first);
+
+    // Taken out of the history, it still loads.
+    webview.go_forward(1);
+    shows_loading(&slow.url("/b"));
+    slow.answer("/held", "");
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    server.close();
+}
+
 #[test]
 fn test_typed_load_replaces_a_page_that_never_answers() {
     let servo_test = ServoTest::new();
