@@ -367,8 +367,10 @@ impl HTMLMediaElement {
         {
             return false;
         }
-        // Without ranges the new player could not go on where the old one was.
+        // Without ranges the new player could not go on where the old one was. One that has
+        // ended need not go on: playing it again starts at the beginning (issue #1660).
         if self.current_playback_position.get() != 0. &&
+            !self.Ended() &&
             !self
                 .current_fetch_context
                 .borrow()
