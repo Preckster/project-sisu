@@ -1318,6 +1318,15 @@ where
             .get(&browsing_context_id)
             .and_then(|browsing_context| browsing_context.parent_pipeline_id);
         self.place_page(parent, new_pipeline_id, webview_id);
+        // A frame that is navigated to a blank page: its parent may `document.open()` it.
+        if let Some(parent) = parent {
+            event_loop.note_blank_page(
+                new_pipeline_id,
+                parent,
+                &load_data,
+                load_data.creation_sandboxing_flag_set | sandboxing_flags,
+            );
+        }
 
         // The process of this event loop now holds this page's site (and a file: page, if it is
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
@@ -5609,6 +5618,13 @@ where
         let popup_sandboxing_flags = sandbox_limits::of_auxiliary_window(
             self.sandboxing_flags_of(opener_pipeline_id),
             load_data.creation_sandboxing_flag_set,
+        );
+        // The window begins blank, and its opener may `document.open()` it.
+        script_sender.note_blank_page(
+            new_pipeline_id,
+            opener_pipeline_id,
+            &load_data,
+            popup_sandboxing_flags,
         );
         let mut pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
