@@ -101,6 +101,7 @@ pub fn load_error_line(failure: &LoadFailure, wanted: bool) -> Option<String> {
 /// Where the proxy's question is (rule XP9). It waits for the engine's page for the load that
 /// failed, and from then on it belongs to that failure: a later failure for the same reason,
 /// as of a site's own `407` that the proxy passes on, asks nothing.
+#[cfg(feature = "window")]
 #[derive(Default)]
 pub(crate) struct ProxyQuestion {
     waiting: Option<ProxyAsk>,
@@ -108,6 +109,7 @@ pub(crate) struct ProxyQuestion {
     of_failure: (u64, Option<ProxyAsk>),
 }
 
+#[cfg(feature = "window")]
 impl ProxyQuestion {
     pub(crate) fn ask(&mut self, ask: ProxyAsk) {
         self.waiting = Some(ask);
@@ -131,7 +133,7 @@ impl ProxyQuestion {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "window"))]
 mod proxy_question_tests {
     use super::*;
 
