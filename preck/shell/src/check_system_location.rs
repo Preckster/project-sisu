@@ -162,7 +162,7 @@ impl Window {
             .engine
             .take_seen()
             .iter()
-            .any(|seen| matches!(seen, Seen::NewDocument));
+            .any(|seen| matches!(seen, Seen::NewDocument(_)));
         let asks = self.engine.take_permission_asks();
         let page = self.engine.page();
         if let Some(crashed) = page.crashed {
