@@ -112,12 +112,14 @@ window.open("/idle");
 WATCHER = b"""<!doctype html>
 <title>heard 0</title>
 <body>
+<div></div>
 <script>
+// Not the body: the parser adds the line break after this script to it, which the observer would count.
 let heard = 0;
 new MutationObserver((records) => {
     heard += records.length;
     document.title = "heard " + heard;
-}).observe(document.body, { childList: true });
+}).observe(document.querySelector("div"), { childList: true });
 window.open("/holder");
 </script>
 """
@@ -126,7 +128,7 @@ HOLDER = b"""<!doctype html>
 <title>A page that changes its opener and does not let go</title>
 <script>
 addEventListener("pagehide", () => {
-    opener.document.body.append("leaving");
+    opener.document.querySelector("div").append("leaving");
     for (;;) {}
 });
 </script>
@@ -316,7 +318,7 @@ def check_that_observers_go_on(base: str, first: str, page: str) -> str:
     call(f"{base}/window", "POST", {"handle": first})
     if not wait_for_title(base, "heard 1"):
         return "the observer did not hear of what the closed page changed"
-    call(f"{base}/execute/sync", "POST", {"script": "document.body.append('later')", "args": []})
+    call(f"{base}/execute/sync", "POST", {"script": "document.querySelector('div').append('later')", "args": []})
     if not wait_for_title(base, "heard 2"):
         return "the observer hears of nothing after the endless handler was ended"
     return ""

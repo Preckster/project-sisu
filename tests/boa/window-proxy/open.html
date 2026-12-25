@@ -70,7 +70,6 @@ async function run() {
   const far = window.open(second.replace("127.0.0.1", "localhost") + "child.html?site");
   say("another site: nothing can be read", far !== null && await until(() => unreadable(far)));
   tried("another site: a source of an event", () => new MessageEvent("m", { source: far }).source === far);
-  say("the opener goes on", await until(() => true));
   console.log("W1243 DONE");
 }
 run().catch(e => { say("threw " + e, false); console.log("W1243 DONE"); });
