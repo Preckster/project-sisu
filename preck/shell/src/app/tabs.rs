@@ -274,6 +274,8 @@ impl App {
         ) else {
             return Task::none();
         };
+        // A proxy server that was typed is taken before its page is left.
+        self.take_settings_draft();
         self.leave_row_menus();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
@@ -379,6 +381,8 @@ impl App {
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
     pub(super) fn close_tab(&mut self, index: usize) -> Task<Message> {
+        // A proxy server that was typed is taken before its page can go.
+        self.take_settings_draft();
         if self.tabs.len() < 2 {
             return exit();
         }
@@ -480,13 +484,18 @@ impl App {
 
     /// Moves what goes with a tab that the list has moved.
     pub(super) fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
+        self.carry_move(from, to);
+        self.reveal_active()
+    }
+
+    /// The same without scrolling the row.
+    pub(super) fn carry_move(&mut self, from: usize, to: usize) {
         if let Some(engine) = &mut self.engine {
             engine.move_tab(from, to);
         }
         if self.focus == Focus::Tab(from) {
             self.focus = Focus::Tab(to);
         }
-        self.reveal_active()
     }
 
     /// Moves the shown tab one step, as the keys do (rules TB7 and GR6).
@@ -540,25 +549,14 @@ impl App {
 
     // ---------- the pointer on the row ----------
 
-    /// The pointer moved over the row: a tab that is held is dragged along it (rule TB7). While
-    /// no tab is held it moves nothing.
+    /// The pointer moved over the row: what is held is dragged along it (rules TB7 and GR5 to
+    /// GR7). While nothing is held it moves nothing.
     pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
-        if !self.hand.is_down() {
-            return Task::none();
-        }
-        let strip = self.strip_now();
-        let scroll = self.tab_scroll;
-        let tabs = &self.tabs;
-        match self.hand.pointer(point.x, |from| {
-            strip.place_at(point.x, scroll, from, |id| tabs.span(id))
-        }) {
-            Some((from, to)) => self.move_tab(from, to),
-            None => Task::none(),
-        }
+        self.drag_to(point.x)
     }
 
     /// The left button was pressed on the row. A tab is shown, and it can be dragged; a label
-    /// waits for the button to be let go.
+    /// can be dragged too, and folds its group when the button is let go on it.
     pub(super) fn tabs_pressed(&mut self) -> Task<Message> {
         self.label_pressed = None;
         self.tabs_said = None;
@@ -569,22 +567,25 @@ impl App {
             Some(Hit::Tab(index)) => index,
             Some(Hit::Label(id)) => {
                 self.label_pressed = Some(id);
+                self.hold_group(id, x);
                 return Task::none();
             },
             None => return Task::none(),
         };
         let shown = self.show_tab(index);
-        self.hand.press(index, x);
+        self.hold_tab(index, x);
         shown
     }
 
-    /// The left button was let go over the row: on the label that it was pressed on, that
-    /// folds or opens the group.
+    /// The left button was let go over the row: a dragged tab joins what is marked, and on the
+    /// label that it was pressed on, without a drag, that folds or opens the group.
     pub(super) fn tabs_released(&mut self) -> Task<Message> {
-        self.hand.release();
+        let (dragged, joined) = self.drop_held();
         match self.label_pressed.take() {
-            Some(id) if self.pointed_at() == Some(Hit::Label(id)) => self.toggle_group(id),
-            _ => Task::none(),
+            Some(id) if !dragged && self.pointed_at() == Some(Hit::Label(id)) => {
+                self.toggle_group(id)
+            },
+            _ => joined,
         }
     }
 
@@ -594,13 +595,6 @@ impl App {
             Some(index) => self.close_tab(index),
             None => Task::none(),
         }
-    }
-
-    /// Escape while a tab is dragged puts it back where it was picked up (rule TB7). Says whether
-    /// there was a drag to end.
-    pub(super) fn cancel_drag(&mut self) -> Option<Task<Message>> {
-        let (at, from) = self.hand.cancel()?;
-        Some(self.move_tab(at, from))
     }
 
     // ---------- the tabs that are behind ----------

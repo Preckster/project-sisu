@@ -693,7 +693,9 @@ fn test_a_window_from_an_empty_frame_in_a_sandboxed_frame_is_sandboxed() {
         "allow-scripts allow-same-origin allow-popups",
         "<body><script>\
             const frame = document.body.appendChild(document.createElement('iframe'));\
-            frame.contentWindow.open('/inner');\
+            const script = frame.contentDocument.createElement('script');\
+            script.textContent = \"open('/inner')\";\
+            frame.contentDocument.body.appendChild(script);\
         </script>",
     );
     assert_eq!(limits, "sandboxed");
@@ -705,7 +707,12 @@ fn test_a_window_from_an_empty_frame_in_a_sandboxed_frame_is_sandboxed() {
 fn test_a_window_of_a_window_of_a_sandboxed_frame_is_sandboxed() {
     let limits = limits_below_a_sandboxed_frame(
         "allow-scripts allow-same-origin allow-popups",
-        "<script>window.open('').open('/inner')</script>",
+        "<script>\
+            const empty = window.open('').document;\
+            const script = empty.createElement('script');\
+            script.textContent = \"open('/inner')\";\
+            empty.body.appendChild(script);\
+        </script>",
     );
     assert_eq!(limits, "sandboxed");
 }
@@ -2118,6 +2125,40 @@ fn shown_and_history_length(servo_test: &ServoTest, webview: &WebView) -> (Strin
     }
 }
 
+/// A page that is left while it loads says nothing more while it is away, and a page taken out
+/// of the history fires no `load`: the load status is that of the page shown all the same
+/// (issue #1370).
+#[test]
+fn test_load_status_after_a_traversal_is_that_of_the_page_shown() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_showing(&servo_test, &first);
+    let shows_loading = |page: &Url| {
+        spin_for(&servo_test, page.as_str(), || {
+            webview.url().as_ref() == Some(page) && webview.load_status() != LoadStatus::Complete
+        });
+    };
+
+    // The second page is left while its picture is on the way.
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer("/b", "<!DOCTYPE html><img src='/held'>");
+    slow.wait_for_requests(&servo_test, "/held", 1);
+    shows_loading(&slow.url("/b"));
+
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &first);
+
+    // Taken out of the history, it still loads.
+    webview.go_forward(1);
+    shows_loading(&slow.url("/b"));
+    slow.answer("/held", "");
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    server.close();
+}
+
 #[test]
 fn test_typed_load_replaces_a_page_that_never_answers() {
     let servo_test = ServoTest::new();
@@ -2558,6 +2599,46 @@ fn test_a_page_loaded_after_a_stop_is_reported_as_started() {
 
     slow.send_body("/b", body);
     wait_for_page(&servo_test, &webview, &slow.url("/b"));
+}
+
+/// The same for a page that does not answer: its script waits for the server, so it cannot say
+/// that its load has ended. The next page is of another site, whose thread is free.
+#[test]
+fn test_a_page_loaded_after_a_stop_that_is_not_answered_is_reported_as_started() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let next = HeldServer::new();
+    let body = "<!DOCTYPE html><title>a page</title>";
+    let mut busy = slow.url("/a");
+    busy.set_host(Some("localhost")).unwrap();
+    let webview = web_view_loading(&servo_test, busy.clone());
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer(
+        "/a",
+        "<!DOCTYPE html><script>const held = new XMLHttpRequest();\
+         held.open('GET', '/held', false); held.send(); fetch('/answers-again')</script>",
+    );
+    slow.wait_for_requests(&servo_test, "/held", 1);
+    spin_for(&servo_test, "the page that does not answer", || {
+        webview.url().as_ref() == Some(&busy) && webview.load_status() == LoadStatus::Started
+    });
+
+    webview.stop();
+    webview.load(next.url("/b"));
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    next.wait_for_requests(&servo_test, "/b", 1);
+    next.answer_headers("/b", body.len());
+    spin_for(&servo_test, "the second page, as started", || {
+        webview.url() == Some(next.url("/b")) && webview.load_status() == LoadStatus::Started
+    });
+    assert_eq!(slow.requests_for("/answers-again"), 0);
+
+    // The first page hears of the stop only now, and that changes nothing in the tab.
+    slow.answer("/held", "");
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+    next.send_body("/b", body);
+    wait_for_page(&servo_test, &webview, &next.url("/b"));
 }
 
 /// Holds each navigation for the test to answer.
@@ -4335,6 +4416,53 @@ fn test_a_reload_right_after_forward_is_not_ended_by_the_kept_page() {
     server.close();
 }
 
+/// Notes each load status that the embedder is told.
+#[derive(Default)]
+struct StatusesTold(RefCell<Vec<LoadStatus>>);
+
+impl WebViewDelegate for StatusesTold {
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        self.0.borrow_mut().push(status);
+    }
+}
+
+/// Forward to a page that was stopped, and at once Reload: what the kept page says of its load
+/// comes after the reload was asked for, and the window is not told. It would take the reload
+/// for ended, and then hear of a new document when the constellation says "started" for it.
+#[test]
+fn test_forward_and_then_reload_do_not_tell_of_the_kept_page() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let told = Rc::new(StatusesTold::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(told.clone())
+        .url(first.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &first);
+    load_a_page_with_a_frame_held_back(&servo_test, &webview, &slow);
+    webview.stop();
+    spin_a_while(&servo_test);
+    go_back_to(&servo_test, &webview, &first);
+    spin_a_while(&servo_test);
+    told.0.borrow_mut().clear();
+
+    webview.go_forward(1);
+    webview.reload();
+    slow.wait_for_requests(&servo_test, "/top", 2);
+    spin_a_while(&servo_test);
+    assert_eq!(*told.0.borrow(), [], "before the answer");
+
+    slow.answer("/top", "<!DOCTYPE html><title>again</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/top"));
+    let told = told.0.take();
+    let started = told.iter().filter(|status| **status == LoadStatus::Started);
+    assert!(started.count() <= 1, "{told:?}");
+    assert!(!told.contains(&LoadStatus::Stopped), "{told:?}");
+    server.close();
+}
+
 /// Forward, to a page that had loaded, while the page that is shown still loads.
 #[test]
 fn test_forward_from_a_page_that_loads_says_complete() {
@@ -4377,6 +4505,15 @@ fn web_view_with_a_frame_held_back(
     first: &Url,
 ) -> WebView {
     let webview = web_view_showing(servo_test, first);
+    load_a_page_with_a_frame_held_back(servo_test, &webview, slow);
+    webview
+}
+
+fn load_a_page_with_a_frame_held_back(
+    servo_test: &ServoTest,
+    webview: &WebView,
+    slow: &HeldServer,
+) {
     webview.load(slow.url("/top"));
     slow.wait_for_requests(servo_test, "/top", 1);
     slow.answer("/top", "<!DOCTYPE html><iframe src='/f'></iframe>");
@@ -4384,7 +4521,6 @@ fn web_view_with_a_frame_held_back(
     spin_for(servo_test, "the page that waits for its frame", || {
         webview.url() == Some(slow.url("/top")) && webview.load_status() == LoadStatus::HeadParsed
     });
-    webview
 }
 
 /// [`run_script`] waits for the load to end first, which it does not for a held page.

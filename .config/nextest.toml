@@ -23,6 +23,11 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'test(test_media_process)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# Runs itself twice, each time with Servo and several content processes (#1114).
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(=test_a_process_cannot_state_fewer_sandboxing_flags)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
 # Each quits a browser that a page holds up, and waits out the time that a quit allows (issue #1140).
 [[profile.default.overrides]]
 filter = 'test(does_not_hold_the_browser_open)'
@@ -32,6 +37,11 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 # took 11.6 s on 32 cores, and the runners are slower.
 [[profile.default.overrides]]
 filter = 'test(test_sandboxed_page_with_many_workers)'
+slow-timeout = { period = "15s", terminate-after = 4 }
+
+# It waits for the cancel of late `keepalive` requests, 30 seconds (issue #1061).
+[[profile.default.overrides]]
+filter = 'test(late_keepalive_fetches_are_cancelled)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
 [profile.ci.junit]

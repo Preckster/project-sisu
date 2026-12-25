@@ -76,6 +76,12 @@ Then come two pages with a frame whose address the lists stop (issue #853), one 
 It needs no display, since the engine draws in software, and no network beyond the loopback address.
 It runs on Linux only: the engine's build for it is the one the window's step has made, and the loopback server is the only part that would differ on Windows.
 
+## `cargo test -p preck-shell --test keep_awake`
+
+What the window asks of a Linux desktop while a page holds a screen wake lock (issue #1152, `preck/shell/tests/keep_awake.rs`), against a screen saver that stands in, on a message bus of the test's own (`dbus-daemon`).
+Without a screen saver on the bus there is nothing to give the engine; with one, a lock holds it off, the end of the lock gives it back, and so does the end of the engine.
+It needs no display.
+
 ## `cargo test -p preck-shell --test kept_page`
 
 What websites keep from one run to the next (issue #1126, [`design/ux/data-folder.md`](../../design/ux/data-folder.md), `preck/shell/tests/kept_page.rs`).
