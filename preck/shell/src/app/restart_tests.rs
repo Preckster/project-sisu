@@ -39,8 +39,11 @@ fn kept() -> SavedTabs {
     }
 }
 
+/// The name, the colour and whether it is folded.
+type Group = (String, Colour, bool);
+
 /// The address and the group of each tab that has a page of the web.
-fn groups(app: &App) -> Vec<(String, Option<(String, Colour, bool)>)> {
+fn groups(app: &App) -> Vec<(String, Option<Group>)> {
     let saved = SavedTabs::of(&app.tabs);
     saved
         .tabs

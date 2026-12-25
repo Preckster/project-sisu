@@ -49,10 +49,6 @@ fn grouped() -> Strip {
     )
 }
 
-fn span(group: GroupId) -> Option<(usize, usize)> {
-    (group == 2).then_some((3, 4))
-}
-
 #[test]
 fn a_few_tabs_are_as_wide_as_the_most_and_many_share_the_room() {
     assert_eq!(row_of(1, 1000.0).tab_width, 220.0);
