@@ -23,11 +23,10 @@ use crate::bridge::{self, FromPlatform};
 use crate::cli::Options;
 use crate::first_run::{self, Key, Outcome, Screen, Stop, View};
 use crate::first_run_view::{self, Press};
-use crate::look;
 use crate::paint::Paint;
 use crate::settings::tree::Mode;
 use crate::settings::window as settings_window;
-use crate::{appearance, fonts, strings};
+use crate::{appearance, fonts, look, strings};
 
 /// The exit code that the program ends with.
 static CODE: AtomicU8 = AtomicU8::new(0);
@@ -446,10 +445,8 @@ fn input_of(event: iced::Event, _status: event::Status, _window: window::Id) -> 
                 _ => return None,
             })
         },
-        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
-        | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
-            Some(Message::PointerDown)
-        },
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) |
+        iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::PointerDown),
         _ => None,
     }
 }

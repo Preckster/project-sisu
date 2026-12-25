@@ -741,8 +741,7 @@ impl App {
     pub(super) fn remember_tabs(&mut self) {
         let tabs = SavedTabs::of(&self.tabs);
         if self.engine.as_ref().is_some_and(Engine::drawing_stopped) &&
-            self
-                .after_restart
+            self.after_restart
                 .as_ref()
                 .is_none_or(|(kept, _)| *kept != tabs)
         {

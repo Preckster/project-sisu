@@ -7,8 +7,9 @@
 //! The runs of section 10.3 and the order of section 10.2 of `docs/design/first-run.md`, what is
 //! written, and what a screen reader is given.
 
-use super::*;
 use Key::{Enter, Escape, Next, ShiftTab, Space, Tab};
+
+use super::*;
 
 /// Feeds the keys to a screen just opened, until it ends.
 fn run(keys: &[Key]) -> (Screen, Outcome) {

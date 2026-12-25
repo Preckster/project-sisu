@@ -24,8 +24,7 @@ use crate::settings::profile::{Context, choose_mode};
 use crate::settings::store::Store;
 use crate::settings::tree::Mode;
 use crate::settings::window as settings_window;
-use crate::strings::first_run as words;
-use crate::strings::{self, legal};
+use crate::strings::{self, first_run as words, legal};
 
 /// Whether a normal start shows the screen. It does not while the legal wording is still to be
 /// written (rule FN9): `--first-run` asks for it. `etc/ci/check_legal_texts.py` reads this line

@@ -17,8 +17,7 @@ use crate::first_run::{self, Screen, Stop, View};
 use crate::look::{self, Role};
 use crate::paint::Paint;
 use crate::settings::tree::Mode;
-use crate::strings::first_run as words;
-use crate::strings::legal;
+use crate::strings::{first_run as words, legal};
 use crate::{animate, fonts};
 
 #[derive(Clone, Copy, Debug)]
