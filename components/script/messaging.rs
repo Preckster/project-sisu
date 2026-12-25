@@ -389,7 +389,7 @@ pub(crate) struct ScriptThreadSenders {
     /// A handle to the bluetooth thread.
     #[no_trace]
     #[cfg(feature = "bluetooth")]
-    pub(crate) bluetooth_sender: GenericSender<BluetoothRequest>,
+    pub(crate) bluetooth_sender: Option<GenericSender<BluetoothRequest>>,
 
     /// A [`Sender`] that sends messages to the `ScriptThread`.
     #[no_trace]

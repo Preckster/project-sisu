@@ -8,6 +8,7 @@
 //! of the Boa build's check, `tests/boa/window-proxy/blobs.html`, so both engines run the same.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
@@ -18,8 +19,9 @@ use preck_broker::trail;
 use servo::{JSValue, Preferences, WebViewBuilder};
 use servo_config::opts;
 
-use crate::comes_true;
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
+use crate::multiprocess::webdriver_file_upload::{element, name_file};
+use crate::{comes_true, spin_for_at_most, wait_for_title};
 
 tests![
     test_blobs_with_slices_are_kept_in_one_process,
@@ -56,17 +58,36 @@ fn blobs_with_slices_are_kept(multiprocess: bool) {
 
     let mut url = url.join("/page").expect("a URL").into_url();
     url.set_query(Some(file.to_str().expect("a path")));
+    // With several processes a page is given no file that it names itself: a session names it.
+    if multiprocess {
+        url.set_fragment(Some("session"));
+    }
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .url(url)
         .delegate(Rc::new(WebViewDelegateImpl::default()))
         .build();
     // The title says how the page fared: "read", or what went wrong. One wait only, as `nextest`
     // ends a slow test without its message. An empty title is that of a page not yet read.
-    comes_true(
-        &servo_test,
-        &webview,
-        "!['', 'reading'].includes(document.title)",
-    );
+    let done = "!['', 'reading'].includes(document.title)";
+    if multiprocess {
+        // Each time the page wants the file it has a new input, and a name is good for one.
+        assert!(wait_for_title(&servo_test, &webview, "reading"));
+        let mut named = None;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) &&
+            evaluate_javascript(&servo_test, webview.clone(), done) != Ok(JSValue::Boolean(true))
+        {
+            if let Some(input) = element(&servo_test, &webview, "input") &&
+                named.as_ref() != Some(&input)
+            {
+                named = Some(input.clone());
+                name_file(&servo_test, &webview, input, &file);
+            }
+            spin_for_at_most(&servo_test, Duration::from_millis(10), || true);
+        }
+    } else {
+        comes_true(&servo_test, &webview, done);
+    }
     let title = evaluate_javascript(&servo_test, webview.clone(), "document.title");
     let _ = server.close();
 

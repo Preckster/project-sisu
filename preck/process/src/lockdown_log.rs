@@ -15,8 +15,14 @@
 //! stricter, and the kernel takes the strictest: what the lockdown refuses stays refused.
 //!
 //! The process that started the child reads what a child that may have been taken over says, so
-//! it takes from it only numbers, keeps a bounded number of them and writes no text of the
-//! child's. "Continue" is no boundary and is not meant to be one.
+//! it takes from it numbers and, of an open, the path; it keeps a bounded number of them and
+//! writes a path with every byte that is not printable escaped. "Continue" is no boundary and is
+//! not meant to be one.
+//!
+//! **The files** (issue #938): the lockdown lets every open to read through and the kernel's rule
+//! over paths answers it, so nothing in the child sees a file that is refused. Every mode here
+//! writes the path of an open whose file is not on the list. The mode `files` writes only those,
+//! with the list of calls enforced; it is what `preck-headless smoke --sandbox` runs with.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
@@ -33,7 +39,7 @@ use crate::allow_list::{self, Rules};
 use crate::kind::ChildKind;
 use crate::{call_names, linux};
 
-/// Set in the environment of the first process, with `--sandbox`: `unlisted` or `all`.
+/// Set in the environment of the first process, with `--sandbox`: `files`, `unlisted` or `all`.
 pub(crate) const VARIABLE: &str = "PRECK_LOCKDOWN_LOG";
 
 /// What the launcher tells the child: the number of its end of the channel for the listener, and
@@ -49,10 +55,19 @@ const MAXIMUM_LINES: usize = 10_000;
 
 const PREFIX: &str = "preck-lockdown-log:";
 
+/// What the line of an open goes on with, before the path. `preck-headless` looks for these words
+/// (`preck/headless/src/shell.rs`).
+const FILE_NOT_LISTED: &str = "opened a file that is not listed:";
+
+/// The most bytes of a path that are read.
+const PATH_CAPACITY: usize = 512;
+
 /// Which calls of a locked-down child are written down. Each is written once for each process and
 /// each set of the arguments that matter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogCalls {
+    /// The opens of files that are not on the list of paths; the list of calls is enforced.
+    Files,
     /// Those that are not on the list.
     Unlisted,
     /// Every call, listed or not: to find entries that nothing uses.
@@ -62,6 +77,7 @@ pub enum LogCalls {
 impl LogCalls {
     fn name(self) -> &'static str {
         match self {
+            LogCalls::Files => "files",
             LogCalls::Unlisted => "unlisted",
             LogCalls::All => "all",
         }
@@ -69,11 +85,12 @@ impl LogCalls {
 
     pub(crate) fn parse(value: &OsStr) -> io::Result<LogCalls> {
         match value.to_str() {
+            Some("files") => Ok(LogCalls::Files),
             Some("unlisted") => Ok(LogCalls::Unlisted),
             Some("all") => Ok(LogCalls::All),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{VARIABLE} is {value:?}; it can be \"unlisted\" or \"all\""),
+                format!("{VARIABLE} is {value:?}; it can be \"files\", \"unlisted\" or \"all\""),
             )),
         }
     }
@@ -203,6 +220,7 @@ fn serve(kind: ChildKind, calls: LogCalls, channel: &OwnedFd, output: &OwnedFd) 
     write_line(
         output,
         &match calls {
+            LogCalls::Files => format!("{who} opens of files that are not listed are written"),
             LogCalls::Unlisted => format!("{who} calls that are not on the list are written"),
             LogCalls::All => format!("{who} every call is written"),
         },
@@ -261,9 +279,22 @@ fn serve(kind: ChildKind, calls: LogCalls, channel: &OwnedFd, output: &OwnedFd) 
         // SAFETY: the kernel filled the start of the buffer, which is aligned for it.
         let notice = unsafe { &*buffer.as_ptr().cast::<libc::seccomp_notif>() };
         let number = i64::from(notice.data.nr);
-        let arguments = arguments_that_matter(number, &notice.data.args, pid);
-        if let Some(line) = line_for(&mut written, &who, calls, number, arguments) {
-            write_line(output, &line);
+        if let Some(address) = path_argument(number, &notice.data.args) {
+            // The thread waits for the answer below, so its memory is there to be read.
+            let path = read_path(notice.pid, address);
+            if let Some(line) = line_for_file(&mut written, &who, number, path.as_deref()) {
+                write_line(output, &line);
+            }
+        }
+        // With `files` nothing is asked about but opens, and with `unlisted` an open is asked
+        // about for its path alone.
+        let listed_open =
+            calls != LogCalls::All && path_argument(number, &notice.data.args).is_some();
+        if !listed_open {
+            let arguments = arguments_that_matter(number, &notice.data.args, pid);
+            if let Some(line) = line_for(&mut written, &who, calls, number, arguments) {
+                write_line(output, &line);
+            }
         }
         let mut answer = libc::seccomp_notif_resp {
             id: notice.id,
@@ -281,6 +312,80 @@ fn serve(kind: ChildKind, calls: LogCalls, channel: &OwnedFd, output: &OwnedFd) 
             )
         };
     }
+}
+
+/// The argument of `open` or `openat` that holds the path, for those two.
+fn path_argument(number: i64, arguments: &[u64; 6]) -> Option<u64> {
+    match number {
+        libc::SYS_openat => Some(arguments[1]),
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_open => Some(arguments[0]),
+        _ => None,
+    }
+}
+
+/// The path at `address` of the thread `thread`, without its NUL, or `None` if it cannot be read
+/// or is longer than [`PATH_CAPACITY`]. Read up to the end of each page, so that a path just below
+/// memory that is not mapped is read too.
+fn read_path(thread: u32, address: u64) -> Option<Vec<u8>> {
+    let mut path = Vec::new();
+    let mut next = address;
+    while path.len() < PATH_CAPACITY {
+        let mut part = [0u8; 256];
+        let length = part.len().min((4096 - next % 4096) as usize);
+        let local = libc::iovec {
+            iov_base: part.as_mut_ptr().cast(),
+            iov_len: length,
+        };
+        let remote = libc::iovec {
+            iov_base: next as usize as *mut libc::c_void,
+            iov_len: length,
+        };
+        // SAFETY: the local vector is a buffer of this function; the kernel checks the remote one.
+        let read =
+            unsafe { libc::process_vm_readv(thread as libc::pid_t, &local, 1, &remote, 1, 0) };
+        if read <= 0 {
+            return None;
+        }
+        let read = &part[..read as usize];
+        if let Some(end) = read.iter().position(|&byte| byte == 0) {
+            path.extend_from_slice(&read[..end]);
+            return Some(path);
+        }
+        path.extend_from_slice(read);
+        next = next.checked_add(read.len() as u64)?;
+    }
+    None
+}
+
+/// The line to write for an open of `path`, or `None` if the file is on the list, or the line has
+/// been written for this child before, or enough has been.
+fn line_for_file(
+    written: &mut HashSet<(i64, String)>,
+    who: &str,
+    number: i64,
+    path: Option<&[u8]>,
+) -> Option<String> {
+    let text = match path {
+        Some(path)
+            if linux::is_machine_information(path) || linux::is_a_refused_thread_stat(path) =>
+        {
+            return None;
+        },
+        Some(path) => {
+            let mut line = linux::Line::new();
+            line.text(b"\"");
+            line.escaped(path);
+            line.text(b"\"");
+            let text = line.finish();
+            String::from_utf8_lossy(&text[..text.len() - 1]).into_owned()
+        },
+        None => "a path that could not be read".to_owned(),
+    };
+    if written.len() >= MAXIMUM_LINES || !written.insert((number, text.clone())) {
+        return None;
+    }
+    Some(format!("{who} {FILE_NOT_LISTED} {text}"))
 }
 
 /// The line to write for a call, or `None` if it has been written for this child before, or
@@ -305,7 +410,7 @@ fn line_for(
         None => format!("system call {number}({arguments})"),
     };
     Some(match calls {
-        LogCalls::Unlisted => format!("{who} {call} is not on the list"),
+        LogCalls::Files | LogCalls::Unlisted => format!("{who} {call} is not on the list"),
         LogCalls::All => format!("{who} {call} was called"),
     })
 }
@@ -371,6 +476,11 @@ pub(crate) struct Channel {
 }
 
 impl Channel {
+    /// Whether the list of calls is enforced beside what is written.
+    pub(crate) fn enforces(&self) -> bool {
+        self.calls == LogCalls::Files
+    }
+
     /// What the launcher prepared for this child, or `None` if it did not ask for the log.
     pub(crate) fn from_environment() -> io::Result<Option<Channel>> {
         let Some(value) = env::var_os(CHANNEL_VARIABLE) else {
@@ -403,7 +513,7 @@ impl Channel {
     }
 
     /// Install the filter and send its listener to the launcher. To be called when every other
-    /// filter is on, by the only thread of the process: the filter is not put on other threads.
+    /// filter is on (with `files`, before the list, which lets no filter be installed), by the only thread of the process: the filter is not put on other threads.
     /// That there is no other is checked earlier in the lockdown, by
     /// [`crate::media_lockdown::hold_paths`], which fails the start of a process that has one.
     pub(crate) fn start(self, listed: Rules) -> io::Result<()> {
@@ -454,7 +564,12 @@ impl Channel {
 
 /// The filter: "ask the launcher" for every call that is not to be let through unseen.
 fn filter(calls: LogCalls, listed: Rules, channel: RawFd) -> io::Result<BpfProgram> {
-    let rules = match calls {
+    // The opens, for their paths: every one of them is on the list of calls.
+    let mut opens: Rules = BTreeMap::from([(libc::SYS_openat, Vec::new())]);
+    #[cfg(target_arch = "x86_64")]
+    opens.insert(libc::SYS_open, Vec::new());
+    let (rules, otherwise, matching) = match calls {
+        LogCalls::Files => (opens, SeccompAction::Allow, SeccompAction::Trace(0)),
         LogCalls::Unlisted => {
             // The list holds every `clone`, because the filter of `allow_list::threads_only`
             // beside it answers all but a thread's. What that one answers is written here.
@@ -471,27 +586,30 @@ fn filter(calls: LogCalls, listed: Rules, channel: RawFd) -> io::Result<BpfProgr
                     thread,
                 )?])?],
             );
-            listed
+            for open in opens.keys() {
+                listed.remove(open);
+            }
+            (listed, SeccompAction::Trace(0), SeccompAction::Allow)
         },
         // Only the message that brings the listener to its reader, which cannot be asked about.
-        LogCalls::All => BTreeMap::from([(
-            libc::SYS_sendmsg,
-            vec![allow_list::rule(vec![allow_list::equals(
-                0,
-                channel as u64,
-            )?])?],
-        )]),
+        LogCalls::All => (
+            BTreeMap::from([(
+                libc::SYS_sendmsg,
+                vec![allow_list::rule(vec![allow_list::equals(
+                    0,
+                    channel as u64,
+                )?])?],
+            )]),
+            SeccompAction::Trace(0),
+            SeccompAction::Allow,
+        ),
     };
     // `seccompiler` has no "ask" answer: `Trace` stands for it and is replaced.
-    let mut program: BpfProgram = SeccompFilter::new(
-        rules,
-        SeccompAction::Trace(0),
-        SeccompAction::Allow,
-        linux::ARCHITECTURE,
-    )
-    .map_err(linux::invalid)?
-    .try_into()
-    .map_err(linux::invalid)?;
+    let mut program: BpfProgram =
+        SeccompFilter::new(rules, otherwise, matching, linux::ARCHITECTURE)
+            .map_err(linux::invalid)?
+            .try_into()
+            .map_err(linux::invalid)?;
     for instruction in &mut program {
         if instruction.code == (libc::BPF_RET | libc::BPF_K) as u16 &&
             instruction.k == libc::SECCOMP_RET_TRACE
@@ -543,15 +661,30 @@ fn install(program: &BpfProgram) -> io::Result<OwnedFd> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for};
+    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for, line_for_file};
     use crate::allow_list;
+
+    #[test]
+    fn the_refused_stat_file_of_a_thread_is_not_written_and_its_mount_table_is() {
+        let mut written = Default::default();
+        let mut line = |path: &[u8]| {
+            line_for_file(
+                &mut written,
+                "content process 7:",
+                libc::SYS_openat,
+                Some(path),
+            )
+        };
+        assert_eq!(line(b"/proc/self/task/12/stat"), None);
+        assert!(line(b"/proc/self/task/12/mountinfo").is_some());
+    }
 
     /// The lockdown answers `clone3` with an error code before this mode can see it, so no
     /// log shows it. It stays on the list: without its entry a list that traps would trap it,
     /// which goes before an error code, and no thread could be made.
     #[test]
     fn clone3_is_on_the_list_though_no_log_shows_it() {
-        let listed = allow_list::content_rules(0, false).unwrap();
+        let listed = allow_list::content_rules(false).unwrap();
         assert!(listed.contains_key(&libc::SYS_clone3));
     }
 

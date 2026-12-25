@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "be74f4bbe8df985fb92efa3727a4dca9ec39ef37", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "be74f4bbe8df985fb92efa3727a4dca9ec39ef37", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "9c02bde960217f572e5a4533393c40f4f126120d", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "9c02bde960217f572e5a4533393c40f4f126120d", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -147,7 +147,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "fa5531985eccc0d1f09f5270458f056abbaefd61" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "9f4964c98a2be71ab45d59c7cf2c4fbcf855acb5" }
 ipnet = "2"
 itertools = "0.16"
 jiff = "1.0.0"
@@ -464,6 +464,24 @@ opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
 [profile.dev.package.iced_tiny_skia]
+opt-level = 3
+
+# Boa is written in Rust, so unlike SpiderMonkey's C++ a debug build leaves it unoptimised unless it is named here.
+# Without optimisation, filling an array of ten million elements took 15 s, and tests of the web platform that
+# take a second on SpiderMonkey ran out of time (issue #634). Only a build with the feature `boa` has these crates.
+[profile.dev.package.boa_ast]
+opt-level = 3
+[profile.dev.package.boa_engine]
+opt-level = 3
+[profile.dev.package.boa_gc]
+opt-level = 3
+[profile.dev.package.boa_interner]
+opt-level = 3
+[profile.dev.package.boa_parser]
+opt-level = 3
+[profile.dev.package.boa_string]
+opt-level = 3
+[profile.dev.package.regress]
 opt-level = 3
 
 # Force tikv-jemalloc-sys to build with at least -O1.

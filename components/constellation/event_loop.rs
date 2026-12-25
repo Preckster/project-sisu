@@ -7,6 +7,7 @@
 //! message is sent to the script thread, asking it to shut down.
 
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(feature = "multiprocess")]
 use std::sync::Arc;
@@ -246,6 +247,16 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let webxr_registry = constellation.webxr_registry.clone();
 
+        // The developer tools' channel is one for all threads of this process; a content process
+        // gets one of its own (#1450).
+        #[cfg(all(feature = "devtools", feature = "multiprocess"))]
+        let devtools_server_sender = match &process_record {
+            Some(record) => constellation.process_to_devtools_callback(record),
+            None => constellation.script_to_devtools_callback(),
+        };
+        #[cfg(all(feature = "devtools", not(feature = "multiprocess")))]
+        let devtools_server_sender = constellation.script_to_devtools_callback();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             is_private,
@@ -253,9 +264,11 @@ impl EventLoop {
             script_to_embedder_sender,
             namespace_request_sender,
             #[cfg(feature = "devtools")]
-            devtools_server_sender: constellation.script_to_devtools_callback(),
+            devtools_server_sender,
+            // Only while the preference is on: what a process does not hold needs no guarding.
             #[cfg(feature = "bluetooth")]
-            bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
+            bluetooth_sender: servo_config::pref!(dom_bluetooth_enabled)
+                .then(|| constellation.bluetooth_ipc_sender.clone()),
             system_font_service,
             resource_threads,
             storage_threads,
@@ -489,6 +502,18 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
+    }
+
+    /// A WebDriver session sent keys to an element of `pipeline`: if that element is a file
+    /// input, these are the files that its process may be given (check 25). Before the command is
+    /// sent to the process.
+    pub(crate) fn name_files(&self, pipeline: PipelineId, paths: Vec<PathBuf>) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_files(pipeline, paths);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, paths);
     }
 
     /// The address of the tab that `pipeline` is in, by which its requests are judged
@@ -728,7 +753,8 @@ impl EventLoop {
     /// The constellation sends `load_data` to this event loop, for the iframe `context` of its
     /// page `parent`. A body in it was written elsewhere and keeps its writer when this process
     /// sends the load back (docs/design/process-broker/835-unreadable-messages.md), which is
-    /// noted before the process has the load.
+    /// noted before the process has the load. Returns `Ok(false)` if the load is not sent,
+    /// because the process's record can keep no further body.
     pub(crate) fn navigate_iframe(
         &self,
         parent: PipelineId,
@@ -736,10 +762,12 @@ impl EventLoop {
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
         frame_request: Option<u64>,
-    ) -> Result<(), SendError> {
+    ) -> Result<bool, SendError> {
         #[cfg(feature = "multiprocess")]
-        if let Some(record) = &self.process_record {
-            record.carry_body(context, &load_data);
+        if let Some(record) = &self.process_record &&
+            !record.carry_body(parent, context, &load_data)
+        {
+            return Ok(false);
         }
         self.send(ScriptThreadMessage::NavigateIframe(
             parent,
@@ -747,7 +775,8 @@ impl EventLoop {
             load_data,
             history_handling,
             frame_request,
-        ))
+        ))?;
+        Ok(true)
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
@@ -847,6 +876,10 @@ impl EventLoop {
         match msg {
             ScriptThreadMessage::SpawnPipeline(info) => {
                 record.note_step(info.new_pipeline_id, Step::SentToProcess);
+                record.note_sent_load("SpawnPipeline", &info.load_data);
+            },
+            ScriptThreadMessage::NavigateIframe(_, _, load_data, ..) => {
+                record.note_sent_load("NavigateIframe", load_data);
             },
             ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
                 record.note_step(*pipeline, Step::Woken);
@@ -1103,15 +1136,14 @@ pub(crate) mod tests {
             hang_monitor,
             Some(parent.clone()),
         );
-        event_loop
-            .navigate_iframe(
-                page,
-                frame,
-                load(writer.unreadable_report()),
-                NavigationHistoryBehavior::Push,
-                None,
-            )
-            .expect("the load is sent");
+        let sent = event_loop.navigate_iframe(
+            page,
+            frame,
+            load(writer.unreadable_report()),
+            NavigationHistoryBehavior::Push,
+            None,
+        );
+        assert!(sent.expect("the load is sent"));
 
         let loaded = IFrameLoadInfoWithData {
             info: IFrameLoadInfo {

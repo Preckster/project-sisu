@@ -14,7 +14,10 @@ Usage:
 
 `preck-headless` prints each refusal of a content process on its standard error as
 `servoshell log: [content 4242] preck-lockdown: content process 4242: openat("/etc/hosts") was refused (EPERM)`.
-This script reads those lines (from files, or from standard input if none is given) and prints
+A file that was not let be read is written by the first process, in a developer build and with
+`PRECK_LOCKDOWN_LOG=files` (the smoke test sets it itself; set it for any other run), as
+`preck-lockdown-log: content process 4242: opened a file that is not listed: "/etc/hosts"`.
+This script reads both kinds of line (from files, or from standard input if none is given) and prints
 how many there are of each kind, and for each kind the paths, programs and socket families with
 the number of content processes that asked. It exits with 0 if nothing was refused and 1 if
 something was, so it can be used as a check.
@@ -39,6 +42,10 @@ import sys
 LINE = re.compile(
     r"preck-lockdown: (?P<who>content|worker) process (?P<pid>\d+): "
     r"(?P<call>[a-z_0-9]+)\((?P<what>.*)\) was refused"
+)
+FILE_LINE = re.compile(
+    r"preck-lockdown-log: (?P<who>content|worker) process (?P<pid>\d+): "
+    r"opened a file that is not listed: (?P<what>.*)"
 )
 KINDS = (
     "media library",
@@ -94,13 +101,14 @@ def main(argv: list[str]) -> int:
     asked_by: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     counts: dict[str, int] = {kind: 0 for kind in KINDS}
     for line in lines:
-        match = LINE.search(line)
+        match = LINE.search(line) or FILE_LINE.search(line)
         if not match:
             continue
         total += 1
         pid = match["pid"]
         processes.add(pid)
-        call, what = match["call"], normal(match["what"])
+        call = match.groupdict().get("call", "open")
+        what = normal(match["what"])
         kind = kind_of(call, what)
         counts[kind] += 1
         key = f"{call}({what})"

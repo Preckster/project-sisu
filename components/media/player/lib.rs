@@ -116,6 +116,9 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     fn set_playback_rate(&self, playback_rate: f64) -> Result<(), PlayerError>;
     fn playback_rate(&self) -> f64;
     fn push_data(&self, data: Vec<u8>) -> Result<(), PlayerError>;
+    /// Whether `push_data` would not answer [`PlayerError::EnoughData`]. For a caller that has
+    /// to keep the bytes if the player is full, so that it does not have to copy them first.
+    fn has_room(&self) -> bool;
     fn end_of_stream(&self) -> Result<(), PlayerError>;
     /// Get the list of time ranges in seconds that have been buffered.
     fn buffered(&self) -> Vec<Range<f64>>;
