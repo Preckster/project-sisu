@@ -49,6 +49,11 @@ use crate::webdriver::Client;
 /// `media-reclaim-waits.html`, which gives each of its steps up to 60 seconds (#797).
 const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 
+/// The same for the heavy pages of issue #532, and the bound of their load event: they need many
+/// rounds of answers, and the work of a debug build.
+#[cfg(target_os = "linux")]
+const HEAVY_PATIENCE: Duration = Duration::from_secs(600);
+
 /// The pages that the ordinary run leaves out, each with the number of the issue that says why.
 /// They fail now and then on a loaded machine. Run one with `--page NAME`.
 const BY_NAME_ONLY: [(&str, u32); 2] = [("media-reclaim", 1451), ("media-reclaim-waits", 1451)];
@@ -2183,7 +2188,7 @@ fn check_heavy_frames_of_other_sites(
     // The load event waits for every frame's images, and three frames can take a debug build
     // longer than one page may take. The check is that all arrive, not how fast.
     let options = LoadOptions {
-        page_load_timeout: 20 * PAGE_PATIENCE,
+        page_load_timeout: HEAVY_PATIENCE,
         ..options.clone()
     };
     let mut run = match Run::start(&options) {
@@ -2198,7 +2203,7 @@ fn check_heavy_frames_of_other_sites(
     let all = format!("{0} of {0} fetched, 0 failed", totals[0]);
     let all_say = |text: &str| text.matches(&all).count() == totals.len();
     // (The load event has a bound of its own, `page_load_timeout`, set above.)
-    let page = collect_text_when(&mut run, &url, 20 * PAGE_PATIENCE, all_say);
+    let page = collect_text_when(&mut run, &url, HEAVY_PATIENCE, all_say);
     let content = run.content_processes();
     run.finish();
     match page {
@@ -2274,7 +2279,7 @@ fn check_all_arrive(
     let all_say = |text: &str| text.matches(&all).count() == frames;
     // Up to 100 rounds, and the work of a debug build.
     let started = Instant::now();
-    let page = collect_text_when(&mut run, url, 20 * PAGE_PATIENCE, all_say);
+    let page = collect_text_when(&mut run, url, HEAVY_PATIENCE, all_say);
     println!("        {}: {} s", result.name, started.elapsed().as_secs());
     run.finish();
     match page {
