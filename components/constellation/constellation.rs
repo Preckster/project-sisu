@@ -134,8 +134,10 @@ use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
-use net_traits::request::UpgradeInsecureNavigations;
-use net_traits::{self, AsyncRuntime, CoreResourceMsg, FetchThread, ResourceThreads};
+use net_traits::request::{Referrer, UpgradeInsecureNavigations};
+use net_traits::{
+    self, AsyncRuntime, CoreResourceMsg, FetchThread, ReferrerPolicy, ResourceThreads,
+};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
     WebRenderExternalImageIdManager,
@@ -210,9 +212,13 @@ use crate::left_page::left_page_to_discard;
 use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
+#[cfg(feature = "multiprocess")]
+use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
+use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortBacklog, PortSender, what_goes_after};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
+use crate::serviceworker_updates::{PendingStateUpdates, ServiceWorkerManagerKey};
 use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff, TiesCut, address_before,
 };
@@ -256,7 +262,7 @@ enum TransferState {
     Managed(MessagePortRouterId),
     /// The port is currently in-transfer,
     /// and incoming tasks should be buffered until it becomes managed again.
-    TransferInProgress(VecDeque<PortMessageTask>),
+    TransferInProgress(PortBacklog),
     /// A global has requested the transfer to be completed,
     /// it's pending a confirmation of either failure or success to complete the transfer.
     CompletionInProgress(MessagePortRouterId),
@@ -265,10 +271,44 @@ enum TransferState {
     /// We start buffering incoming messages,
     /// while awaiting the return of the previous buffer from the global
     /// that failed to complete the transfer.
-    CompletionFailed(VecDeque<PortMessageTask>),
+    CompletionFailed(PortBacklog),
     /// While a completion failed, another global requested to complete the transfer.
     /// We are still buffering messages, and awaiting the return of the buffer from the global who failed.
-    CompletionRequested(MessagePortRouterId, VecDeque<PortMessageTask>),
+    CompletionRequested(MessagePortRouterId, PortBacklog),
+}
+
+/// Send the messages that did not go with the transfer of `port_id`, as ones that came after it,
+/// and only then end the port if the one that it was entangled with is gone.
+fn send_what_goes_after(
+    router: &GenericCallback<MessagePortMsg>,
+    port_id: MessagePortId,
+    tasks: VecDeque<PortMessageTask>,
+    disentangled: bool,
+) {
+    if tasks.is_empty() {
+        return;
+    }
+    for task in tasks {
+        if router.send(MessagePortMsg::NewTask(port_id, task)).is_err() {
+            return warn!("Constellation failed to send what waited for a port.");
+        }
+    }
+    if disentangled {
+        let _ = router.send(MessagePortMsg::CompleteDisentanglement(port_id));
+    }
+}
+
+#[cfg(feature = "multiprocess")]
+impl TransferState {
+    /// Whether messages are kept for the port.
+    fn is_waiting(&self) -> bool {
+        matches!(
+            self,
+            TransferState::TransferInProgress(_) |
+                TransferState::CompletionFailed(_) |
+                TransferState::CompletionRequested(..)
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -279,6 +319,14 @@ struct MessagePortInfo {
 
     /// The id of the entangled port, if any.
     entangled_with: Option<MessagePortId>,
+
+    /// The event loop that last sent the port off: a port that is never finished ends with it.
+    sent_off_by: Option<ScriptEventLoopId>,
+
+    /// While messages are kept for the port: the process that keeps it on its way, which they
+    /// are counted against. Held from the sending, since the event loop goes with its last
+    /// page and the port may stay on its way for longer.
+    keeper: Option<PortSender>,
 }
 
 #[cfg(feature = "webgpu")]
@@ -348,18 +396,6 @@ struct WorkerAnimationFrameProvider {
     pipeline_id: PipelineId,
     sender: GenericSender<WorkerAnimationFrameTick>,
     tick_pending: bool,
-}
-
-/// The origin of a service worker manager, and whether it is that of private pages.
-type ServiceWorkerManagerKey = (ImmutableOrigin, bool);
-
-/// Information about service workers that are pending a state update script task,
-/// on which we have to wait at step 21 of <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
-struct ServiceWorkerPendingUpdate {
-    /// Whether the worker is that of private pages.
-    is_private: bool,
-    pipelines: HashMap<PipelineId, usize>,
-    origin: ImmutableOrigin,
 }
 
 /// What the first process gave a shared worker manager's process, and what it knows of it
@@ -469,7 +505,7 @@ pub struct Constellation<STF, SWF> {
 
     /// Service workers waiting for their state update tasks to complete at step 21 of
     /// <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
-    service_workers_pending_update: HashMap<ServiceWorkerId, ServiceWorkerPendingUpdate>,
+    service_workers_pending_update: PendingStateUpdates,
 
     /// A factory for creating layouts. This allows customizing the kind
     /// of layout created for a [`Constellation`] and prevents a circular crate
@@ -582,6 +618,10 @@ pub struct Constellation<STF, SWF> {
     /// A map of router-id to ipc-sender, to route messages to ports.
     message_port_routers: FxHashMap<MessagePortRouterId, GenericCallback<MessagePortMsg>>,
 
+    /// The ports on their way that no living process answers for, and when they are given up.
+    #[cfg(feature = "multiprocess")]
+    orphaned_ports: OrphanedPorts,
+
     /// Bookkeeping for BroadcastChannel functionnality.
     broadcast_channels: BroadcastChannels,
 
@@ -657,6 +697,11 @@ pub struct Constellation<STF, SWF> {
     /// The pipelines that were told to stop and have not answered. What they ask for meanwhile
     /// was asked before they stopped, so it is not loaded.
     stopping: FxHashSet<PipelineId>,
+
+    /// The scripts that the embedder has sent to a page and that are not answered, and the page
+    /// that was asked. A page that goes answers none (its process may have ended with the script
+    /// still waiting in it), so this answers for it (issue #1375).
+    pending_javascript_evaluations: FxHashMap<JavaScriptEvaluationId, PipelineId>,
 
     /// Bitmask which indicates which combination of mouse buttons are
     /// currently being pressed.
@@ -943,6 +988,8 @@ where
                     system_font_service: state.system_font_service,
                     sw_managers: Default::default(),
                     message_ports: Default::default(),
+                    #[cfg(feature = "multiprocess")]
+                    orphaned_ports: Default::default(),
                     message_port_routers: Default::default(),
                     broadcast_channels: Default::default(),
                     pipeline_interests: Default::default(),
@@ -978,6 +1025,7 @@ where
                     last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
                     stopping: Default::default(),
+                    pending_javascript_evaluations: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
@@ -1517,6 +1565,18 @@ where
         // produces undefined behaviour, resulting in the destructor
         // being called. If this happens, there's not much we can do
         // other than panic.
+        #[cfg(feature = "multiprocess")]
+        self.end_orphaned_ports();
+        #[cfg(feature = "multiprocess")]
+        let deadline = self
+            .orphaned_ports
+            .next_due()
+            .into_iter()
+            .chain(self.quit_deadline)
+            .min();
+        #[cfg(not(feature = "multiprocess"))]
+        let deadline = self.quit_deadline;
+
         let mut sel = Select::new();
         sel.recv(&self.sw_manager_receiver);
         sel.recv(&self.namespace_receiver);
@@ -1537,7 +1597,7 @@ where
         let request = {
             let oper = {
                 let _span = profile_traits::trace_span!("handle_request::select").entered();
-                match self.quit_deadline {
+                match deadline {
                     None => sel.select(),
                     Some(deadline) => match sel.select_deadline(deadline) {
                         Ok(operation) => operation,
@@ -1632,14 +1692,25 @@ where
             Request::RemoveProcess(index) => {
                 // A content process has ended (the thread of its lifeline collected it). If
                 // pages were still running in it, it did not end because they were done.
-                if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
-                    self.process_manager.remove(index)
-                {
-                    self.media_processes.end(event_loop_id);
-                    self.handle_event_loop_lost(
-                        event_loop_id,
-                        "The content process of this page ended unexpectedly".to_string(),
-                    );
+                match self.process_manager.remove(index) {
+                    crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) => {
+                        self.media_processes.end(event_loop_id);
+                        self.orphan_ports_of(event_loop_id);
+                        self.handle_event_loop_lost(
+                            event_loop_id,
+                            "The content process of this page ended unexpectedly".to_string(),
+                        );
+                    },
+                    crate::process_manager::ProcessOwner::ServiceWorkerManager {
+                        key,
+                        private_session,
+                    } => {
+                        // A manager of an ended private session was forgotten with it, and
+                        // its key may by now be that of a new manager.
+                        if !key.1 || private_session == self.private_session {
+                            self.service_workers_pending_update.manager_gone(&key);
+                        }
+                    },
                 }
             },
             #[cfg(not(feature = "multiprocess"))]
@@ -1717,14 +1788,7 @@ where
 
                 // Note: we need to track queued tasks per worker because of the "Wait for all the tasks queued"
                 // happening at Step 21 of <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
-                let pending_update = self
-                    .service_workers_pending_update
-                    .entry(worker_id)
-                    .or_insert_with(|| ServiceWorkerPendingUpdate {
-                        is_private,
-                        origin: origin.clone(),
-                        pipelines: Default::default(),
-                    });
+                let mut told = Vec::new();
                 self.pipelines
                     .values()
                     .filter(|pipeline| {
@@ -1749,21 +1813,15 @@ where
                                 pipeline.id
                             );
                         } else {
-                            let entry = pending_update.pipelines.entry(pipeline.id).or_insert(0);
-                            *entry = entry.checked_add(1).unwrap_or(*entry);
+                            told.push(pipeline.id);
                         }
                     });
-                if pending_update.pipelines.is_empty() {
-                    if let Some(manager) = self.sw_managers.get(&(origin, is_private)) {
-                        if manager
-                            .send(ServiceWorkerMsg::FinishInstall(worker_id))
-                            .is_err()
-                        {
-                            error!("Failed to send FinishInstall for worker {}", worker_id);
-                        }
-                    } else {
-                        warn!("Unable to send FinishInstall for worker {}", worker_id);
-                    }
+                let manager = (origin, is_private);
+                if self
+                    .service_workers_pending_update
+                    .begin(&manager, worker_id, told)
+                {
+                    self.finish_service_worker_install(&manager, worker_id);
                 }
             },
             // Step 7 of <https://w3c.github.io/ServiceWorker/#install>
@@ -1846,6 +1904,7 @@ where
             // It replaces a page of the tab that is still pending (self.pending_changes).
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
+                load_data.user_navigation = true;
 
                 if !url_request.headers.is_empty() {
                     load_data.headers.extend(url_request.headers);
@@ -2157,16 +2216,35 @@ where
             return;
         };
 
+        let pipeline_id = pipeline.id;
         if pipeline
             .event_loop
             .send(ScriptThreadMessage::EvaluateJavaScript(
                 webview_id,
-                pipeline.id,
+                pipeline_id,
                 evaluation_id,
                 script,
             ))
             .is_err()
         {
+            self.handle_finish_javascript_evaluation(
+                evaluation_id,
+                Err(JavaScriptEvaluationError::InternalError),
+            );
+        } else {
+            self.pending_javascript_evaluations
+                .insert(evaluation_id, pipeline_id);
+        }
+    }
+
+    /// Answers the scripts that the page `pipeline_id`, which is gone, has not answered.
+    fn fail_javascript_evaluations(&mut self, pipeline_id: PipelineId) {
+        let unanswered: Vec<_> = self
+            .pending_javascript_evaluations
+            .extract_if(|_, asked| *asked == pipeline_id)
+            .map(|(evaluation_id, _)| evaluation_id)
+            .collect();
+        for evaluation_id in unanswered {
             self.handle_finish_javascript_evaluation(
                 evaluation_id,
                 Err(JavaScriptEvaluationError::InternalError),
@@ -2228,13 +2306,13 @@ where
                 failed,
             ) => {
                 self.handle_message_port_transfer_completed(router_id, succeeded);
-                self.handle_message_port_transfer_failed(failed);
+                self.handle_message_port_transfer_failed(failed, source_pipeline_id);
             },
             ScriptToConstellationMessage::RerouteMessagePort(port_id, task) => {
-                self.handle_reroute_messageport(port_id, task);
+                self.handle_reroute_messageport(port_id, task, source_pipeline_id);
             },
             ScriptToConstellationMessage::MessagePortShipped(port_id) => {
-                self.handle_messageport_shipped(port_id);
+                self.handle_messageport_shipped(port_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::NewMessagePortRouter(router_id, callback) => {
                 self.handle_new_messageport_router(router_id, callback);
@@ -2741,7 +2819,14 @@ where
                     .send(mem::ProfilerMsg::Report(sender));
             },
             ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
-                self.handle_finish_javascript_evaluation(evaluation_id, result)
+                // Only the page that was asked answers, and only once: the embedder has no
+                // second place for an answer.
+                if self.pending_javascript_evaluations.get(&evaluation_id) ==
+                    Some(&source_pipeline_id)
+                {
+                    self.pending_javascript_evaluations.remove(&evaluation_id);
+                    self.handle_finish_javascript_evaluation(evaluation_id, result)
+                }
             },
             ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) &&
@@ -3407,6 +3492,8 @@ where
                     let new_info = MessagePortInfo {
                         state: TransferState::Managed(router_id),
                         entangled_with: entry.get().entangled_with,
+                        sent_off_by: None,
+                        keeper: None,
                     };
                     entry.insert(new_info);
                 },
@@ -3418,14 +3505,20 @@ where
     fn handle_message_port_transfer_failed(
         &mut self,
         ports: FxHashMap<MessagePortId, PortTransferInfo>,
+        source_pipeline_id: PipelineId,
     ) {
-        for (port_id, mut transfer_info) in ports.into_iter() {
+        if ports.is_empty() {
+            return;
+        }
+        let sender = self.port_sender(source_pipeline_id);
+        for (port_id, transfer_info) in ports.into_iter() {
             let Some(entry) = self.message_ports.remove(&port_id) else {
                 warn!(
                     "Constellation received a port transfer completed msg for unknown messageport {port_id:?}",
                 );
                 continue;
             };
+            let sender = sender.clone().counted_against(entry.keeper.clone());
             let new_info = match entry.state {
                 TransferState::CompletionFailed(mut current_buffer) => {
                     // The transfer failed,
@@ -3434,13 +3527,13 @@ where
 
                     // Tasks in the previous buffer are older,
                     // hence need to be added to the front of the current one.
-                    while let Some(task) = transfer_info.port_message_queue.pop_back() {
-                        current_buffer.push_front(task);
-                    }
+                    current_buffer.put_back(transfer_info.port_message_queue, &sender);
                     // Update the state to transfer-in-progress.
                     MessagePortInfo {
                         state: TransferState::TransferInProgress(current_buffer),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: entry.keeper,
                     }
                 },
                 TransferState::CompletionRequested(target_router_id, mut current_buffer) => {
@@ -3453,23 +3546,26 @@ where
 
                     // Tasks in the previous buffer are older,
                     // hence need to be added to the front of the current one.
-                    while let Some(task) = transfer_info.port_message_queue.pop_back() {
-                        current_buffer.push_front(task);
-                    }
+                    current_buffer.put_back(transfer_info.port_message_queue, &sender);
                     // Forward the buffered message-queue to complete the current transfer.
+                    let mut tasks = current_buffer.into_tasks();
+                    let mut room = MOST_SHARED_IN_ONE_MESSAGE;
+                    let after = what_goes_after(&mut tasks, &mut room);
+                    let disentangled = entry.entangled_with.is_none();
                     if let Some(ipc_sender) = self.message_port_routers.get(&target_router_id) {
                         if ipc_sender
                             .send(MessagePortMsg::CompletePendingTransfer(
                                 port_id,
                                 PortTransferInfo {
-                                    port_message_queue: current_buffer,
-                                    disentangled: entry.entangled_with.is_none(),
+                                    port_message_queue: tasks,
+                                    disentangled: disentangled && after.is_empty(),
                                 },
                             ))
                             .is_err()
                         {
                             warn!("Constellation failed to send complete port transfer response.");
                         }
+                        send_what_goes_after(ipc_sender, port_id, after, disentangled);
                     } else {
                         warn!("No message-port sender for {:?}", target_router_id);
                     }
@@ -3478,6 +3574,8 @@ where
                     MessagePortInfo {
                         state: TransferState::CompletionInProgress(target_router_id),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: None,
                     }
                 },
                 _ => {
@@ -3496,6 +3594,8 @@ where
         ports: Vec<MessagePortId>,
     ) {
         let mut response = FxHashMap::default();
+        let mut room = MOST_SHARED_IN_ONE_MESSAGE;
+        let mut after_response = Vec::new();
         for port_id in ports.into_iter() {
             let Some(entry) = self.message_ports.remove(&port_id) else {
                 warn!(
@@ -3505,19 +3605,27 @@ where
             };
             let new_info = match entry.state {
                 TransferState::TransferInProgress(buffer) => {
+                    let mut tasks = buffer.into_tasks();
+                    let after = what_goes_after(&mut tasks, &mut room);
+                    let disentangled = entry.entangled_with.is_none();
                     response.insert(
                         port_id,
                         PortTransferInfo {
-                            port_message_queue: buffer,
-                            disentangled: entry.entangled_with.is_none(),
+                            port_message_queue: tasks,
+                            disentangled: disentangled && after.is_empty(),
                         },
                     );
+                    if !after.is_empty() {
+                        after_response.push((port_id, after, disentangled));
+                    }
 
                     // If the port was in transfer, and a global is requesting completion,
                     // we note the start of the completion.
                     MessagePortInfo {
                         state: TransferState::CompletionInProgress(router_id),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: None,
                     }
                 },
                 TransferState::CompletionFailed(buffer) |
@@ -3537,6 +3645,8 @@ where
                     MessagePortInfo {
                         state: TransferState::CompletionRequested(router_id, buffer),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: entry.keeper,
                     }
                 },
                 _ => {
@@ -3556,6 +3666,9 @@ where
                 {
                     warn!("Constellation failed to send complete port transfer response.");
                 }
+                for (port_id, after, disentangled) in after_response {
+                    send_what_goes_after(ipc_sender, port_id, after, disentangled);
+                }
             } else {
                 warn!("No message-port sender for {:?}", router_id);
             }
@@ -3563,7 +3676,14 @@ where
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_reroute_messageport(&mut self, port_id: MessagePortId, task: PortMessageTask) {
+    fn handle_reroute_messageport(
+        &mut self,
+        port_id: MessagePortId,
+        task: PortMessageTask,
+        source_pipeline_id: PipelineId,
+    ) {
+        let keeper = self.port_keeper(port_id);
+        let sender = self.port_sender(source_pipeline_id).counted_against(keeper);
         let Some(info) = self.message_ports.get_mut(&port_id) else {
             return warn!(
                 "Constellation asked to re-route msg to unknown messageport {:?}",
@@ -3581,34 +3701,128 @@ where
                     warn!("No message-port sender for {:?}", router_id);
                 }
             },
-            TransferState::TransferInProgress(queue) => queue.push_back(task),
-            TransferState::CompletionFailed(queue) => queue.push_back(task),
-            TransferState::CompletionRequested(_, queue) => queue.push_back(task),
+            TransferState::TransferInProgress(queue) |
+            TransferState::CompletionFailed(queue) |
+            TransferState::CompletionRequested(_, queue) => queue.push(task, &sender),
         }
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_messageport_shipped(&mut self, port_id: MessagePortId) {
+    fn handle_messageport_shipped(
+        &mut self,
+        port_id: MessagePortId,
+        source_pipeline_id: PipelineId,
+    ) {
+        let event_loop = self.event_loop_of_sender(source_pipeline_id);
+        let sent_off_by = event_loop.as_ref().map(|event_loop| event_loop.id());
+        #[cfg(feature = "multiprocess")]
+        let keeper = event_loop
+            .and_then(|event_loop| event_loop.process_record().cloned())
+            .map(PortSender::Process);
+        #[cfg(not(feature = "multiprocess"))]
+        let keeper = None;
         if let Some(info) = self.message_ports.get_mut(&port_id) {
             match info.state {
                 TransferState::Managed(_) => {
                     // If shipped while managed, note the start of a transfer.
-                    info.state = TransferState::TransferInProgress(VecDeque::new());
+                    info.state = TransferState::TransferInProgress(PortBacklog::default());
                 },
                 TransferState::CompletionInProgress(_) => {
                     // If shipped while completion of a transfer was in progress,
                     // the completion failed.
                     // This will be followed by a MessagePortTransferFailed message,
                     // containing the buffer we previously sent.
-                    info.state = TransferState::CompletionFailed(VecDeque::new());
+                    info.state = TransferState::CompletionFailed(PortBacklog::default());
                 },
-                _ => warn!("Unexpected messageport shipped received"),
+                // Sent on again by one that was still to take it: a page may do so in the
+                // task in which it got the port. What waits stays; who keeps it changes.
+                TransferState::TransferInProgress(_) |
+                TransferState::CompletionFailed(_) |
+                TransferState::CompletionRequested(..) => {},
+            }
+            info.sent_off_by = sent_off_by;
+            info.keeper = keeper;
+            #[cfg(feature = "multiprocess")]
+            if opts::get().multiprocess {
+                self.orphaned_ports
+                    .shipped(port_id, sent_off_by, Instant::now());
             }
         } else {
             warn!(
                 "Constellation asked to mark unknown messageport as shipped {:?}",
                 port_id
             );
+        }
+    }
+
+    /// The process that keeps `port_id` on its way, if it is on its way and that is known.
+    fn port_keeper(&self, port_id: MessagePortId) -> Option<PortSender> {
+        self.message_ports.get(&port_id)?.keeper.clone()
+    }
+
+    /// Whose a message for a port is, from the page that it came with.
+    fn port_sender(&self, source_pipeline_id: PipelineId) -> PortSender {
+        #[cfg(feature = "multiprocess")]
+        {
+            let record = self
+                .event_loop_of_sender(source_pipeline_id)
+                .and_then(|event_loop| event_loop.process_record().cloned());
+            match record {
+                Some(record) => return PortSender::Process(record),
+                None if opts::get().multiprocess => return PortSender::Gone,
+                None => {},
+            }
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = source_pipeline_id;
+        PortSender::Unbounded
+    }
+
+    /// The event loop whose message names `source_pipeline_id` as its page.
+    fn event_loop_of_sender(&self, source_pipeline_id: PipelineId) -> Option<Rc<EventLoop>> {
+        if let Some(pipeline) = self.pipelines.get(&source_pipeline_id) {
+            return Some(pipeline.event_loop.clone());
+        }
+        // As for what a message names of other pages (`named_pages_are_the_senders`): a page
+        // that the constellation has closed, or has not been told of, may be run by the process
+        // that made its number.
+        #[cfg(feature = "multiprocess")]
+        return self.event_loops().into_iter().find(|event_loop| {
+            event_loop
+                .process_record()
+                .is_some_and(|record| record.made_and_not_given_away(source_pipeline_id))
+        });
+        #[cfg(not(feature = "multiprocess"))]
+        None
+    }
+
+    /// The process of `event_loop_id` has ended: what it sent off and nobody has taken yet is
+    /// given up after [`WAIT_FOR_AN_ORPHANED_PORT`](crate::orphaned_ports).
+    #[cfg(feature = "multiprocess")]
+    fn orphan_ports_of(&mut self, event_loop_id: ScriptEventLoopId) {
+        let ports = self
+            .message_ports
+            .iter()
+            .filter(|(_, info)| info.sent_off_by == Some(event_loop_id) && info.state.is_waiting())
+            .map(|(port_id, _)| *port_id);
+        self.orphaned_ports
+            .owner_ended(event_loop_id, ports, Instant::now());
+    }
+
+    /// End the ports whose time has passed, with what waits for them.
+    #[cfg(feature = "multiprocess")]
+    fn end_orphaned_ports(&mut self) {
+        let message_ports = &self.message_ports;
+        let ports = self.orphaned_ports.take_due(Instant::now(), |port_id| {
+            message_ports
+                .get(&port_id)
+                .is_some_and(|info| info.state.is_waiting())
+        });
+        for port_id in ports {
+            if let Some(info) = self.message_ports.get(&port_id) {
+                let other = info.entangled_with;
+                self.handle_disentangle_messageports(port_id, other);
+            }
         }
     }
 
@@ -3636,6 +3850,8 @@ where
                 let info = MessagePortInfo {
                     state: TransferState::Managed(router_id),
                     entangled_with: None,
+                    sent_off_by: None,
+                    keeper: None,
                 };
                 entry.insert(info);
             },
@@ -3716,34 +3932,32 @@ where
         worker_id: ServiceWorkerId,
         pipeline_id: PipelineId,
     ) {
-        let (is_empty, key) = {
-            let Some(pending) = self.service_workers_pending_update.get_mut(&worker_id) else {
-                return;
-            };
-            if let Some(count) = pending.pipelines.get_mut(&pipeline_id) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    pending.pipelines.remove(&pipeline_id);
-                }
-            }
-            (
-                pending.pipelines.is_empty(),
-                (pending.origin.clone(), pending.is_private),
-            )
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
         };
+        let current = (pipeline.url().origin(), pipeline.event_loop.is_private());
+        if let Some(manager) =
+            self.service_workers_pending_update
+                .done(&current, worker_id, pipeline_id)
+        {
+            self.finish_service_worker_install(&manager, worker_id);
+        }
+    }
 
-        if is_empty {
-            self.service_workers_pending_update.remove(&worker_id);
-            let Some(manager) = self.sw_managers.get(&key) else {
-                error!("No service worker manager found for origin {:?}", key.0);
-                return;
-            };
-            if manager
-                .send(ServiceWorkerMsg::FinishInstall(worker_id))
-                .is_err()
-            {
-                warn!("Failed to send FinishInstall message to service worker manager");
-            }
+    fn finish_service_worker_install(
+        &self,
+        key: &ServiceWorkerManagerKey,
+        worker_id: ServiceWorkerId,
+    ) {
+        let Some(manager) = self.sw_managers.get(key) else {
+            warn!("No service worker manager found for origin {:?}", key.0);
+            return;
+        };
+        if manager
+            .send(ServiceWorkerMsg::FinishInstall(worker_id))
+            .is_err()
+        {
+            warn!("Failed to send FinishInstall for worker {}", worker_id);
         }
     }
 
@@ -3787,12 +4001,24 @@ where
                     &origin,
                 );
 
+                let constellation_sender = if is_private {
+                    self.private_sw_manager_sender.clone()
+                } else {
+                    self.sw_manager_sender.clone()
+                };
+                // A manager that is a process of its own speaks for its own origin only.
+                #[cfg(feature = "multiprocess")]
+                let constellation_sender = match &manager_record {
+                    Some(record) => preck_broker::admit_service_worker_manager(
+                        record,
+                        &origin,
+                        constellation_sender,
+                    ),
+                    None => constellation_sender,
+                };
+
                 let sw_senders = SWManagerSenders {
-                    constellation_sender: if is_private {
-                        self.private_sw_manager_sender.clone()
-                    } else {
-                        self.sw_manager_sender.clone()
-                    },
+                    constellation_sender,
                     resource_threads,
                     own_sender: own_sender.clone(),
                     receiver,
@@ -3805,6 +4031,7 @@ where
                 if opts::get().multiprocess {
                     let (sender, receiver) = generic_channel::channel()
                         .expect("Failed to create lifeline channel for sw");
+                    let manager_origin = origin.clone();
                     let content =
                         ServiceWorkerUnprivilegedContent::new(sw_senders, origin, Some(sender));
 
@@ -3812,7 +4039,10 @@ where
                         self.process_manager.add(
                             receiver,
                             process,
-                            crate::process_manager::ProcessOwner::ServiceWorkerManager,
+                            crate::process_manager::ProcessOwner::ServiceWorkerManager {
+                                key: (manager_origin, is_private),
+                                private_session: self.private_session,
+                            },
                             manager_record.expect("a manager's process has a record"),
                         );
                     } else {
@@ -4232,29 +4462,10 @@ where
 
     /// Stops waiting for all pending service worker state updates for the given pipeline.
     fn stop_waiting_for_pending_service_worker_state_update(&mut self, pipeline_id: &PipelineId) {
-        // loop over all service_workers_pending_update and remove the pipeline,
-        // message the sw manager if no pipelines are left.
-        self.service_workers_pending_update
-            .retain(|worker_id, pending| {
-                pending.pipelines.remove(pipeline_id);
-                if pending.pipelines.is_empty() {
-                    // message sw manager
-                    let key = (pending.origin.clone(), pending.is_private);
-                    if let Some(manager) = self.sw_managers.get(&key) {
-                        if manager
-                            .send(ServiceWorkerMsg::FinishInstall(*worker_id))
-                            .is_err()
-                        {
-                            error!("Failed to send FinishInstall for worker {}", worker_id);
-                        } else {
-                            warn!("Unable to send FinishInstall for worker {}", worker_id);
-                        }
-                    }
-                    false
-                } else {
-                    true
-                }
-            });
+        // Remove the pipeline, and message the sw manager where no pipelines are left.
+        for (manager, worker_id) in self.service_workers_pending_update.page_gone(*pipeline_id) {
+            self.finish_service_worker_install(&manager, worker_id);
+        }
     }
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
@@ -4276,6 +4487,7 @@ where
             return;
         };
 
+        self.fail_javascript_evaluations(pipeline_id);
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
         // The network keeps the answers of the page's preloads; no request will use them now.
@@ -4774,11 +4986,27 @@ where
             viewport_details,
             user_content_manager_id,
             is_private,
+            link,
         }: NewWebViewDetails,
     ) {
         let pipeline_id = PipelineId::new();
         let browsing_context_id = BrowsingContextId::from(webview_id);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        let mut load_data = LoadData::new_for_new_unrelated_webview(url);
+        // The embedder's own new tab. One that a page opens is `handle_script_new_auxiliary`'s.
+        match link {
+            None => load_data.user_navigation = true,
+            // A tab for a link of a page is that page's doing, not the person's.
+            Some(link) if matches!(load_data.url.scheme(), "http" | "https") => {
+                if let Some(origin) = link.origin {
+                    load_data.load_origin = LoadOrigin::Script(origin);
+                }
+                load_data.referrer = link
+                    .referrer
+                    .map_or(Referrer::NoReferrer, Referrer::ReferrerUrl);
+                load_data.referrer_policy = ReferrerPolicy::from(link.referrer_policy.as_str());
+            },
+            Some(_) => {},
+        }
 
         // Register this new top-level browsing context id as a webview and set
         // its focused browsing context to be itself.
@@ -4958,8 +5186,7 @@ where
             }
             !*is_private
         });
-        self.service_workers_pending_update
-            .retain(|_, pending| !pending.is_private);
+        self.service_workers_pending_update.private_session_ended();
         let (sw_manager_sender, sw_manager_receiver) =
             generic_channel::channel().expect("Failed to create IPC channel!");
         self.private_sw_manager_sender = sw_manager_sender;
@@ -5190,7 +5417,10 @@ where
         let mut load_data = load_info.load_data;
         if let Some(request) = frame_request {
             let Entry::Occupied(asked) = self.asked_frame_loads.entry(browsing_context_id) else {
-                return debug!("{browsing_context_id}: No load is asked for");
+                // Stopped, or replaced by a load of the parent's own. The `<iframe>` may have
+                // got the question only after that load, and still wait for this answer.
+                debug!("{browsing_context_id}: No load is asked for");
+                return self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
             };
             if asked.get().request != request {
                 // The frame has asked for something else since: that answer is on its way.
@@ -5200,7 +5430,7 @@ where
             // As when it was asked: a page that the frame has left meanwhile loads nothing.
             let source = self.get_activity(asked.source_id);
             if route_frame_load(false, source, false) == FrameLoad::Drop {
-                self.settle_frame(browsing_context_id);
+                self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
                 return;
             }
             load_data = asked.load_data;
@@ -5208,24 +5438,28 @@ where
             // The flags are those of the `<iframe>` in the parent's page, as for any
             // navigation of a frame, not what the frame could see of it (issue #925).
             load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
-        } else if load_data.js_eval_result.is_some() {
-            // What a frame asked for itself, above, was looked at when it asked. A parent
-            // runs a script in the frame's window itself, so the two share an event loop.
-            let shown = self
-                .browsing_contexts
-                .get(&browsing_context_id)
-                .map(|context| context.pipeline_id);
-            let event_loop = |page: PipelineId| {
-                self.pipelines
-                    .get(&page)
-                    .map(|pipeline| pipeline.event_loop.id())
-            };
-            if !shown.is_some_and(|shown| {
-                event_loop(shown) == event_loop(parent_pipeline_id) &&
-                    self.may_load_in_place_of(shown, &load_data)
-            }) {
-                self.settle_frame(browsing_context_id);
-                return;
+        } else {
+            // What the parent loads into its frame now is newer than what the frame asked for.
+            self.asked_frame_loads.remove(&browsing_context_id);
+            if load_data.js_eval_result.is_some() {
+                // What a frame asked for itself, above, was looked at when it asked. A parent
+                // runs a script in the frame's window itself, so the two share an event loop.
+                let shown = self
+                    .browsing_contexts
+                    .get(&browsing_context_id)
+                    .map(|context| context.pipeline_id);
+                let event_loop = |page: PipelineId| {
+                    self.pipelines
+                        .get(&page)
+                        .map(|pipeline| pipeline.event_loop.id())
+                };
+                if !shown.is_some_and(|shown| {
+                    event_loop(shown) == event_loop(parent_pipeline_id) &&
+                        self.may_load_in_place_of(shown, &load_data)
+                }) {
+                    self.settle_frame(browsing_context_id, UpdatePipelineIdReason::Reload);
+                    return;
+                }
             }
         }
 
@@ -5323,9 +5557,15 @@ where
         self.close_ended_pipelines(webview_id, ended_pipelines);
     }
 
-    /// A load that the parent's event loop made a number for is not made. Its `<iframe>` waits
-    /// for that number, so it is told which page the frame has.
-    fn settle_frame(&mut self, browsing_context_id: BrowsingContextId) {
+    /// A load that the parent's event loop was asked a number for is not made. Its `<iframe>`
+    /// waits for that number, so it is told which page the frame has. The `reason` is `NotLoaded`
+    /// for a load that the frame asked for, which only settles the question, and `Reload` for a
+    /// refused load of the parent's own, which also ends the hold on `load`.
+    fn settle_frame(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        reason: UpdatePipelineIdReason,
+    ) {
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return;
         };
@@ -5337,7 +5577,7 @@ where
             browsing_context_id,
             browsing_context.webview_id,
             browsing_context.pipeline_id,
-            UpdatePipelineIdReason::Reload,
+            reason,
         );
         self.send_message_to_pipeline(parent_pipeline_id, msg, "Frame load dropped after closure");
     }
@@ -5589,6 +5829,7 @@ where
             user_content_manager_id,
             // A page that a page opened has its opener's kind, whatever the embedder says.
             is_private: _,
+            link: _,
         } = match webview_id_receiver.recv() {
             Ok(Some(new_webview_details)) => new_webview_details,
             Ok(None) | Err(_) => {
@@ -6118,11 +6359,13 @@ where
         };
         let mut superseded_pending_changes =
             webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
-        let Some((new_browsing_context_info, viewport_details)) =
-            superseded_pending_changes.iter_mut().find_map(|change| {
+        let Some((new_browsing_context_info, viewport_details)) = superseded_pending_changes
+            .iter_mut()
+            .find_map(|change| {
                 let info = change.new_browsing_context_info.take()?;
                 Some((info, change.viewport_details))
             })
+            .or_else(|| webview.first_page_given_up.take())
         else {
             return warn!("{}: LoadUrl for unknown browsing context", webview_id);
         };
@@ -6314,6 +6557,8 @@ where
             shown.is_unsafe_to_repeat()
         {
             load_data = shown;
+            // Still a reload: the page's other entries stay with what takes its place.
+            load_data.reload_navigation = true;
             load_data.turn_into_resubmission_notice();
         }
 
@@ -6351,6 +6596,18 @@ where
                     load_data.url.scheme() == "javascript",
                 );
                 if what == FrameLoad::Drop {
+                    return None;
+                }
+                // A reload loads the page that is shown again. If another is on its way into the
+                // frame, the reload would take its place.
+                if load_data.reload_navigation &&
+                    self.webviews.get(&webview_id).is_some_and(|webview| {
+                        webview
+                            .pending_changes
+                            .iter()
+                            .any(|change| change.browsing_context_id == browsing_context_id)
+                    })
+                {
                     return None;
                 }
                 // A frame of another event loop asks for itself. The parent's event loop only
@@ -6552,7 +6809,7 @@ where
             })
             .unwrap_or_default();
         for pipeline_id in left_pages {
-            let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+            let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
                 continue;
             };
             if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6600,13 +6857,21 @@ where
 
     #[servo_tracing::instrument(skip_all)]
     fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
-        let Some(change) = self
+        let Some(mut change) = self
             .webviews
             .get_mut(&webview_id)
             .and_then(|webview| webview.remove_pending_change_for_pipeline(new_pipeline_id))
         else {
             return;
         };
+
+        // The first page of a tab: keep what the tab was to be made with (issue #1508).
+        if change.browsing_context_id == BrowsingContextId::from(webview_id) &&
+            let Some(info) = change.new_browsing_context_info.take() &&
+            let Some(webview) = self.webviews.get_mut(&webview_id)
+        {
+            webview.first_page_given_up = Some((info, change.viewport_details));
+        }
 
         // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
         // Told before the pipeline is closed, which is how the frame is found (issue #1388).
@@ -6617,8 +6882,22 @@ where
 
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == top_level && !self.webview_is_navigating(webview_id) {
-            self.end_load_of_tab(webview_id);
+        let frame = change.browsing_context_id;
+        if frame == top_level {
+            if !self.webview_is_navigating(webview_id) {
+                self.end_load_of_tab(webview_id);
+            }
+        } else if !self.asked_frame_loads.contains_key(&frame) &&
+            !self.webviews.get(&webview_id).is_some_and(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .any(|change| change.browsing_context_id == frame)
+            })
+        {
+            // Answered with 204 or 205: the `<iframe>` may wait for this page. Not while
+            // another load of the frame is asked for or on its way.
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6629,10 +6908,10 @@ where
         };
     }
 
-    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
-    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
-    /// once), so it is told how far the load of the page that stays is (issue #1388). For
-    /// WebDriver the navigation it waited for is over.
+    /// A navigation of the tab is over and no other page has taken the place of the tab's page:
+    /// an answer of 204 or 205 or a download (issue #1388), or a traversal that only moved
+    /// frames (issue #1404). The embedder may take the tab to be loading, so it is told how far
+    /// the load of the page that stays is. For WebDriver the navigation it waited for is over.
     fn end_load_of_tab(&mut self, webview_id: WebViewId) {
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         // With no page shown, the tab has stopped.
@@ -6668,7 +6947,15 @@ where
             _ => return,
         }
         if self.is_top_level_pipeline_in_webview(webview_id, pipeline_id) {
-            self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
+            if self.is_crash_page(pipeline_id) {
+                self.report_load_status_of_crash_page(
+                    webview_id,
+                    pipeline_id,
+                    LoadStatus::HeadParsed,
+                );
+            } else {
+                self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
+            }
         }
     }
 
@@ -6695,6 +6982,16 @@ where
             // A link ended this load, and the embedder has not said yet whether it may be
             // followed. Its answer leads to a new page or to the end of the navigation.
             if aborted && self.pending_approval_navigations.contains_key(&pipeline_id) {
+                return;
+            }
+            if !aborted && self.is_crash_page(pipeline_id) {
+                if !self.webview_is_navigating(webview_id) {
+                    self.report_load_status_of_crash_page(
+                        webview_id,
+                        pipeline_id,
+                        LoadStatus::Complete,
+                    );
+                }
                 return;
             }
             self.finish_webview_navigation_if_idle(webview_id, aborted);
@@ -7234,7 +7531,7 @@ where
             // 1. A traversal started above (implies a pipeline is created which has load)
             // 2. A document that is still loading will clear the outstanding status itself.
             // Otherwise do it manually.
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
 
         let waited: Vec<_> = self
@@ -7333,7 +7630,7 @@ where
             self.notify_embedder_of_completed_session_history_traversal_request(&traversal_request);
         }
         if completed_any {
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
     }
 
@@ -7674,7 +7971,7 @@ where
     /// An entry that a page added has ended a traversal: what waits behind it is applied now.
     fn continue_after_an_ended_traversal(&mut self, webview_id: WebViewId) {
         self.apply_queued_session_history_traversal_requests(webview_id);
-        self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+        self.finish_webview_traversal_if_idle(webview_id);
     }
 
     /// The document of `pipeline_id` added an entry to the history while history loads only
@@ -7801,8 +8098,8 @@ where
         }
     }
 
-    /// What loads the page of `pipeline_id` again after a crash.
-    /// See [`LoadData::for_loading_again`].
+    /// What loads the page of `pipeline_id` again once it is gone, on every way back to it:
+    /// after a crash, and when the history did not keep it. See [`LoadData::for_loading_again`].
     fn load_data_to_load_again(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.refresh_load_data(pipeline_id)
             .map(LoadData::for_loading_again)
@@ -7917,6 +8214,33 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
+
+        // Nor is what a frame asked for and its parent has not answered yet.
+        let asked: Vec<BrowsingContextId> = self
+            .asked_frame_loads
+            .keys()
+            .filter(|id| {
+                self.browsing_contexts
+                    .get(id)
+                    .is_some_and(|context| context.webview_id == webview_id)
+            })
+            .copied()
+            .collect();
+        for frame in asked {
+            self.asked_frame_loads.remove(&frame);
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
+        }
+
+        // A parent that has answered waits for its page until it is told otherwise.
+        let loading: Vec<BrowsingContextId> = self
+            .webviews
+            .get(&webview_id)
+            .into_iter()
+            .flat_map(|webview| &webview.pending_changes)
+            .map(|change| change.browsing_context_id)
+            .filter(|id| *id != top_level)
+            .collect();
+
         // A traversal that waits for the one that is ended here would go on after it.
         self.drop_queued_history_traversals(webview_id);
 
@@ -7926,6 +8250,9 @@ where
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
+        }
+        for frame in loading {
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
         }
 
         if self.send_message_to_pipeline(
@@ -8304,10 +8631,20 @@ where
         browsing_context_id: BrowsingContextId,
         cmd: WebDriverScriptCommand,
     ) {
-        let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+        let pipeline_id = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .map(|browsing_context| browsing_context.pipeline_id)
+            .filter(|pipeline_id| self.pipelines.contains_key(pipeline_id));
+        let Some(pipeline_id) = pipeline_id else {
+            // The embedder may hold a clone of the sender, so dropping the command does not
+            // close the channel: a script has to be answered. This happens between the loss of
+            // a page's process and the crash page.
+            if let WebDriverScriptCommand::ExecuteScriptWithCallback(_, sender) = cmd {
+                let _ = sender.send(Err(JavaScriptEvaluationError::InternalError));
+            }
             return warn!("{}: Browsing context is not ready", browsing_context_id);
         };
-        let pipeline_id = browsing_context.pipeline_id;
         let control_msg = ScriptThreadMessage::WebDriverScriptCommand(pipeline_id, cmd);
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }
@@ -8421,12 +8758,15 @@ where
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
     fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
-        // A request that comes late from a page whose web view is hidden gets nothing.
-        if self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
-            self.webviews
-                .get(&pipeline.webview_id)
-                .is_some_and(|webview| !webview.hidden())
-        }) && self.screen_wake_lock_holders.insert(pipeline_id) &&
+        // A request that comes late from a page whose web view is hidden, or no longer shows it,
+        // gets nothing.
+        if self.belongs_to_its_tab(pipeline_id) &&
+            self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+                self.webviews
+                    .get(&pipeline.webview_id)
+                    .is_some_and(|webview| !webview.hidden())
+            }) &&
+            self.screen_wake_lock_holders.insert(pipeline_id) &&
             self.screen_wake_lock_holders.len() == 1 &&
             let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
         {
@@ -8893,7 +9233,7 @@ where
             if is_shown(&self.pipelines, &self.browsing_contexts, evicted_id) {
                 continue;
             }
-            let Some(load_data) = self.refresh_load_data(evicted_id) else {
+            let Some(load_data) = self.load_data_to_load_again(evicted_id) else {
                 continue;
             };
 
@@ -8969,7 +9309,9 @@ where
         // leaves it there (`PendingLoadChanged` tells of the wait). Said before the new
         // address is, so that this is not taken for loaded (issue #1112).
         if change.browsing_context_id == BrowsingContextId::from(webview_id) {
-            self.set_embedder_load_status(webview_id, LoadStatus::Started);
+            // The start of the page shown for a crash may not end a reload either (issue #1538).
+            let is_crash_page = self.is_crash_page(pipeline_id);
+            self.send_embedder_load_status(webview_id, LoadStatus::Started, is_crash_page);
         }
 
         self.change_session_history(change);
@@ -8987,7 +9329,47 @@ where
         self.set_embedder_load_status(webview_id, load_status);
     }
 
+    fn is_crash_page(&self, pipeline_id: PipelineId) -> bool {
+        self.pipelines
+            .get(&pipeline_id)
+            .is_some_and(|pipeline| pipeline.load_data.crash.is_some())
+    }
+
+    /// Tells how far the load of the page shown for a crash is. It is not what a reload asked
+    /// for: once something has been asked for in its place it says nothing more, and what it
+    /// has said before may not end a reload that the embedder asked for meanwhile (issue #1538).
+    fn report_load_status_of_crash_page(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        load_status: LoadStatus,
+    ) {
+        let top_level = BrowsingContextId::from(webview_id);
+        let is_being_left = self.reloads_asked_for.contains(&pipeline_id) ||
+            self.pending_approval_navigations.contains_key(&pipeline_id) ||
+            self.webviews.get(&webview_id).is_some_and(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .any(|change| change.browsing_context_id == top_level)
+            });
+        if is_being_left {
+            return;
+        }
+        self.send_webdriver_load_status(webview_id, load_status);
+        self.send_embedder_load_status(webview_id, load_status, true /* may_be_outdated */);
+    }
+
     fn set_embedder_load_status(&mut self, webview_id: WebViewId, load_status: LoadStatus) {
+        self.send_embedder_load_status(webview_id, load_status, false /* may_be_outdated */);
+    }
+
+    fn send_embedder_load_status(
+        &mut self,
+        webview_id: WebViewId,
+        load_status: LoadStatus,
+        may_be_outdated: bool,
+    ) {
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return;
         };
@@ -9006,7 +9388,7 @@ where
             .send(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
                 load_status,
-                false, /* shown_again */
+                may_be_outdated,
             ));
     }
 
@@ -9032,7 +9414,7 @@ where
             .send(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
                 load_status,
-                true, /* shown_again */
+                true, /* may_be_outdated */
             ));
     }
 
@@ -9044,6 +9426,14 @@ where
             self.set_webview_load_status(webview_id, LoadStatus::Stopped);
         } else {
             self.set_webview_load_status(webview_id, LoadStatus::Complete);
+        }
+    }
+
+    /// A traversal is over. One that only moved frames has left the tab's page in place, which
+    /// may have finished loading meanwhile (issue #1404).
+    fn finish_webview_traversal_if_idle(&mut self, webview_id: WebViewId) {
+        if !self.webview_is_navigating(webview_id) {
+            self.end_load_of_tab(webview_id);
         }
     }
 
@@ -9411,7 +9801,7 @@ where
     // Discard the pipeline for a given document, udpdate the joint session history.
     #[servo_tracing::instrument(skip_all)]
     fn handle_discard_document(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
-        let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+        let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("{}: Discarding closed pipeline", pipeline_id);
         };
         match self.webviews.get_mut(&webview_id) {
@@ -9789,7 +10179,10 @@ where
     ///
     /// Call it before a page is told that it is active again, so that what the page asks for then
     /// is for its web view.
-    fn tell_processes_what_the_tab_shows(&self, webview_id: WebViewId) {
+    ///
+    /// A page that the web view no longer shows also loses its screen wake lock here: it is told to
+    /// release it, but may be busy, or not do it.
+    fn tell_processes_what_the_tab_shows(&mut self, webview_id: WebViewId) {
         for (pipeline_id, pipeline) in &self.pipelines {
             if pipeline.webview_id != webview_id {
                 continue;
@@ -9803,6 +10196,16 @@ where
             } else {
                 self.tell_processes_that_a_page_left_its_tab(pipeline);
             }
+        }
+
+        let left: Vec<PipelineId> = self
+            .screen_wake_lock_holders
+            .iter()
+            .copied()
+            .filter(|pipeline_id| !self.belongs_to_its_tab(*pipeline_id))
+            .collect();
+        for pipeline_id in left {
+            self.release_screen_wake_lock(pipeline_id);
         }
     }
 
@@ -9856,6 +10259,11 @@ where
 
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
+
+        // Apart from the load status, which can be the same for the new document as for the one
+        // before: the embedder hears of each document of the tab here, and once.
+        self.embedder_proxy
+            .send(EmbedderMsg::NotifyNewDocument(webview_id, new_pipeline_id));
 
         // The first process hears of the change before the script thread does: the page that
         // is the web view's now may set its title and icon and send the updates of

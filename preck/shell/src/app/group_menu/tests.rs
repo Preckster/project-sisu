@@ -7,10 +7,13 @@
 //! The window's wiring of the menu of a group, on a window that has no engine: rules GR3, GR4
 //! and GR10 of `docs/design/ux/tab-groups.md`.
 
+use super::super::motion::Drawn;
 use super::*;
 use crate::group_row::Entry;
+use crate::surfaces::Surface;
 use crate::tab::group::Colour;
 use crate::tab_menu::Stop as TabStop;
+use crate::{group_menu_view, motion};
 
 /// A window with three tabs, the first of them shown and the last two in a group.
 fn grouped() -> (App, GroupId) {
@@ -19,6 +22,9 @@ fn grouped() -> (App, GroupId) {
         contrast: appearance::contrast(),
     };
     let (mut app, _) = App::without_engine(Options::default(), system);
+    // The tests of the movement do not depend on what the system says about it.
+    app.less_motion = false;
+    app.restyle();
     for _ in 0..2 {
         app.tabs.open(Tab::default());
     }
@@ -205,4 +211,108 @@ fn gr4_showing_another_tab_closes_the_menu() {
     let _ = app.show_tab(1);
     send(&mut app, Message::InMenu);
     assert!(app.tab_menu.is_none());
+}
+
+fn the_menus_that_go(app: &App) -> usize {
+    app.surfaces
+        .gone()
+        .iter()
+        .filter(|gone| matches!(gone.surface, Surface::GroupMenu(_)))
+        .count()
+}
+
+#[test]
+fn the_menu_comes_and_goes_in_the_time_of_the_menu_of_a_tab() {
+    let (mut app, group) = grouped();
+    let mut drawn = Drawn::new();
+    let start = Instant::now();
+    let at = |length: Duration| start + length;
+    let short = Duration::from_millis(1);
+    assert!(!drawn.picture(&app, start).0, "a window at rest");
+
+    send(&mut app, Message::Input);
+    let _ = app.open_group_menu(group, false);
+    send(&mut app, Message::Input);
+    assert!(drawn.picture(&app, start).0, "it comes");
+    assert!(drawn.picture(&app, at(motion::COME - short)).0);
+    assert!(!drawn.picture(&app, at(motion::COME)).0, "and is there");
+
+    send(&mut app, Message::CloseTabMenu);
+    assert_eq!(the_menus_that_go(&app), 1);
+    let closed = at(Duration::from_secs(1));
+    assert!(drawn.picture(&app, closed).0, "it goes");
+    let (asks, said) = drawn.picture(&app, closed + motion::GO - short);
+    assert!(asks && said.is_empty());
+    let (asks, said) = drawn.picture(&app, closed + motion::GO);
+    assert!(!asks);
+    let [Message::Gone(serial)] = said.as_slice() else {
+        panic!("it says that it has gone");
+    };
+    send(&mut app, Message::Gone(*serial));
+    assert_eq!(the_menus_that_go(&app), 0);
+}
+
+#[test]
+fn with_less_motion_the_menu_only_appears() {
+    let (mut app, group) = grouped();
+    app.less_motion = true;
+    app.restyle();
+    let mut drawn = Drawn::new();
+    let start = Instant::now();
+    assert!(!drawn.picture(&app, start).0);
+    let _ = app.open_group_menu(group, false);
+    send(&mut app, Message::Input);
+    assert!(!drawn.picture(&app, start).0);
+    send(&mut app, Message::CloseTabMenu);
+    assert_eq!(the_menus_that_go(&app), 0);
+}
+
+#[test]
+fn the_name_is_typed_while_the_menu_is_still_coming() {
+    let (mut app, group) = opened();
+    // So long that the label is cut and stays as wide: else the tabs after it slide for longer
+    // than the menu takes to come.
+    send(&mut app, Message::GroupNamed("long ".repeat(12)));
+    let mut drawn = Drawn::new();
+    let start = Instant::now();
+    assert!(drawn.picture(&app, start).0);
+    let field = widget::Id::new(group_menu_view::NAME_ID);
+    drawn.operate(&app, &mut widget::operation::focusable::focus::<()>(field));
+    let key = iced::keyboard::Key::Character("x".into());
+    let typed = iced::keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyX),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::empty(),
+        text: Some("x".into()),
+        repeat: false,
+    };
+    let (_, said) = drawn.tell(&app, iced::Event::Keyboard(typed));
+    let [Message::GroupNamed(name)] = said.as_slice() else {
+        panic!("the field takes the key");
+    };
+    assert!(name.contains('x'), "{name}");
+    // The menu does not start again for the new name.
+    send(&mut app, Message::GroupNamed(name.clone()));
+    assert!(drawn.picture(&app, start + motion::COME / 2).0);
+    // The caret of a focused field asks for pictures of its own.
+    drawn.operate(&app, &mut widget::operation::focusable::unfocus::<()>());
+    assert!(!drawn.picture(&app, start + motion::COME).0);
+    assert_eq!(app.tabs.group(group).expect("it").name, *name);
+}
+
+#[test]
+fn a_group_that_is_no_more_has_no_menu_to_see_go() {
+    let (mut app, _) = opened();
+    let mut drawn = Drawn::new();
+    let start = Instant::now();
+    assert!(drawn.picture(&app, start).0);
+    assert!(!drawn.picture(&app, start + motion::COME).0);
+    send(&mut app, Message::GroupMenuPressed(Stop::Ungroup));
+    // The tabs slide into their places; no menu says that it has gone.
+    let later = start + Duration::from_secs(1);
+    let _ = drawn.picture(&app, later);
+    let (asks, said) = drawn.picture(&app, later + motion::TABS);
+    assert!(!asks && said.is_empty());
 }

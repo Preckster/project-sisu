@@ -62,7 +62,7 @@ Read in `webgl_thread.rs` and in `glow` 0.17, command by command. "The driver" m
 | `GetActiveUniformBlockName`, `GetTransformFeedbackVarying`, `GetShaderInfoLog`, `GetProgramInfoLog`, `LinkProgram` | The address of room for a name or a log, and its length | The length is that of the room |
 | `InvalidateFramebuffer`, `InvalidateSubFramebuffer`, `DrawBuffers`, `TransformFeedbackVaryings` | The address of a list and its length | Address and length come from one list |
 | `GetShaderPrecisionFormat`, `GetProgramActiveUniforms`, `GetProgramValidateStatus`, `CreateBuffer`, `CreateTexture` and the other commands that make an object | The address of room of a fixed size | The name is the thread's own, or GL has no longer answer to it |
-| `CompileShader` | The address of the source and its length | Address and length come from one string; only the versions, extensions and directives of WebGL are taken, and the rest of the source is not looked at ([#1158](1158-shader-languages.md)) |
+| `CompileShader` | The address of the source and its length | Address and length come from one string, which the thread translated from the page's source itself ([#1216](1216-shaders-translated-by-the-thread.md)) |
 | `BindAttribLocation`, `GetFragDataLocation`, `GetUniformLocation`, `GetUniformBlockIndex` | The address of a name | `glow` ends the name with a zero |
 | `IsSync`, `ClientWaitSync`, `WaitSync`, `GetSyncParameter`, `DeleteSync` | The address of a sync | [The page on the two waits of WebGL](858-two-waits-of-webgl.md): only an address that the driver itself made (#858) |
 

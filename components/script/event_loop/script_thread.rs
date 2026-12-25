@@ -174,6 +174,7 @@ use crate::event_loop::devtools::{self, DevtoolsState};
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::document_loader::DocumentLoader;
 use crate::event_loop::held_responses::{HELD_TASK_LIMIT, HeldResponses};
+use crate::event_loop::last_handler_limit::LastHandlerLimit;
 use crate::event_loop::script_mutation_observers::ScriptMutationObservers;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::event_loop::svg_font::SvgFontResolver;
@@ -202,11 +203,18 @@ pub(crate) struct RealmPrerequisites {
     pub(crate) image_cache: Arc<dyn ImageCache>,
 }
 
-/// How long the pages of a closed tab have for their synchronous requests: as long as the hang
-/// monitor gives a thread that is told to end.
+/// How long all last handlers of a closed tab have together, their synchronous requests
+/// included: as long as the hang monitor gives a thread that is told to end.
+///
+/// Chrome waits 500 ms for the `beforeunload` and `unload` handlers of a page
+/// (`kUnloadTimeout` in `render_frame_host_impl.cc`). Firefox waits 1 s for `beforeunload`
+/// (`dom.beforeunload_timeout_ms`), offers to stop any script after 10 s
+/// (`dom.max_script_run_time`) and ends a content process that has not shut down after 20 s
+/// (`dom.ipc.tabs.shutdownTimeoutSecs`).
 const CLOSED_TAB_WAIT: Duration = Duration::from_secs(3);
 
-/// What a synchronous request has, also one that is made when that time has passed.
+/// What a synchronous request has at least, also one that is made just before that time has
+/// passed.
 const LATE_REQUEST_WAIT: Duration = Duration::from_millis(500);
 
 thread_local!(static SCRIPT_THREAD_ROOT: Cell<Option<*const ScriptThread>> = const { Cell::new(None) });
@@ -388,6 +396,9 @@ pub struct ScriptThread {
     #[no_trace]
     closed_tabs: RefCell<FxHashMap<WebViewId, Instant>>,
 
+    /// The end of the time of the closed tab whose last handlers run now, if any.
+    last_handlers_end: Cell<Option<Instant>>,
+
     /// A [`TimerScheduler`] used to schedule timers for this [`ScriptThread`]. Timers are handled
     /// in the [`ScriptThread`] event loop.
     #[no_trace]
@@ -492,6 +503,9 @@ pub struct ScriptThread {
     /// Whether no proxy is set (XP12).
     connection_is_direct: Cell<bool>,
 
+    /// Whether this event loop's pages are those of private web views.
+    is_private: bool,
+
     /// Every `RTCPeerConnection` of this event loop, to close them when a proxy is set (XP12).
     peer_connections: DOMTracker<RTCPeerConnection>,
 
@@ -517,11 +531,12 @@ impl BackgroundHangMonitorExitSignal for BHMExitSignal {
 #[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn interrupt_callback(_cx: *mut UnsafeJSContext) -> bool {
-    let res = ScriptThread::can_continue_running();
-    if !res {
+    if !ScriptThread::can_continue_running() {
         ScriptThread::prepare_for_shutdown();
+        return false;
     }
-    res
+    // The thread goes on for its other pages; only what runs now ends.
+    !ScriptThread::last_handlers_are_over()
 }
 
 // On Boa there is no callback: the request itself ends the script, and every script after it, because nothing
@@ -668,6 +683,47 @@ impl ScriptThread {
             (tab_is_over || !script_thread.can_continue_running_inner()) &&
                 now >= started + LATE_REQUEST_WAIT
         })
+    }
+
+    /// Whether the last handlers of a closed tab run now and have had their time. No script
+    /// of the page is started any more then. False on threads that are not script threads.
+    pub(crate) fn last_handlers_are_over() -> bool {
+        with_optional_script_thread(|script_thread| {
+            script_thread
+                .and_then(|script_thread| script_thread.last_handlers_end.get())
+                .is_some_and(|end| Instant::now() >= end)
+        })
+    }
+
+    /// Whether `webview_id` is a closed tab and the last handlers that run now have had their
+    /// time. False for the other tabs of the thread, which go on.
+    pub(crate) fn closed_tab_is_out_of_time(webview_id: Option<WebViewId>) -> bool {
+        Self::last_handlers_are_over() &&
+            webview_id.is_some_and(|webview_id| {
+                with_optional_script_thread(|script_thread| {
+                    script_thread.is_some_and(|script_thread| {
+                        script_thread.closed_tabs.borrow().contains_key(&webview_id)
+                    })
+                })
+            })
+    }
+
+    /// If the embedder has closed the tab `webview_id`: ends the script that runs while the
+    /// result lives, once the tab has had its time.
+    fn limit_last_handlers(
+        &self,
+        cx: &mut JSContext,
+        webview_id: WebViewId,
+    ) -> Option<LastHandlerLimit<'_>> {
+        let end = self.closed_tabs.borrow().get(&webview_id).copied()?;
+        // What other pages of the thread have queued is not to be ended with these handlers.
+        self.perform_a_microtask_checkpoint(cx);
+        Some(LastHandlerLimit::new(
+            self.js_runtime.thread_safe_js_context(),
+            self.closing.clone(),
+            end,
+            &self.last_handlers_end,
+        ))
     }
 
     pub(crate) fn prepare_for_shutdown() {
@@ -1116,6 +1172,7 @@ impl ScriptThread {
                     background_hang_monitor,
                     closing,
                     closed_tabs: Default::default(),
+                    last_handlers_end: Default::default(),
                     timer_scheduler: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
@@ -1148,6 +1205,7 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
+                    is_private: state.is_private,
                     connection_is_direct: Cell::new(state.connection_is_direct),
                     peer_connections: DOMTracker::new(),
                     this: weak_script_thread.clone(),
@@ -3583,6 +3641,7 @@ impl ScriptThread {
     fn handle_hide_page(&self, cx: &mut JSContext, pipeline_id: PipelineId, left: LeftPage) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
+            let _limit = self.limit_last_handlers(cx, document.window().webview_id());
             document.hide_page(cx, left);
         }
     }
@@ -3591,6 +3650,7 @@ impl ScriptThread {
     fn handle_fire_before_unload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document.filter(|document| document.is_fully_active()) {
+            let _limit = self.limit_last_handlers(cx, document.window().webview_id());
             document.fire_beforeunload(cx);
         }
     }
@@ -3838,6 +3898,8 @@ impl ScriptThread {
                     .any(|load| load.pipeline_id == pipeline_id)
             );
 
+            // Dropped when the handlers have run: what follows runs no script of the page.
+            let limit = self.limit_last_handlers(cx, webview_id);
             if let Some(parser) = document.get_current_parser() {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
@@ -3856,6 +3918,7 @@ impl ScriptThread {
                     window.close_by_the_browser(cx);
                 }
             }
+            drop(limit);
 
             self.documents.borrow_mut().remove(pipeline_id);
 
@@ -5375,6 +5438,10 @@ impl ScriptThread {
             let mut realm = enter_auto_realm(cx, &*global);
             connection.Close(&mut realm.current_realm());
         }
+    }
+
+    pub(crate) fn is_private() -> bool {
+        with_script_thread(|script_thread| script_thread.is_private)
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {
