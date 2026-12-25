@@ -466,18 +466,10 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
 
     // 6. A frame that is sandboxed without `allow-downloads` goes to a file by its script: the
     // server is asked for the file, and nothing is offered (rule DL1).
-    // With content processes the frame never asks for its file (issue #1061), so there the
-    // server is not waited for. That nothing is offered is checked all the same.
     engine.load(address("framed"));
-    if processes::asked() {
-        pump(&engine, &mut manager, "the framed page", |_| {
-            title(&engine).as_deref() == Some("the framed page")
-        });
-    } else {
-        pump(&engine, &mut manager, "the frame asks for its file", |_| {
-            seen.frame_file_requests.load(Ordering::SeqCst) > 0
-        });
-    }
+    pump(&engine, &mut manager, "the frame asks for its file", |_| {
+        seen.frame_file_requests.load(Ordering::SeqCst) > 0
+    });
     let waited = Instant::now();
     pump(&engine, &mut manager, "a moment more", |_| {
         waited.elapsed() > Duration::from_secs(2)

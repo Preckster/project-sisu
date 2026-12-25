@@ -14,43 +14,78 @@
 //! `preck-shell --multiprocess` and sees that it starts a content process.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
+use preck_shell::broken::failure::Kind;
 use preck_shell::engine::{Engine, run_pages_in_content_processes};
+use preck_shell::notice::{self, Which};
 use url::Url;
 
-fn serve(listener: TcpListener) {
+/// The method and path of each request, as the server saw them.
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// While set, the server does not answer for `/held`.
+static HOLD: AtomicBool = AtomicBool::new(false);
+
+fn serve(listener: TcpListener, seen: Seen) {
     for stream in listener.incoming().flatten() {
-        thread::spawn(move || answer(stream));
+        let seen = seen.clone();
+        thread::spawn(move || answer(stream, &seen));
     }
 }
 
-fn answer(mut stream: TcpStream) {
+fn answer(mut stream: TcpStream, seen: &Seen) {
     let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
         return;
     }
-    let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+    let mut words = request_line.split_whitespace();
+    let method = words.next().unwrap_or("");
+    let path = words.next().unwrap_or("/");
+    seen.lock().unwrap().push(format!("{method} {path}"));
     let title = path.trim_start_matches('/').to_owned();
+    let mut length = 0;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
             break;
         }
+        if let Some((name, value)) = line.split_once(':') &&
+            name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap_or(0);
+        }
     }
-    // The script in the head shows that scripts run: after a reload of the crash page too
-    // (issue #1030).
-    let body = format!(
-        "<!doctype html><title>no script</title><script>document.title = '{title}'</script>\
-         <p>page {title}</p>"
-    );
+    let mut sent = vec![0; length];
+    if reader.read_exact(&mut sent).is_err() {
+        return;
+    }
+    while title == "held" && HOLD.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let body = match title.as_str() {
+        // A page that sends a form as soon as it is there.
+        "form" => "<!doctype html><title>form</title>\
+                   <form method=post action=/posted><input name=a value=b></form>\
+                   <script>document.forms[0].submit()</script>"
+            .to_owned(),
+        "untitled" => "<!doctype html><p>page untitled</p>".to_owned(),
+        // The script in the head shows that scripts run: after a reload of the crash page too
+        // (issue #1030).
+        _ => format!(
+            "<!doctype html><title>no script</title><script>document.title = '{title}'</script>\
+             <p>page {title}</p>"
+        ),
+    };
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
@@ -173,7 +208,9 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
     let port = listener.local_addr().unwrap().port();
-    thread::spawn(move || serve(listener));
+    let seen = Seen::default();
+    let record = seen.clone();
+    thread::spawn(move || serve(listener, record));
     let address = |title: &str| Url::parse(&format!("http://127.0.0.1:{port}/{title}")).unwrap();
 
     let mut engine = Engine::new(|| {}, PhysicalSize::new(800, 600), 1.0, address("first"))
@@ -200,6 +237,15 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
         text.contains("content process of this page")
     };
     until(&engine, "the page for a crashed tab", shown);
+    // Issue #1378: the window shows its own page over the engine's, and the address and the
+    // tab's name stay.
+    let page = engine.page();
+    assert_eq!(page.url.as_deref(), Some(address("first").as_str()));
+    assert_eq!(page.title.as_deref(), Some("first"), "{page:?}");
+    let screen = notice::State::default()
+        .screen(&page)
+        .expect("the window's page for a crash");
+    assert_eq!(screen.which, Which::Failure(Kind::Crash));
 
     engine.select_tab(1);
     let other = engine.page();
@@ -213,9 +259,10 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     engine.select_tab(0);
     engine.reload();
     until(&engine, "the first page is back", |engine| {
-        loaded(engine, 0, "first") && text(engine) == "page first"
+        engine.page().crashed.is_none() &&
+            loaded(engine, 0, "first") &&
+            text(engine) == "page first"
     });
-    assert!(engine.page().crashed.is_none(), "{:?}", engine.page());
 
     // Asking for another address leaves the crash too.
     for pid in content_processes(own) {
@@ -226,9 +273,8 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     });
     until(&engine, "the page for a crashed tab again", shown);
     engine.load(address("fourth"));
-    assert!(engine.page().crashed.is_none(), "{:?}", engine.page());
     until(&engine, "another page after a crash", |engine| {
-        loaded(engine, 0, "fourth")
+        engine.page().crashed.is_none() && loaded(engine, 0, "fourth")
     });
 
     // An empty page is not fetched, but the page for its crash is.
@@ -269,7 +315,9 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     };
     let show = |engine: &Engine, title: &str| {
         until(engine, title, |engine| {
-            loaded(engine, 0, title) && text(engine) == format!("page {title}")
+            engine.page().crashed.is_none() &&
+                loaded(engine, 0, title) &&
+                text(engine) == format!("page {title}")
         });
     };
     for round in 0..50 {
@@ -292,6 +340,134 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     show(&engine, "after");
     engine.go_back();
     show(&engine, "address49");
+
+    // Issue #1378: every tab whose process ends shows the crash, and keeps its name.
+    let second = engine.open_tab(address("beside"));
+    engine.select_tab(second);
+    until(&engine, "a second tab", |engine| {
+        loaded(engine, second, "beside")
+    });
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "both tabs are told of a crash", |engine| {
+        (0..engine.tab_count()).all(|index| {
+            engine
+                .page_of(index)
+                .is_some_and(|page| page.crashed.is_some())
+        })
+    });
+    until(&engine, "the page for a crashed tab in the second", shown);
+    assert_eq!(engine.page().title.as_deref(), Some("beside"));
+    engine.select_tab(0);
+    assert_eq!(engine.page().title.as_deref(), Some("address49"));
+
+    // A name that was kept does not stay on a page that has none.
+    engine.load(address("untitled"));
+    until(&engine, "a page with no title", |engine| {
+        text(engine) == "page untitled" &&
+            engine.page().loaded &&
+            engine.page().title.as_deref() != Some("address49")
+    });
+
+    // A page that something other than the window asks for is no longer the one that crashed.
+    engine.load(address("form"));
+    until(&engine, "the answer to a form", |engine| {
+        loaded(engine, 0, "posted") && text(engine) == "page posted"
+    });
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "a crash of the answer to a form", |engine| {
+        engine.page().crashed.is_some()
+    });
+    until(&engine, "the page for that crash", shown);
+    // "Try again" is a reload: it asks for the address and does not send the form again (#926).
+    seen.lock().unwrap().clear();
+    engine.reload();
+    until(&engine, "the address of the answer again", |engine| {
+        engine.page().crashed.is_none() &&
+            loaded(engine, 0, "posted") &&
+            text(engine) == "page posted"
+    });
+    let asked: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| !request.ends_with("/favicon.ico"))
+        .cloned()
+        .collect();
+    assert_eq!(asked, ["GET /posted"]);
+
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "a last crash", |engine| {
+        engine.page().crashed.is_some()
+    });
+    until(&engine, "the page for the last crash", shown);
+    engine.read("location.href = '/elsewhere'");
+    until(
+        &engine,
+        "another page that was not asked for here",
+        |engine| {
+            engine.page().crashed.is_none() &&
+                loaded(engine, 0, "elsewhere") &&
+                text(engine) == "page elsewhere"
+        },
+    );
+
+    // The window's page stays while what "Try again" asks for is on its way, and after Stop:
+    // the engine's page for the crash is behind it.
+    engine.load(address("held"));
+    until(&engine, "a page that can be held back", |engine| {
+        loaded(engine, 0, "held") && text(engine) == "page held"
+    });
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "a crash of that page", |engine| {
+        engine.page().crashed.is_some()
+    });
+    until(&engine, "the page for that crash", shown);
+    let covered = |engine: &Engine| {
+        notice::State::default()
+            .screen(&engine.page())
+            .is_some_and(|screen| screen.which == Which::Failure(Kind::Crash))
+    };
+    let spin_a_while = |engine: &Engine| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(1) {
+            engine.spin();
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let try_again_held_back = |engine: &Engine| {
+        HOLD.store(true, Ordering::SeqCst);
+        seen.lock().unwrap().clear();
+        engine.reload();
+        until(engine, "the request that is held back", |_| {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|request| request == "GET /held")
+        });
+        spin_a_while(engine);
+        assert!(covered(engine), "{:?}", engine.page());
+    };
+    try_again_held_back(&engine);
+    engine.stop();
+    spin_a_while(&engine);
+    assert!(covered(&engine), "{:?}", engine.page());
+    // The answer to the load that was stopped goes nowhere.
+    HOLD.store(false, Ordering::SeqCst);
+    spin_a_while(&engine);
+    assert!(covered(&engine), "{:?}", engine.page());
+    try_again_held_back(&engine);
+    HOLD.store(false, Ordering::SeqCst);
+    until(&engine, "the answer that was held back", |engine| {
+        engine.page().crashed.is_none() && loaded(engine, 0, "held") && text(engine) == "page held"
+    });
 }
 
 /// `preck-shell --multiprocess` runs its pages in content processes, each of them the program

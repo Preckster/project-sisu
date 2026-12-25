@@ -117,6 +117,28 @@ pub enum Press {
     Row(u64, Action),
 }
 
+impl Press {
+    /// The row that a control belongs to, if it is one of a row's.
+    fn row(self) -> Option<u64> {
+        match self {
+            Press::More(id) | Press::Row(id, _) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The first button of a row that is not finished: the one is in the other's place as the
+    /// transfer goes on.
+    fn starts_or_stops(self) -> bool {
+        matches!(
+            self,
+            Press::Row(
+                _,
+                Action::Save | Action::Pause | Action::Resume | Action::Retry
+            )
+        )
+    }
+}
+
 /// A heading of the page and the rows under it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Group {
@@ -309,6 +331,50 @@ impl Screen {
         self.stops()
             .iter()
             .position(|stop| self.press_for(*stop) == Some(press))
+    }
+
+    /// Where the keyboard is here, when it was on stop `index` of `before`, the same list
+    /// before it changed. It stays on the control of the same download. If that control has
+    /// gone, it is on one of the same row: the one that starts and stops the transfer for its
+    /// like, else the three dots, which only open the menu (the one next to what was in the
+    /// menu), else the row's first.
+    /// With the row gone it is on a control that acts on no file: the search field, or "Show
+    /// all downloads" on the panel.
+    pub fn follow(&self, before: &Screen, index: usize) -> usize {
+        let safe = if self.panel {
+            Press::ShowAll
+        } else {
+            Press::Search
+        };
+        let safe = self.index_of(safe).unwrap_or(0);
+        let Some(press) = before.press_of(index) else {
+            return safe;
+        };
+        if let Some(at) = self.index_of(press) {
+            return at;
+        }
+        let Some(id) = press.row() else {
+            return safe;
+        };
+        let row = self.presses_of(id);
+        if press.starts_or_stops() &&
+            let Some(&(at, _)) = row.iter().find(|(_, other)| other.starts_or_stops())
+        {
+            return at;
+        }
+        self.index_of(Press::More(id))
+            .or_else(|| row.first().map(|&(at, _)| at))
+            .unwrap_or(safe)
+    }
+
+    /// The controls of the row with this number, each with the number of its stop.
+    fn presses_of(&self, id: u64) -> Vec<(usize, Press)> {
+        self.stops()
+            .iter()
+            .enumerate()
+            .filter_map(|(at, stop)| Some((at, self.press_for(*stop)?)))
+            .filter(|(_, press)| press.row() == Some(id))
+            .collect()
     }
 
     /// What becomes of the open menu when the keyboard goes to the stop with this number:
@@ -507,6 +573,89 @@ mod tests {
         assert_eq!(next, dots + 2);
         assert_eq!(page.leave_menu(next), Some(dots + 1));
         assert_eq!(page.leave_menu(dots - 1), Some(dots - 1));
+    }
+
+    #[test]
+    fn the_keyboard_stays_with_its_download_and_never_goes_to_another_file() {
+        let mut list = List::in_memory();
+        let first = list.add(entry("a.zip", State::Running));
+        let before = Screen::page(&list);
+        let at = |screen: &Screen, press| screen.index_of(press).expect("there");
+        let pause = at(&before, Press::Row(first, Action::Pause));
+        let cancel = at(&before, Press::Row(first, Action::Cancel));
+
+        // Another starts, and stands before it.
+        let second = list.add(entry("b.zip", State::Running));
+        let started = Screen::page(&list);
+        let held = started.follow(&before, pause);
+        assert_eq!(
+            started.press_of(held),
+            Some(Press::Row(first, Action::Pause))
+        );
+
+        // It is paused: the button in its place goes on with it, and does not cancel it.
+        list.get_mut(first).expect("there").state = State::Paused;
+        let paused = Screen::page(&list);
+        let held = paused.follow(&started, held);
+        assert_eq!(
+            paused.press_of(held),
+            Some(Press::Row(first, Action::Resume))
+        );
+
+        // It fails: the row has dots now, and the keyboard is still on what goes on with it.
+        list.get_mut(first).expect("there").state = State::Failed(String::new());
+        let failed = Screen::page(&list);
+        assert_eq!(
+            failed.press_of(failed.follow(&before, pause)),
+            Some(Press::Row(first, Action::Resume))
+        );
+
+        // It ends: no button of the finished row was chosen, so the keyboard is on the dots.
+        list.get_mut(first).expect("there").state = State::Finished;
+        let ended = Screen::page(&list);
+        for (from, index) in [(&before, pause), (&before, cancel), (&paused, held)] {
+            assert_eq!(
+                ended.press_of(ended.follow(from, index)),
+                Some(Press::More(first))
+            );
+        }
+
+        // It is removed, from its menu: the keyboard is on no file's control.
+        let mut open = ended.clone();
+        open.menu = Some(first);
+        let remove = at(&open, Press::Row(first, Action::Remove));
+        list.remove(first);
+        let removed = Screen::page(&list);
+        assert_eq!(
+            removed.press_of(removed.follow(&open, remove)),
+            Some(Press::Search)
+        );
+        let panel = Screen::panel(&list);
+        let mut both = panel.clone();
+        both.rows.push(ended.rows[1].clone());
+        let dots = at(&both, Press::More(first));
+        assert_eq!(
+            panel.press_of(panel.follow(&both, dots)),
+            Some(Press::ShowAll)
+        );
+        assert!(panel.index_of(Press::More(second)).is_none());
+    }
+
+    #[test]
+    fn what_was_in_the_menu_gives_the_keyboard_to_its_dots() {
+        let mut list = List::in_memory();
+        let id = list.add(entry("a.zip", State::Finished));
+        let mut open = Screen::page(&list);
+        open.menu = Some(id);
+        let remove = open
+            .index_of(Press::Row(id, Action::Remove))
+            .expect("in the menu");
+        // The menu closes: "Remove from the list" has gone, and its dots are next to it.
+        let closed = Screen::page(&list);
+        assert_eq!(
+            closed.press_of(closed.follow(&open, remove)),
+            Some(Press::More(id))
+        );
     }
 
     #[test]
