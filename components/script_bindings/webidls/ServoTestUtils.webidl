@@ -39,6 +39,10 @@ namespace ServoTestUtils {
   [Exposed=Window]
   undefined reportScroll(unsigned long long scrollId);
 
+  // Ask for `beforeunload` in the frames of other threads, as a process may at any time.
+  [Exposed=Window]
+  undefined fireBeforeUnloadInFrames();
+
   // How many Largest Contentful Paint candidates the document holds.
   [Exposed=Window]
   unsigned long lcpCandidateCount();

@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use cookie::Cookie;
 use embedder_traits::{
-    ClipboardReader, EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource,
+    ClipboardReader, EmbedderMsg, MediaSessionEvent, MediaSessionPlaybackState, PermissionAnswer,
+    PermissionFeature, PermissionSource,
 };
 use fonts_traits::SystemFontServiceMessage;
 use hyper_serde::Serde;
@@ -403,14 +404,22 @@ fn check_50_a_service_worker_registration_counts_for_nothing_while_they_are_off(
     PipelineNamespace::install(PipelineNamespaceId(9));
     let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
     let (page, stays) = (pipeline(20), pipeline(21));
-    // An iframe's page: the constellation's gate counts no refusal for a closed page that it
-    // numbered, whatever registered (#1281).
-    let process = || {
+    // An iframe's page. The constellation's gate counts no refusal for a closed page, whatever
+    // registered (#1281, #1425), but while the window keeps a page that was left, the number
+    // passes and is refused as not shown (check 44).
+    let process = |keeps_a_left_page: bool| {
         let record = ProcessRecord::quiet("test");
         record.set_own_namespace(page.namespace_id);
         record.hold_url(&own());
         record.hold_pipeline(page, webview, &own());
         record.hold_pipeline(stays, TEST_WEBVIEW_ID, &own());
+        if keeps_a_left_page {
+            record.hold_pipeline(pipeline(22), webview, &own());
+            record.leave_tab_at(
+                pipeline(22),
+                Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
+            );
+        }
         register_a_service_worker(&record, webview, page);
         record.release_pipeline_at(
             page,
@@ -419,18 +428,17 @@ fn check_50_a_service_worker_registration_counts_for_nothing_while_they_are_off(
         record
     };
 
-    let record = process();
+    let record = process(true);
     for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
-        let message = (
-            webview,
+        let message = ScriptToConstellationMessage::MediaSessionEvent(
             page,
-            ScriptToConstellationMessage::ActivateDocument,
+            MediaSessionEvent::PlaybackStateChange(MediaSessionPlaybackState::Playing),
         );
-        assert!(constellation::rule(&record, message).is_none());
+        assert!(constellation::rule(&record, (webview, page, message)).is_none());
     }
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 
-    let record = process();
+    let record = process(false);
     for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
         let painter = PainterId::from(webview);
         let message = SystemFontServiceMessage::PrefetchFontKeys(painter);

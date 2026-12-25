@@ -164,6 +164,15 @@ fn say_as_the_worker(
     }
 }
 
+/// What plays in the tab, said for `page` of `webview`.
+fn say_what_plays(record: &Arc<ProcessRecord>, webview: WebViewId, page: PipelineId) {
+    let message = ScriptToConstellationMessage::MediaSessionEvent(
+        page,
+        MediaSessionEvent::PlaybackStateChange(MediaSessionPlaybackState::Playing),
+    );
+    assert!(constellation::rule(record, (webview, page, message)).is_none());
+}
+
 /// Check 50: a service worker keeps the channels of the page that registered it, and speaks in
 /// its name after the page has closed. That is refused, and does not end the page's process.
 /// The page is one that the constellation numbered, or the page of an iframe, whose number is
@@ -208,9 +217,11 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
         let record = process(true, iframe, stays_in);
         never_ends::never_ends(&record, || say(&record, on, iframe, page));
         let record = process(false, iframe, stays_in);
-        // The constellation's gate and that of a permission count no refusal for a closed page
-        // that the constellation numbered, whatever registered (#1281, #1366).
-        if (on == "constellation" || on == "permission") && !iframe {
+        // The constellation's gate and that of a permission count no refusal for a closed page,
+        // whatever registered (#1281, #1366, #1425). An iframe's number is the process's own,
+        // so while the window has a page of the process, it passes for that window, and what
+        // is refused is that the window does not show it.
+        if (on == "constellation" || on == "permission") && !(iframe && stays_in == webview) {
             never_ends::never_ends(&record, || say(&record, on, iframe, page));
         } else {
             assert!(
@@ -255,15 +266,17 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
 
 /// Check 50: only the page that registered is excused, and its window, not the other pages and
 /// windows that the process has closed.
+///
+/// The gates of the constellation and of a permission count no refusal for a closed page,
+/// whatever registered (#1281, #1366, #1425). For them the two are iframes' pages, and each
+/// window keeps a page that was left: the number of a closed iframe then passes, and what is
+/// refused is that the window does not show it (check 44).
 #[test]
 fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
     switch_service_workers_on();
     PipelineNamespace::install(PipelineNamespaceId(9));
     let (window_a, window_b) = (window(3), window(4));
     let (a, b) = (pipeline(20), pipeline(21));
-    // For the gates of the constellation and of a permission the two are iframes' pages: they
-    // count no refusal for a closed page that the constellation numbered, whatever registered
-    // (#1281, #1366).
     let process = |iframes: bool| {
         let record = ProcessRecord::quiet("test");
         if iframes {
@@ -272,6 +285,12 @@ fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
         record.hold_url(&own());
         record.hold_pipeline(a, window_a, &own());
         record.hold_pipeline(b, window_b, &own());
+        if iframes {
+            for (left, webview) in [(pipeline(22), window_a), (pipeline(23), window_b)] {
+                record.hold_pipeline(left, webview, &own());
+                record.leave_tab_at(left, long_ago());
+            }
+        }
         register_a_service_worker(&record, window_a, a);
         record.release_pipeline_at(a, long_ago());
         record.release_pipeline_at(b, long_ago());
@@ -287,55 +306,48 @@ fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
         "painting",
     ] {
         let iframes = on == "constellation" || on == "permission";
+        let say = |record: &Arc<ProcessRecord>, webview, page| {
+            if on == "constellation" {
+                say_what_plays(record, webview, page);
+            } else {
+                say_as_the_worker(record, on, webview, false, page);
+            }
+        };
         let record = process(iframes);
-        never_ends::never_ends(&record, || {
-            say_as_the_worker(&record, on, window_a, false, a)
-        });
+        never_ends::never_ends(&record, || say(&record, window_a, a));
         let record = process(iframes);
-        assert!(
-            ends(&record, || say_as_the_worker(
-                &record, on, window_b, false, b
-            )),
-            "channel {on}"
-        );
+        assert!(ends(&record, || say(&record, window_b, b)), "channel {on}");
     }
 }
 
 /// Check 50: a permission that is asked for a closed page is excused only in the window of that
 /// page, and for a site that the process holds.
 #[test]
-fn check_50_a_service_worker_excuses_no_window_or_site_that_was_never_held() {
+fn check_50_a_service_worker_excuses_no_other_window_or_site() {
     switch_service_workers_on();
     PipelineNamespace::install(PipelineNamespaceId(9));
-    let (window_a, window_b, never) = (window(3), window(4), window(5));
-    let (a, b) = (pipeline(20), pipeline(21));
-    // With `stays`, the process still has a page in the window of A. The pages are iframes'
-    // pages: for one that the constellation numbered, the gate counts no refusal once it has
-    // gone (#1366).
-    let process = |stays: bool| {
+    let (window_a, window_b) = (window(3), window(4));
+    let a = pipeline(20);
+    // The page is an iframe's, and each window keeps a page that was left: once a page has
+    // gone, the gate counts no refusal for a window that the process does not hold (#1366,
+    // #1425).
+    let process = || {
         let record = ProcessRecord::quiet("test");
         record.set_own_namespace(a.namespace_id);
         record.hold_url(&own());
         record.hold_pipeline(a, window_a, &own());
-        record.hold_pipeline(b, window_b, &own());
-        if stays {
-            record.hold_pipeline(pipeline(22), window_a, &own());
+        for (left, webview) in [(pipeline(22), window_a), (pipeline(23), window_b)] {
+            record.hold_pipeline(left, webview, &own());
+            record.leave_tab_at(left, long_ago());
         }
         register_a_service_worker(&record, window_a, a);
         record.release_pipeline_at(a, long_ago());
-        record.release_pipeline_at(b, long_ago());
         record
     };
-    for stays in [false, true] {
-        for (webview, origin) in [
-            (never, OWN_ORIGIN),
-            (window_b, OWN_ORIGIN),
-            (window_a, OTHER_ORIGIN),
-        ] {
-            let record = process(stays);
-            let ask = || ask_a_permission(&record, webview, origin, false, a);
-            assert!(ends(&record, ask), "{webview:?}, {origin}, stays {stays}");
-        }
+    for (webview, origin) in [(window_b, OWN_ORIGIN), (window_a, OTHER_ORIGIN)] {
+        let record = process();
+        let ask = || ask_a_permission(&record, webview, origin, false, a);
+        assert!(ends(&record, ask), "{webview:?}, {origin}");
     }
 }
 
@@ -361,13 +373,7 @@ fn check_50_a_service_worker_excuses_the_page_and_not_what_it_sends() {
     };
 
     let record = process();
-    never_ends::never_ends(&record, || {
-        let message = ScriptToConstellationMessage::MediaSessionEvent(
-            iframe,
-            MediaSessionEvent::PlaybackStateChange(MediaSessionPlaybackState::Playing),
-        );
-        assert!(constellation::rule(&record, (webview, iframe, message)).is_none());
-    });
+    never_ends::never_ends(&record, || say_what_plays(&record, webview, iframe));
 
     let record = process();
     let other = url("http://www.other.example/");

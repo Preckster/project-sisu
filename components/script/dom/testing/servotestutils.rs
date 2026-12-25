@@ -101,6 +101,12 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
             .handle_embedder_scroll_event(scroll_id);
     }
 
+    fn FireBeforeUnloadInFrames(global: &GlobalScope) {
+        global
+            .as_window()
+            .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
+    }
+
     fn LcpCandidateCount(global: &GlobalScope) -> u32 {
         global.as_window().Document().lcp_candidate_count() as u32
     }

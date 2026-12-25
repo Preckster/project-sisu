@@ -391,7 +391,7 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
                 message.1, message.0
             ),
         )
-        // As in check 13.
+        // A service worker speaks in the name of the page that registered it (check 50).
         .asked_by_a_page_if(record.service_worker_outlived(message.1)));
     }
     Ok(())
@@ -429,11 +429,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
         )
-        // A service worker speaks in the name of the page that registered it, which may be an
-        // iframe's, with a number of the process's own (check 50).
-        .asked_by_a_page_if(
-            record.has_gone(pipeline) || record.service_worker_outlived(pipeline),
-        ));
+        .asked_by_a_page_if(record.has_gone(pipeline)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -483,6 +479,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -734,6 +731,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -1003,6 +1001,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::SetFinalUrl(_) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
