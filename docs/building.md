@@ -197,7 +197,7 @@ Our tree differs from `5118b4a` only in documents, one data file, the workflow f
 
 ### What the automated build shows
 
-The job `Windows build and test` ([`.github/workflows/build-windows.yml`](../.github/workflows/build-windows.yml)) first passed on 9 December 2026, on pull request #30, and it runs on every pull request. On the runner (4 processor cores, 16 GB of memory):
+The workflow `Windows build and test` ([`.github/workflows/build-windows.yml`](../.github/workflows/build-windows.yml)) first passed on 9 December 2026, on pull request #30, and it runs on every pull request. On the runner (4 processor cores, 16 GB of memory):
 
 - **The debug profile builds on Windows.** The job runs `.\mach build --media-stack dummy --use-crown --locked` (without GStreamer since issue #269; [Building with GStreamer](#building-with-gstreamer)) with `RUSTFLAGS=-D warnings`, in the debug profile, which is what this page uses on Linux. It ends without a warning in our crates. (The jobs ask for line tables only instead of full debugging information, with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: see checks.md.) A release build (`--release`) also built, once, in 23 min 44 s.
 - **What it ran.** `.\mach smoketest` (Servo's, passes), `preck-headless smoke` (the headless smoke test of [headless.md](headless.md), six checks, all pass, so the headless program works on Windows as well as on Linux), and `.\mach test-unit`: 1,109 tests run and pass, one skipped by the settings in `.config/nextest.toml`.
@@ -249,7 +249,7 @@ The window, `preck-shell`, runs its pages in its own process unless it is starte
 target/debug/preck-shell --multiprocess
 ```
 
-With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. The processes are **not locked down**, and nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks.md#the-window-with-pages-in-content-processes)).
+With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. With `--sandbox` as well, the content processes run under the system's lockdown, on Windows and Linux, as servoshell's do; without it they are **not locked down**. Either way nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks.md#the-window-with-pages-in-content-processes)).
 
 ## Building with GStreamer
 
