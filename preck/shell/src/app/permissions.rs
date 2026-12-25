@@ -40,6 +40,11 @@ impl App {
         self.notice_shown.clone_from(&key);
         match (key, screen) {
             (Some(_), Some(screen)) if takes_keyboard(&screen, self.focus) => {
+                // The leak test of the proxy reads this line to see which page is shown
+                // (`etc/ci/check_proxy_leaks.py`, XT3). It names no address.
+                if screen.which == notice::Which::Proxy {
+                    eprintln!("preck-shell: {}", screen.sentences.join(" "));
+                }
                 self.set_focus(match screen.first_stop() {
                     Some(index) => Focus::Stop(index),
                     None => Focus::Page,

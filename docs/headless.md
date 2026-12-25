@@ -204,8 +204,6 @@ blank-ok                    the screenshot may have only one colour
 skip-on: windows            the page is not run on that operating system (a name of `std::env::consts::OS`); the line of the test says "skipped"
 ```
 
-**Pages that run by name only.** `media-reclaim.html` and `media-reclaim-waits.html` fail now and then on a loaded machine (issue #1451), so the ordinary run, also the one of the automated checks, leaves them out and says so in their lines. `smoke --page media-reclaim-waits.html` runs that page and nothing else; `--page` may be repeated. The list is `BY_NAME_ONLY` in `preck/headless/src/smoke.rs`.
-
 A page also fails, with no rule written, if its screenshot is not a PNG or has only one colour, which is what a page that did not render looks like. A page without a `.expect` file, or without a rule that expects something, fails too. To add a page, add the two files.
 
 **A page may finish after its load event.** A page that waits for a `fetch` or a timer is not complete when WebDriver says it has loaded. So the test reads a page again every 100 ms, for up to 10 seconds, until its rules hold, and judges the last reading. A page that is right at once costs no time; a page that is wrong takes the 10 seconds to fail. When a rule about the text fails, the report ends with the text that was read. `fetch.html` makes certain that this is used: it asks the test server to hold `data.json` back for 300 ms (`?delay=300` in the address), so the data arrives after the load event in every run. With the waiting taken out (`PAGE_PATIENCE` set to zero in `preck/headless/src/smoke.rs`), the page fails, as it should:
@@ -236,9 +234,9 @@ $ echo $?
 1
 ```
 
-Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--skip-isolation` leaves the isolation check out.
+Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--page NAME` (may be repeated) runs only that page and no other check; `--skip-isolation` leaves the isolation check out.
 
-Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke` (with content processes, the default), and then `smoke --single-process` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
+Calling it from a workflow takes the two builds above and this command. The automated checks do so: the workflows `Linux build and test` and `Windows build and test` build both programs and run `smoke` (with content processes, the default), and then `smoke --single-process` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
 
 ### In several processes
 
@@ -340,5 +338,5 @@ Each of these is a later issue.
 - **One page per run.** There is no way yet to keep an engine open and send it many pages in a script other than the WebDriver server.
 - **Not yet set from the command line:** cookies, request headers, the user agent, a proxy, the pixel ratio.
 - **Servo's WebDriver server has one address and no password.** It listens on `127.0.0.1` only, unless `--address` (or servoshell's `--webdriver-address`) says otherwise; see the warning under [Control it over WebDriver](#control-it-over-webdriver). There is no authentication and no second, IPv6, listener.
-- **Windows is tested only by the automated checks, and macOS not at all.** The program uses only the standard library and avoids platform-specific code. It has been run by hand on Linux only; on Windows, `smoke` runs in the job `Windows build and test` of every pull request, where it passed on 9 December 2026. The other commands (`load`, `element`, `webdriver`) have not been run on Windows.
+- **Windows is tested only by the automated checks, and macOS not at all.** The program uses only the standard library and avoids platform-specific code. It has been run by hand on Linux only; on Windows, `smoke` runs in the workflow `Windows build and test` of every pull request, where it passed on 9 December 2026. The other commands (`load`, `element`, `webdriver`) have not been run on Windows.
 - **No release builds are tested.** Everything above was run on a debug build.

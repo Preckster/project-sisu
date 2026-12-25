@@ -171,6 +171,7 @@ use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
@@ -4565,6 +4566,10 @@ impl Window {
             match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                    // Only the embedder asks for this, for the person.
+                    if let Some(button) = target.downcast::<HTMLButtonElement>() {
+                        button.resend_the_form_of_a_notice();
+                    }
                 },
                 Action::Focus => {
                     let Some(document) = self.document.get() else {

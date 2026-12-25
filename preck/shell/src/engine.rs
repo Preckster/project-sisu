@@ -33,12 +33,12 @@ use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
-    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PermissionSource, PixelFormat, PrefValue, RefreshDriver, RenderingContext,
-    Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest,
-    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
-    WheelEvent, WheelMode,
+    InputMethodType, JSValue, KeyboardEvent, LinkLoad, LoadStatus, Modifiers, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts,
+    PermissionFeature, PermissionRequest, PermissionSource, PixelFormat, PrefValue, Preferences,
+    RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -50,6 +50,7 @@ use crate::pace::{Clock, Gather, Input};
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::settings::proxy;
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
@@ -206,7 +207,7 @@ struct Shared {
     middle_press: Cell<Option<u64>>,
     /// The links that were clicked with the middle button and that the window has not opened,
     /// each with the address of the document that holds it.
-    middle_links: RefCell<Vec<(Url, Url)>>,
+    middle_links: RefCell<Vec<(Url, Url, LinkLoad)>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -714,8 +715,17 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: Url, document_url: Url) {
-        self.0.middle_links.borrow_mut().push((url, document_url));
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: Url,
+        document_url: Url,
+        link: LinkLoad,
+    ) {
+        self.0
+            .middle_links
+            .borrow_mut()
+            .push((url, document_url, link));
         self.0.changed();
     }
 
@@ -846,6 +856,15 @@ fn interpret_failure(answer: &str, address: Option<&Url>) -> Option<LoadFailure>
         kind,
         reason: reason.to_owned(),
         address: address.map(Url::to_string).unwrap_or_default(),
+    })
+}
+
+/// The proxy that the environment names, read as the engine itself reads it.
+pub fn system_proxy() -> Option<proxy::Named> {
+    servo::system_proxy(|name| std::env::var_os(name)).map(|named| proxy::Named {
+        servers: named.servers,
+        unusable: named.unusable,
+        star: named.star,
     })
 }
 
@@ -1100,8 +1119,8 @@ const GL_RENDERER: u32 = 0x1F01;
 /// Set if content processes are to run under the system's lockdown.
 static LOCKDOWN: OnceLock<()> = OnceLock::new();
 
-/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does.
-/// The window has no such option yet; its page tests ask for it. Call it before the engine is
+/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does:
+/// the window's `--sandbox`, which its page tests ask for too. Call it before the engine is
 /// started.
 pub fn lock_down_content_processes() {
     let _ = LOCKDOWN.set(());
@@ -1134,35 +1153,40 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None, false)
+        Engine::with_blocker(wake, size, scale, url, None, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
     /// every request the engine makes for it, is put to `blocker` before anything is sent
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
-    /// opens at its start is not a way round it. `less_motion` is what
-    /// [`Engine::set_less_motion`] takes, given here so that the first page is told from its
-    /// start.
+    /// opens at its start is not a way round it.
+    ///
+    /// `proxy` is what the window's settings say of the proxy; without it the engine reads the
+    /// environment, as `preck-headless` does. `less_motion` is what [`Engine::set_less_motion`]
+    /// takes, given here so that the first page is told from its start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
     ) -> Result<Self, EngineError> {
-        Engine::with_storage(wake, size, scale, url, blocker, less_motion, None)
+        Engine::with_storage(wake, size, scale, url, blocker, proxy, less_motion, None)
     }
 
     /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
     /// the folder `storage`; with none it is gone when the engine is (`engine/websites.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub fn with_storage(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
         storage: Option<PathBuf>,
     ) -> Result<Self, EngineError> {
@@ -1173,6 +1197,7 @@ impl Engine {
             scale,
             url,
             blocker,
+            proxy,
             less_motion,
             storage,
             keeper,
@@ -1190,7 +1215,17 @@ impl Engine {
         less_motion: bool,
         keeper: Option<Box<dyn servo::WakeLockDelegate>>,
     ) -> Result<Self, EngineError> {
-        Engine::build(wake, size, scale, url, blocker, less_motion, None, keeper)
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            None,
+            less_motion,
+            None,
+            keeper,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1200,6 +1235,7 @@ impl Engine {
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
         storage: Option<PathBuf>,
         keeper: Option<Box<dyn servo::WakeLockDelegate>>,
@@ -1215,8 +1251,15 @@ impl Engine {
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
+        let mut preferences = Preferences::default();
+        if let Some(proxy) = proxy {
+            preferences.network_proxy_mode = proxy.mode.to_owned();
+            preferences.network_proxy_url.clone_from(&proxy.url);
+            preferences.network_proxy_bypass.clone_from(&proxy.bypass);
+        }
         let websites = storage.map(websites::Websites::open);
         let mut builder = ServoBuilder::default()
+            .preferences(preferences)
             .opts(Opts {
                 storage_directory: websites
                     .as_ref()
@@ -1279,7 +1322,7 @@ impl Engine {
         };
         engine.set_less_motion(less_motion);
         limit::step("making the first page");
-        let first = engine.make_view(url);
+        let first = engine.make_view(url, None);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
@@ -1302,10 +1345,14 @@ impl Engine {
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
-    fn make_view(&self, url: Url) -> View {
+    fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
         let shared = Rc::new(Shared::default());
         shared.requested.borrow_mut().push(url.to_string());
-        let webview = WebViewBuilder::new(&self.servo, self.context.clone())
+        let mut builder = WebViewBuilder::new(&self.servo, self.context.clone());
+        if let Some(link) = link {
+            builder = builder.opened_by_link(link);
+        }
+        let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale.get()))
             .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
@@ -1345,7 +1392,16 @@ impl Engine {
     /// engine does to keep sites apart (one process for each site, where it does so) is what it
     /// does for a tab; nothing here chooses.
     pub fn open_tab(&mut self, url: Url) -> usize {
-        let view = self.make_view(url);
+        self.add_view(url, None)
+    }
+
+    /// [`Engine::open_tab`] for a link of a page, with what [`Engine::take_middle_links`] gave.
+    pub fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> usize {
+        self.add_view(url, Some(link))
+    }
+
+    fn add_view(&mut self, url: Url, link: Option<LinkLoad>) -> usize {
+        let view = self.make_view(url, link);
         self.views.push(view);
         self.views.len() - 1
     }
@@ -1628,6 +1684,16 @@ impl Engine {
         self.view().shared.requested.borrow().clone()
     }
 
+    /// Changes the proxy while the engine runs. The three preferences change at once, so that no
+    /// address is ever used with the exceptions of another.
+    pub fn set_proxy(&self, proxy: &proxy::Preferences) {
+        self.servo.set_preferences(vec![
+            ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
+            ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
+            ("network_proxy_bypass", PrefValue::Str(proxy.bypass.clone())),
+        ]);
+    }
+
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
     /// until now (issue #119): this switches the engine's preference `accessibility_enabled` on,
     /// and then the page's tree. Returns the id that the window's own tree must hang the page's
@@ -1831,7 +1897,7 @@ impl Engine {
 
     /// The links that were clicked with the middle button in the shown tab, each with the
     /// address of the document that it was in. Those of the other tabs are dropped.
-    pub fn take_middle_links(&self) -> Vec<(Url, Url)> {
+    pub fn take_middle_links(&self) -> Vec<(Url, Url, LinkLoad)> {
         let mut shown = Vec::new();
         for (index, view) in self.views.iter().enumerate() {
             let links = view.shared.middle_links.take();

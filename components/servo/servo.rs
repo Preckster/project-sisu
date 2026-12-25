@@ -795,11 +795,11 @@ impl ServoInner {
                         .notify_unused_middle_press(webview, press);
                 }
             },
-            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url) => {
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url, link) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview
                         .delegate()
-                        .notify_middle_clicked_link(webview, url, document_url);
+                        .notify_middle_clicked_link(webview, url, document_url, link);
                 }
             },
             EmbedderMsg::SetFavicon(webview_id, image) => {
@@ -812,9 +812,9 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
-            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, shown_again) => {
+            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, may_be_outdated) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.page_says_load_status(load_status, shown_again);
+                    webview.page_says_load_status(load_status, may_be_outdated);
                 }
             },
             EmbedderMsg::NotifyFullscreenStateChanged(webview_id, fullscreen) => {
@@ -1457,6 +1457,16 @@ impl Servo {
     pub fn set_preference(&self, name: &str, value: PrefValue) {
         let mut preferences = prefs::get().clone();
         preferences.set_value(name, value);
+        prefs::set(preferences);
+    }
+
+    /// Like [`Servo::set_preference`] for several at once, so that nothing ever sees one of them
+    /// changed without the others, as with the three of the proxy (`docs/design/proxy.md`, XP10).
+    pub fn set_preferences(&self, values: Vec<(&str, PrefValue)>) {
+        let mut preferences = prefs::get().clone();
+        for (name, value) in values {
+            preferences.set_value(name, value);
+        }
         prefs::set(preferences);
     }
 

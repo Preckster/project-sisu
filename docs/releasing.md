@@ -58,6 +58,7 @@ Release checklist (docs/releasing.md) for <tag>
 - [ ] 14. The release note claims no more about screen readers than the statement of what works
 - [ ] 15. The program calls itself by the number of the tag
 - [ ] 16. `SECURITY.md` is right for this release
+- [ ] 17. Windows: a packet capture shows that with a proxy set nothing goes past it
 ```
 
 ## The licence steps
@@ -325,6 +326,14 @@ unzip -p "$zip" README.txt | grep -n -i -E "$words"
 
 If the statement itself has been revised since the last release, the note follows the revised one.
 
+## The proxy
+
+### 17. Windows: a packet capture shows that with a proxy set nothing goes past it
+
+**Rule.** The leak test of the proxy does not run on Windows ([the design of proxy settings](design/proxy.md), section 7). Before a release whose Windows window has proxy settings, the build is run on Windows with a proxy set while the computer's network traffic is captured, and the capture holds no connection and no name lookup of the browser but those to the proxy. The pages tried are those of the rows of `etc/ci/check_proxy_leaks.py`.
+
+**Shown by.** By hand: write down with the tick the capture program, the kind of proxy, and that the capture was read.
+
 ## What cannot be ticked today
 
 As of 11 December 2026.
@@ -335,7 +344,7 @@ As of 11 December 2026.
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
 | 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
-Steps 1 to 5, 8, 9, 14, 15 and 16 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
+Steps 1 to 5, 8, 9, 14, 15, 16 and 17 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
 
 ## Tried
 
