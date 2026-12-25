@@ -17,6 +17,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::Engine;
 use url::Url;
@@ -123,6 +126,7 @@ fn every_page_and_frame_is_told_of_less_motion_only_while_the_setting_is_on() {
     });
     let address = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
 
+    processes::as_asked();
     let mut engine = Engine::with_blocker(
         || {},
         PhysicalSize::new(800, 600),

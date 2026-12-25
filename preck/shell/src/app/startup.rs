@@ -160,6 +160,7 @@ impl App {
                 &system,
             )),
             script: None,
+            smooth: options.check_smooth.then(|| Box::new(smooth::Run::new())),
             screenshot_path: None,
             bench: None,
             started: Instant::now(),
@@ -180,6 +181,7 @@ impl App {
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,
+            middle: Default::default(),
             parked: HashMap::new(),
             tabs_pointer: None,
             label_pressed: None,
@@ -302,6 +304,23 @@ impl App {
                         "preck-shell: {}",
                         self.problem.as_deref().unwrap_or_default()
                     );
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                },
+            }
+        }
+
+        // `--check-smooth` with no address scrolls a page of the program's own.
+        if self.options.check_smooth && self.options.address.is_none() {
+            match write_smooth_page() {
+                Ok((directory, page)) => {
+                    self._pages = Some(directory);
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Web;
+                    tab.address = page.to_string();
+                    return page;
+                },
+                Err(error) => {
+                    eprintln!("preck-shell: the test page could not be written: {error}");
                     EXIT_CODE.store(1, Ordering::Relaxed);
                 },
             }

@@ -219,6 +219,31 @@ fn test_scroll_tree_chain_through_overflow_hidden() {
 }
 
 #[test]
+fn test_scrollable_node_or_ancestor() {
+    let mut scroll_tree = ScrollTree::default();
+    let (_, parent) = add_mock_scroll_node(&mut scroll_tree);
+    let (_, child) = add_mock_scroll_node(&mut scroll_tree);
+    // Each mock node can go both ways. The inner one is chosen, also at its end.
+    assert_eq!(
+        scroll_tree.scrollable_node_or_ancestor(child),
+        Some((child, true, true))
+    );
+    scroll_tree.set_scroll_offset_for_node_with_external_scroll_id(
+        child,
+        LayoutVector2D::new(100.0, 100.0),
+        ScrollType::Script,
+    );
+    assert_eq!(
+        scroll_tree.scrollable_node_or_ancestor(child),
+        Some((child, true, true))
+    );
+    assert_eq!(
+        scroll_tree.scrollable_node_or_ancestor(parent),
+        Some((parent, true, true))
+    );
+}
+
+#[test]
 fn test_scroll_target_counts_what_is_pending_and_moves_nothing() {
     let mut scroll_tree = ScrollTree::default();
     let (parent_id, parent) = add_mock_scroll_node(&mut scroll_tree);

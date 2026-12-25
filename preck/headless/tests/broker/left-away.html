@@ -10,8 +10,8 @@
 <title>Away</title>
 <p>left page: away</p>
 <script>
-  // Back after the frames' answers, which the server holds back for up to a second and a half.
-  // The times are for the check of the scripts of frames (issue #736).
+  // Back after the frames' answers, which the server holds back. The times are for the check of
+  // the scripts of frames (issue #736).
   sessionStorage.setItem("away", Date.now());
   const back = () => {
     sessionStorage.setItem("back", Date.now());
@@ -33,6 +33,12 @@
         back();
       });
   } else {
+    // With `?busy`, the server holds the frames' answers until it is told here. This page runs
+    // before the engine has told the frames that theirs is left, so it waits a little (issue
+    // #1261).
+    if (location.search === "?busy") {
+      setTimeout(() => fetch("/left-release"), 900);
+    }
     setTimeout(back, 2000);
   }
 </script>

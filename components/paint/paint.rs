@@ -50,7 +50,7 @@ use webgl::webgl_thread::WebGLContextBusyMap;
 #[cfg(feature = "webgpu")]
 use webgpu::canvas_context::WebGpuExternalImageMap;
 use webrender::{CaptureBits, MemoryReport};
-use webrender_api::units::{DevicePixel, DevicePoint, DeviceRect};
+use webrender_api::units::{DevicePixel, DevicePoint, DeviceRect, DeviceVector2D};
 use webrender_api::{FontInstanceKey, FontKey, ImageKey};
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
@@ -929,6 +929,35 @@ impl Paint {
         }
         self.painter_mut(webview_id.into())
             .notify_scroll_event(webview_id, scroll, point);
+    }
+
+    /// See `WebView::start_autoscroll`.
+    pub fn start_autoscroll(
+        &self,
+        webview_id: WebViewId,
+        point: DevicePoint,
+    ) -> Option<(bool, bool)> {
+        if self.shutdown_state() != ShutdownState::NotShuttingDown {
+            return None;
+        }
+        self.painter_mut(webview_id.into())
+            .start_autoscroll(webview_id, point)
+    }
+
+    pub fn set_autoscroll_speed(&self, webview_id: WebViewId, speed: DeviceVector2D) {
+        if self.shutdown_state() != ShutdownState::NotShuttingDown {
+            return;
+        }
+        self.painter_mut(webview_id.into())
+            .set_autoscroll_speed(webview_id, speed);
+    }
+
+    pub fn stop_autoscroll(&self, webview_id: WebViewId) {
+        if self.shutdown_state() != ShutdownState::NotShuttingDown {
+            return;
+        }
+        self.painter_mut(webview_id.into())
+            .stop_autoscroll(webview_id);
     }
 
     pub fn adjust_pinch_zoom(

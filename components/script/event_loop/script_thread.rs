@@ -154,6 +154,7 @@ use crate::dom::document::{
 };
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::html::embedded_content::htmlmediaelement::{HTMLMediaElement, MediaElementWeakRef};
 use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
@@ -386,6 +387,9 @@ pub struct ScriptThread {
     js_runtime: Rc<Runtime>,
 
     mutation_observers: Rc<ScriptMutationObservers>,
+
+    /// The media elements that have asked for a player (issue #797).
+    media_elements: DomRefCell<Vec<MediaElementWeakRef>>,
 
     /// A handle to the WebGL thread
     #[no_trace]
@@ -639,6 +643,29 @@ impl ScriptThread {
     pub(crate) fn prepare_for_shutdown() {
         with_script_thread(|script_thread| {
             script_thread.prepare_for_shutdown_inner();
+        })
+    }
+
+    pub(crate) fn add_media_element(element: &HTMLMediaElement) {
+        with_script_thread(|script_thread| {
+            script_thread
+                .media_elements
+                .borrow_mut()
+                .push(MediaElementWeakRef::new(element))
+        })
+    }
+
+    /// The media elements that have asked for a player and are not collected.
+    pub(crate) fn media_elements() -> Vec<DomRoot<HTMLMediaElement>> {
+        with_script_thread(|script_thread| {
+            let mut elements = Vec::new();
+            script_thread.media_elements.borrow_mut().retain(|weak| {
+                let element = weak.root();
+                let alive = element.is_some();
+                elements.extend(element);
+                alive
+            });
+            elements
         })
     }
 
@@ -1061,6 +1088,7 @@ impl ScriptThread {
                     timer_scheduler: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
+                    media_elements: Default::default(),
                     system_font_service: SystemFontServiceProxy::new(&state.system_font_service),
                     #[cfg(feature = "webgl")]
                     webgl_chan: state.webgl_chan,
@@ -1413,6 +1441,8 @@ impl ScriptThread {
             if document.update_the_rendering(cx).0.needs_frame() {
                 painters_generating_frames.insert(document.webview_id().into());
             }
+            // A media element that waits for a player may have been scrolled into view.
+            HTMLMediaElement::wake_what_came_into_view(cx, &document);
             updated_documents.push(DomRoot::from_ref(&*document));
 
             // > 23. For each doc of docs, process top layer removals given doc.
@@ -2377,6 +2407,11 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
+            },
+            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
+                if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
+                    document.report_load_status_again();
+                }
             },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
@@ -4328,10 +4363,7 @@ impl ScriptThread {
         // "complete" for the page before. The document is only initialized once enough of the
         // body has come, so say here already that a load is under way (issue #1112).
         if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
+            document.report_load_status(LoadStatus::Started);
         }
 
         self.senders
@@ -4718,7 +4750,27 @@ impl ScriptThread {
         message: FetchResponseMsg,
     ) {
         if let Some(metadata) = NavigationListener::http_redirect_metadata(&message) {
-            self.handle_navigation_redirect(pipeline_id, metadata);
+            // A `Location` that cannot be followed (it does not parse, or it is not HTTP(S)) ends
+            // the load here: there is nothing to ask `net` for.
+            let error = match metadata.location_url {
+                Some(Ok(ref url)) if matches!(url.scheme(), "http" | "https") => {
+                    self.handle_navigation_redirect(pipeline_id, metadata);
+                    return;
+                },
+                Some(Err(ref error)) => {
+                    NetworkError::ResourceLoadError(format!("Location URL parse failure: {error}"))
+                },
+                _ => NetworkError::UnsupportedScheme,
+            };
+            // Nobody reads the rest of the redirect's answer, and it may never come (#743).
+            self.end_navigation_fetch(pipeline_id);
+            self.handle_fetch_metadata(cx, pipeline_id, Err(error.clone()));
+            self.handle_fetch_eof(
+                cx,
+                pipeline_id,
+                Err(error),
+                ResourceFetchTiming::new(ResourceTimingType::Navigation),
+            );
             return;
         };
 
@@ -5083,16 +5135,10 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
-        let webview_id = window.webview_id();
-        // A reload that was stopped before its document arrived leaves a page that was loaded
-        // long ago, so `stop_loading` says nothing. The embedder ignores this for a page that
-        // it already takes to be complete. A frame says nothing of the page's load.
-        if window.is_top_level() {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Stopped,
-            ));
-        }
+        // A page that was to take this one's place may have said that it loads just before it
+        // was told to exit, after the embedder asked to stop. So this page says its own status
+        // once more, or the tab would load for good (issue #1245).
+        window.Document().report_load_status_again();
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 

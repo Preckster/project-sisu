@@ -38,6 +38,11 @@ const LEAD: Duration = Duration::from_millis(8);
 /// A way shorter than this, in page pixels, is gone in one move.
 const NEAR_ENOUGH: f32 = 0.5;
 
+/// Moves of a driven node that change nothing are added up while together they are shorter
+/// than this, in page pixels. Far down a very long page a slow speed moves less in one picture
+/// than the offset can hold. A longer way that changes nothing is the end of the area.
+const ROUNDS_AWAY: f32 = 16.0;
+
 /// How the offset of a node changes from one picture to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Move {
@@ -90,14 +95,13 @@ pub(crate) enum Movement {
         easing: Easing,
         source: Source,
     },
-    /// A speed, kept until the movement is taken away or the area ends (issue #1227).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "scrolling with the middle button, issue #1227")
-    )]
+    /// A speed, kept until the movement is taken away (issue #1227). At the end of its area
+    /// the node waits there, so that the way back begins at once.
     Speed {
         per_second: LayoutVector2D,
         last: Instant,
+        /// What was too little to change the offset so far. Only a driven node has any.
+        owed: LayoutVector2D,
     },
 }
 
@@ -176,7 +180,9 @@ impl Movement {
                     Some(Move::By(moved))
                 }
             },
-            Movement::Speed { per_second, last } => {
+            Movement::Speed {
+                per_second, last, ..
+            } => {
                 let passed = now.saturating_duration_since(*last).as_secs_f32();
                 *last = now;
                 let moved = *per_second * passed;
@@ -203,11 +209,67 @@ pub(crate) struct ScrollGlides {
     /// The node of the last step of a key, whether it was a repeat, and when it was, to tell
     /// how fast a held key repeats.
     last_key: Option<(PipelineId, ExternalScrollId, bool, Instant)>,
+    /// The node that the middle button drives at a speed (issue #1227). It is kept apart:
+    /// what stops a glide (a script's scroll, a key, a finger) does not end this; the
+    /// embedder does.
+    driven: Option<MovingNode>,
 }
 
 impl ScrollGlides {
+    /// Whether nothing is moving.
     pub(crate) fn is_empty(&self) -> bool {
-        self.moving.is_empty()
+        self.moving.is_empty() && !self.is_driving()
+    }
+
+    /// Whether a node is driven at a speed other than none. Its frames go on also while it
+    /// does not move: nothing else would ask for the next one.
+    pub(crate) fn is_driving(&self) -> bool {
+        self.driven.as_ref().is_some_and(|driven| {
+            matches!(driven.movement, Movement::Speed { per_second, .. }
+                if per_second != LayoutVector2D::zero())
+        })
+    }
+
+    /// Choose the node that is driven. It stands still until it is given a speed.
+    pub(crate) fn drive(&mut self, pipeline_id: PipelineId, node: ExternalScrollId, now: Instant) {
+        self.clear();
+        self.driven = Some(MovingNode {
+            pipeline_id,
+            node,
+            movement: Movement::Speed {
+                per_second: LayoutVector2D::zero(),
+                last: now,
+                owed: LayoutVector2D::zero(),
+            },
+        });
+    }
+
+    /// Give the driven node, if there is one, this speed from `now` on.
+    pub(crate) fn set_speed(&mut self, speed: LayoutVector2D, now: Instant) {
+        if let Some(MovingNode {
+            movement:
+                Movement::Speed {
+                    per_second,
+                    last,
+                    owed,
+                },
+            ..
+        }) = &mut self.driven
+        {
+            // The time it stood still is no time on the way.
+            if *per_second == LayoutVector2D::zero() {
+                *last = now;
+            }
+            // What is owed one way does not hold up the way back.
+            if owed.dot(speed) <= 0.0 {
+                *owed = LayoutVector2D::zero();
+            }
+            *per_second = speed;
+        }
+    }
+
+    pub(crate) fn stop_driving(&mut self) {
+        self.driven = None;
     }
 
     /// Stop the person's glides that go against `delta`, so that turning the wheel back turns
@@ -380,6 +442,23 @@ impl ScrollGlides {
             }
             !moving.movement.finished()
         });
+        if let Some(driven) = &mut self.driven &&
+            let Some(Move::By(step)) = driven.movement.advance(now) &&
+            let Movement::Speed { owed, .. } = &mut driven.movement
+        {
+            let way = *owed + step;
+            let moved = scroll(
+                driven.pipeline_id,
+                driven.node,
+                Move::By(way),
+                Source::Person,
+            );
+            *owed = if !moved && way.length() < ROUNDS_AWAY {
+                way
+            } else {
+                LayoutVector2D::zero()
+            };
+        }
     }
 }
 
@@ -542,6 +621,43 @@ mod tests {
         assert!(glides.is_empty());
     }
 
+    /// A million pixels down, the offset goes in steps of a sixteenth of a pixel, and one
+    /// picture of a slow speed is less than half of that.
+    #[test]
+    fn a_slow_speed_far_down_a_long_page_still_moves() {
+        let start = Instant::now();
+        let far = 1_000_000.0;
+        let mut glides = ScrollGlides::default();
+        glides.drive(pipeline(), node(0), start);
+        glides.set_speed(down(2.0), start);
+        let mut place = down(far);
+        for picture in 1..=144 {
+            let now = start + Duration::from_micros(picture * 1_000_000 / 144);
+            glides.advance(now, |_, _, change, _| {
+                let before = place;
+                place = change.applied_to(place);
+                place != before
+            });
+        }
+        // Each move that counts is rounded up to a whole step, so it may go a little fast.
+        assert!(place.y - far >= 1.0 && place.y - far <= 4.0, "{place:?}");
+    }
+
+    /// Pushing against the end of an area owes it nothing when the speed turns round.
+    #[test]
+    fn what_is_owed_one_way_does_not_hold_up_the_way_back() {
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        let mut glides = ScrollGlides::default();
+        glides.drive(pipeline(), node(0), start);
+        glides.set_speed(down(100.0), start);
+        glides.advance(at(100), |_, _, _, _| false);
+        glides.set_speed(down(-100.0), at(100));
+        let mut places = [down(50.0)];
+        advance(&mut glides, at(200), &mut places);
+        assert!((places[0].y - 40.0).abs() < 0.001, "{places:?}");
+    }
+
     #[test]
     fn a_step_of_the_person_leaves_the_smooth_scrolls_of_scripts() {
         let start = Instant::now();
@@ -562,27 +678,33 @@ mod tests {
     #[test]
     fn a_speed_goes_by_the_clock_until_it_is_taken_away() {
         let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
         let mut glides = ScrollGlides::default();
-        glides.put(
-            pipeline(),
-            node(0),
-            Movement::Speed {
-                per_second: down(100.0),
-                last: start,
-            },
-        );
+        glides.drive(pipeline(), node(0), start);
         let mut places = [down(0.0)];
-        for milliseconds in [7, 500, 2000] {
-            advance(
-                &mut glides,
-                start + Duration::from_millis(milliseconds),
-                &mut places,
-            );
+        // Without a speed nothing is on its way, however long it has stood.
+        assert!(glides.is_empty());
+        advance(&mut glides, at(900), &mut places);
+        glides.set_speed(down(100.0), at(1000));
+        assert!(!glides.is_empty());
+        for milliseconds in [1007, 1500, 3000] {
+            advance(&mut glides, at(milliseconds), &mut places);
         }
         assert!((places[0].y - 200.0).abs() < 0.001, "{places:?}");
-        assert!(!glides.is_empty());
+
+        // A node that cannot move, at the end of its area, stays driven; so does one when
+        // what stops a glide happens.
+        glides.advance(at(3100), |_, _, _, _| false);
+        glides.cancel(pipeline(), node(0));
         glides.clear();
+        glides.set_speed(down(-100.0), at(3100));
+        advance(&mut glides, at(3600), &mut places);
+        assert!((places[0].y - 150.0).abs() < 0.001, "{places:?}");
+
+        glides.stop_driving();
         assert!(glides.is_empty());
+        advance(&mut glides, at(5000), &mut places);
+        assert!((places[0].y - 150.0).abs() < 0.001, "{places:?}");
     }
 
     /// A key that is held: the press, then a repeat every 33 ms from 500 ms on, with a picture

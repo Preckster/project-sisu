@@ -6,9 +6,10 @@
 
 //! The media processes of the content processes (issue #460,
 //! `docs/design/process-broker/454-media-process.md`). The first process starts one when a content
-//! process asks, gives the content process its ends of the channel, keeps neither, and ends the media process when the content
-//! process reports it or is gone. It reads nothing that a media process says: it sees that one
-//! has ended by the process itself (a pidfd).
+//! process asks, gives the content process its ends of the channel, keeps neither, and ends the
+//! media process when the content process reports it or is gone, or when it has more threads than
+//! it may have. It reads nothing that a media process says: it sees that one has ended by the
+//! process itself (a pidfd).
 
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
@@ -20,7 +21,7 @@ use std::{io, thread};
 use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use log::warn;
-use preck_broker::ProcessRecord;
+use preck_broker::{LifelineTimes, ProcessRecord, wait_within_thread_limit};
 use preck_media::{FromMedia, MediaProcessRequest, ToMedia, TypeTable};
 use preck_process::{ChildKind, Confinement, EndWatch, Launcher, Lockdown};
 use serde::{Deserialize, Serialize};
@@ -213,10 +214,15 @@ fn run(
     // The content process's ends leave this process with the answer: it keeps neither.
     let channels = (to_media, GenericReceiver::from_ipc(from_media));
     if reply.send(Some(channels)).is_ok() {
-        select! {
-            recv(gone) -> _ => {},
-            recv(ended) -> _ => {},
-        }
+        // A tick as the lifeline's of a content process, at which the threads are counted.
+        let tick = LifelineTimes::default().tick;
+        wait_within_thread_limit(&process, tick, |tick| {
+            select! {
+                recv(gone) -> _ => true,
+                recv(ended) -> _ => true,
+                default(tick) => false,
+            }
+        });
     }
     process.kill();
 }
