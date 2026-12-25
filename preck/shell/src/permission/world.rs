@@ -425,6 +425,9 @@ struct Store {
     taken_back: BTreeMap<(String, Kind), Date>,
     /// Memory: what was answered in private windows (rule PA9).
     private_kept: BTreeMap<(String, Kind), Entry>,
+    /// Memory: how often a question was closed without an answer, for private or not, host,
+    /// kind (rule PG7).
+    dismissals: BTreeMap<(bool, String, Kind), u32>,
 }
 
 /// The tabs, the answers and the clocks.
@@ -441,9 +444,6 @@ pub struct World {
     /// Memory: "Allow this time", for a tab, a host and a kind (rule PA4), with the source that
     /// the position came from when it was given (rule LO5).
     once: BTreeMap<(TabId, String, Kind), Source>,
-    /// Memory: how often a question was closed without an answer, for private or not, host,
-    /// kind (rule PG7).
-    dismissals: BTreeMap<(bool, String, Kind), u32>,
     tabs: BTreeMap<TabId, Tab>,
     /// The place that the person chose, as the question shows it (rule LQ1): one for every tab.
     place: Option<String>,
@@ -466,7 +466,6 @@ impl World {
             no_ask: BTreeSet::new(),
             answers: Kept::default(),
             once: BTreeMap::new(),
-            dismissals: BTreeMap::new(),
             tabs: BTreeMap::new(),
             place: None,
             source: Source::Place,
@@ -622,7 +621,11 @@ impl World {
         // Rule PA9: the last private window takes the private answers with it.
         if tab.page.private && !self.tabs.values().any(|other| other.page.private) {
             self.answers.0.borrow_mut().private_kept.clear();
-            self.dismissals.retain(|(private, _, _), _| !private);
+            self.answers
+                .0
+                .borrow_mut()
+                .dismissals
+                .retain(|(private, _, _), _| !private);
         }
     }
 
@@ -632,7 +635,7 @@ impl World {
         self.tabs.clear();
         self.once.clear();
         self.answers.0.borrow_mut().private_kept.clear();
-        self.dismissals.clear();
+        self.answers.0.borrow_mut().dismissals.clear();
         self.now = 0;
         self.take_back();
     }
@@ -901,7 +904,10 @@ impl World {
         let private = tab.page.private;
         let host = tab.page.host.clone();
         if open.iter().any(|kind| {
-            self.dismissals
+            self.answers
+                .0
+                .borrow()
+                .dismissals
                 .get(&(private, host.clone(), *kind))
                 .copied()
                 .unwrap_or(0) >=
@@ -1026,7 +1032,11 @@ impl World {
             {
                 self.changed = true;
             }
-            self.dismissals.remove(&(private, host.clone(), *kind));
+            self.answers
+                .0
+                .borrow_mut()
+                .dismissals
+                .remove(&(private, host.clone(), *kind));
         }
         let tab = self.tabs.get_mut(&id)?;
         let next = World::next_question(tab);
@@ -1044,6 +1054,9 @@ impl World {
             tab.closed_here.insert(*kind);
             tab.asked.insert(*kind);
             *self
+                .answers
+                .0
+                .borrow_mut()
                 .dismissals
                 .entry((private, host.clone(), *kind))
                 .or_insert(0) += 1;

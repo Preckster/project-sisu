@@ -118,6 +118,7 @@ mod tests {
     use super::*;
     use crate::bookmarks::page::Stop;
     use crate::download::{Entry, State as DownloadState};
+    use crate::permission::world::GUARD_MS;
     use crate::permission::{Feature, Kind, Remembered};
     use crate::settings::profile::change;
     use crate::tab::Visited;
@@ -197,6 +198,9 @@ mod tests {
         let _ = a.permissions.request(Feature::Geolocation);
         assert!(a.permissions.question().is_some());
         assert!(b.permissions.question().is_none());
+        // Past the half second in which a press is dropped (rule PQ10).
+        a.permissions.hold_clock();
+        a.permissions.release_clock(GUARD_MS);
         let _ = a.permissions.press(PermissionAnswer::Block);
         a.keep_permissions();
         assert_eq!(
@@ -207,6 +211,23 @@ mod tests {
         b.keep_permissions();
         assert_eq!(a.permissions.remembered(Kind::Location), None);
         assert!(a.loaded.borrow().profile.lists.answers.is_empty());
+
+        // A question that was closed three times in one is not asked again in the other.
+        let _ = a.permissions.show(Some(OTHER));
+        a.permissions.click_on_page();
+        for _ in 0..3 {
+            // Another host and back: a new document, which may ask again.
+            let _ = a.permissions.show(Some("https://example.net/"));
+            let _ = a.permissions.show(Some(OTHER));
+            a.permissions.click_on_page();
+            let _ = a.permissions.request(Feature::Geolocation);
+            assert!(a.permissions.question().is_some());
+            let _ = a.permissions.dismiss();
+        }
+        let _ = b.permissions.show(Some(OTHER));
+        b.permissions.click_on_page();
+        let _ = b.permissions.request(Feature::Geolocation);
+        assert!(b.permissions.question().is_none());
 
         // A site where blocking is off.
         let off = BTreeSet::from(["example.org".to_owned()]);
