@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The page test of the picture clock in the engine (issue #1224): the page hears what waits of
-//! the pointer before a button is pressed and before another tab comes to the front, a hidden
+//! the pointer before a button is pressed and before another tab comes to the front, a minimised
 //! window is given no picture and its animations stand, and both go on when it is shown. A server
 //! on the loopback address serves one page, which notes what it is told. The test says what the
 //! screen is, so it needs no display.
@@ -231,7 +231,7 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
         "the tab that was left: {said:?}"
     );
 
-    // Hidden: a picture that the engine has ready is not taken, and the animation stands.
+    // Minimised: a picture that the engine has ready is not taken, and the animation stands.
     assert!(takes_a_frame(&engine), "no picture of the tab");
     leave_a_frame(&engine);
     screen.hidden.store(true, Ordering::SeqCst);
@@ -239,8 +239,11 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
         engine.take_frame().is_none(),
         "a picture of a hidden window"
     );
+    // The window then hides the page too, as here. Without that the script thread's own timer
+    // goes on running the animation, though nothing is drawn.
+    engine.set_minimised(true);
     spin_for(&engine, Duration::from_millis(200));
-    // As above, the question gives one picture.
+    // As above, the question may give one picture.
     let stood = pictures(&engine);
     spin_for(&engine, Duration::from_secs(1));
     assert!(pictures(&engine) <= stood + 1, "pictures while hidden");
@@ -251,6 +254,7 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
 
     // Shown: both go on.
     screen.hidden.store(false, Ordering::SeqCst);
+    engine.set_minimised(false);
     assert!(takes_a_frame(&engine), "no picture after it was shown");
     spin_for(&engine, Duration::from_secs(1));
     // More than the questions alone give.

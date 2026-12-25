@@ -648,7 +648,7 @@ One clock starts the pictures (issue #1224): the engine is given it as its `Refr
 | Linux with X11 | `RandR`'s mode of the screen under the middle of the window, the same way | A timer at that rate, which is not in step with the screen |
 | Linux with Wayland, and others | Not asked: 120 a second, as before | A timer |
 
-- **A minimised or hidden window** is given no picture: what the engine asked for is held until the window is shown again, so animations stand and nothing is drawn. On Wayland the window cannot tell, and goes on drawing.
+- **A minimised or hidden window** is given no picture: what the engine asked for is held until the window is shown again, so nothing is drawn. A minimised window also hides the page that is shown (issue #990), and its animations stand; where the clock alone sees that the window is not shown, the page's script goes on at about 30 pictures a second, none of them drawn. On Wayland the window cannot tell, and goes on drawing.
 - **The pointer and the wheel** are taken together for each picture (`pace::Gather`). The first of a picture goes to the page at once; what follows it before the next picture is kept, and then given as one: the newest place of the pointer, and the sum of the wheel's turns. A button, a key, the input method or another tab first gives the page what waits.
 - **Not looked at:** a window that other windows cover entirely is drawn as if it were seen.
 
