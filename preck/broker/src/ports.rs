@@ -8,9 +8,10 @@
 //!
 //! The constellation keeps the messages for such a port until the port arrives, which a process
 //! that was taken over need never let happen. So each message that is kept is counted against the
-//! process that keeps the port on its way (the one that posted it, if that is not known): one of [`MOST_WAITING_PORT_MESSAGES`], its bytes of
-//! [`MOST_WAITING_PORT_BYTES`], and one descriptor of the [`crate::DescriptorBudget`] for each
-//! piece of shared memory in it (a picture). A message that does not fit is refused.
+//! process that keeps the port on its way (the one that posted it, if that is not known): one of
+//! [`MOST_WAITING_PORT_MESSAGES`], its bytes of [`MOST_WAITING_PORT_BYTES`], and one descriptor
+//! of the [`crate::DescriptorBudget`] for each piece of shared memory in it (a picture). A message
+//! that does not fit is refused.
 //!
 //! The messages of an honest page wait too: those to a worker or a frame that has not yet taken
 //! its port, for as long as its script takes to load.

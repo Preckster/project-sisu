@@ -25,15 +25,16 @@ use crate::spin_for_at_most;
 tests![
     test_a_port_that_another_site_keeps_on_its_way,
     test_a_port_that_another_site_keeps_on_its_way_after_its_page_closed,
+    test_a_port_that_another_site_takes_and_later_keeps_on_its_way,
 ];
 
 /// The page gives a port to a frame of another site, which sends it on to a worker that does not
-/// take it. The page posts more into it than one process may have waiting, then sends 100
+/// take it: in the task in which it got the port, or with `?later` after it has taken it. The page posts more into it than one process may have waiting, then sends 100
 /// messages through a second port to a worker of its own. With `?closed` it removes the frame
 /// before it posts: the port stays on its way, and no page of the other site is left.
 const PAGE: &str = r#"<!doctype html><title>starting</title><body><script>
     const frame = document.createElement("iframe");
-    frame.src = `http://127.0.0.1:${location.port}/frame.html`;
+    frame.src = `http://127.0.0.1:${location.port}/frame.html${location.search}`;
     const kept = new MessageChannel();
     frame.onload = () => frame.contentWindow.postMessage(null, "*", [kept.port2]);
     document.body.appendChild(frame);
@@ -57,8 +58,13 @@ const PAGE: &str = r#"<!doctype html><title>starting</title><body><script>
 
 const FRAME: &str = r#"<!doctype html><script>
     onmessage = event => {
-        new Worker("worker.js?never").postMessage(null, [event.ports[0]]);
-        parent.postMessage("sent on", "*");
+        const port = event.ports[0];
+        const send_on = () => {
+            new Worker("worker.js?never").postMessage(null, [port]);
+            parent.postMessage("sent on", "*");
+        };
+        if (location.search == "?later") setTimeout(send_on, 500);
+        else send_on();
     };
     </script>"#;
 
@@ -91,6 +97,10 @@ fn test_a_port_that_another_site_keeps_on_its_way() {
 
 fn test_a_port_that_another_site_keeps_on_its_way_after_its_page_closed() {
     keeps_on_its_way(Some("closed"));
+}
+
+fn test_a_port_that_another_site_takes_and_later_keeps_on_its_way() {
+    keeps_on_its_way(Some("later"));
 }
 
 fn keeps_on_its_way(query: Option<&str>) {

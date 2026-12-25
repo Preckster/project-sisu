@@ -3667,7 +3667,11 @@ where
                     // containing the buffer we previously sent.
                     info.state = TransferState::CompletionFailed(PortBacklog::default());
                 },
-                _ => return warn!("Unexpected messageport shipped received"),
+                // Sent on again by one that was still to take it: a page may do so in the
+                // task in which it got the port. What waits stays; who keeps it changes.
+                TransferState::TransferInProgress(_) |
+                TransferState::CompletionFailed(_) |
+                TransferState::CompletionRequested(..) => {},
             }
             info.sent_off_by = sent_off_by;
             info.keeper = keeper;
