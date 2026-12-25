@@ -50,6 +50,7 @@ mod multiprocess {
     pub(crate) mod form_resubmission;
     pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
+    pub(crate) mod history_of_replaced_page;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
     pub(crate) mod large_glyphs;
