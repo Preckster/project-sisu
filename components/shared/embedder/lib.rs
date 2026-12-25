@@ -34,7 +34,7 @@ use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
-    GenericCallback, GenericSender, GenericSharedMemory, SendResult,
+    GenericCallback, GenericSender, GenericSharedMemory, SendError, SendResult,
 };
 use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
@@ -561,6 +561,9 @@ pub enum EmbedderMsg {
     GetScreenMetrics(WebViewId, GenericSender<ScreenMetrics>),
     /// Entered or exited fullscreen.
     NotifyFullscreenStateChanged(WebViewId, bool),
+    /// The page of the `WebView` is another document than before. Said once for each, also where
+    /// the load status stays as it was. The [`PipelineId`] is that of the new top-level document.
+    NotifyNewDocument(WebViewId, PipelineId),
     /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where the status
     /// must not end a reload that has been asked for meanwhile: a page that has become the page
     /// of the `WebView` again only repeats its status, and the page shown for a crash is not
@@ -786,6 +789,8 @@ pub struct WebResourceRequest {
     /// The tab that the request is for, also when that tab has been closed meanwhile. `None`
     /// for a request that belongs to no tab.
     pub webview_id: Option<WebViewId>,
+    /// The document that the request is of: the page's, or a frame's.
+    pub pipeline_id: Option<PipelineId>,
     #[serde(
         deserialize_with = "::hyper_serde::deserialize",
         serialize_with = "::hyper_serde::serialize"
@@ -1258,7 +1263,7 @@ impl Display for FocusSequenceNumber {
 
 /// An identifier for a particular JavaScript evaluation that is used to track the
 /// evaluation from the embedding layer to the script layer and then back.
-#[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct JavaScriptEvaluationId(pub usize);
 
 /// A JavaScript value produced by evaluation of a script.
@@ -1382,7 +1387,7 @@ impl ScriptToEmbedderChan {
         waker: Box<dyn EventLoopWaker>,
         scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
-    ) -> ScriptToEmbedderChan {
+    ) -> Result<ScriptToEmbedderChan, SendError> {
         let embedder_callback = GenericCallback::new_read_on_thread(
             "Gate:embedder".to_owned(),
             scope,
@@ -1400,9 +1405,13 @@ impl ScriptToEmbedderChan {
                 let _ = embedder_chan.send(msg);
                 waker.wake();
             },
-        )
-        .expect("Failed to create channel");
-        ScriptToEmbedderChan(embedder_callback)
+        )?;
+        Ok(ScriptToEmbedderChan(embedder_callback))
+    }
+
+    /// A channel that leads nowhere: see [`GenericCallback::dead`].
+    pub fn dead() -> ScriptToEmbedderChan {
+        ScriptToEmbedderChan(GenericCallback::dead())
     }
 
     /// Send a message to and wake the Embedder

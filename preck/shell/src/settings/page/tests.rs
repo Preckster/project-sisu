@@ -780,6 +780,53 @@ fn a_private_window_has_the_same_setting() {
     ));
 }
 
+#[test]
+fn a_server_typed_with_its_port_fills_both_fields() {
+    let profile = fresh().with_own(&[
+        (proxy::CHOICE, proxy::MANUAL),
+        (proxy::SERVER, "http://old.example:80"),
+    ]);
+    let mut p = page(profile, OpenAt::Proxy);
+    p.focus = Stop::Field(ServerField::Host);
+    p.type_server("proxy.example:3128");
+    p.take_draft();
+    assert_eq!(p.server_text(ServerField::Host), "proxy.example");
+    assert_eq!(p.server_text(ServerField::Port), "3128");
+    // A server typed alone leaves the port as it is.
+    p.type_server("other.example");
+    p.take_draft();
+    assert_eq!(p.server_text(ServerField::Host), "other.example");
+    assert_eq!(p.server_text(ServerField::Port), "3128");
+}
+
+#[test]
+fn with_one_kind_of_address_served_the_system_s_proxy_says_which() {
+    for (only, other) in [("http:", "https:"), ("https:", "http:")] {
+        let mut context = Context::model();
+        context.system.named = Some(proxy::Named {
+            servers: vec!["proxy.example:3128".to_owned()],
+            unusable: true,
+            star: false,
+            only: Some(only),
+        });
+        let profile = fresh().with_own(&[(proxy::CHOICE, proxy::SYSTEM)]);
+        let p = Page::open(
+            context,
+            Keymap::model(),
+            profile,
+            Facts::default(),
+            OpenAt::Proxy,
+        );
+        let lines = p.lines_of(thing(proxy::CHOICE));
+        let says = format!(
+            "Your system's proxy proxy.example:3128 can be used only for {only} addresses. \
+             Nothing is sent to {other} addresses, so those pages will not load."
+        );
+        assert!(lines.contains(&says), "{lines:?}");
+        assert!(!lines.iter().any(|line| line == words::SYSTEM_UNREADABLE));
+    }
+}
+
 /// The two states in which the value of the proxy in force is not one of the list: a settings
 /// file that could not be read, and on Windows a stored "the system's" with no variable.
 fn proxy_not_in_the_list() -> [Page; 2] {

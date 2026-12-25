@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, mem, str};
 
 use base64::Engine as _;
@@ -38,7 +38,7 @@ use net_traits::{
 };
 use parking_lot::Mutex;
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::CallbackSetter;
@@ -100,15 +100,69 @@ pub struct InFlightKeepAliveRecord {
     pub(crate) keep_alive_body_length: u64,
 }
 
-/// How many pages that have gone are remembered for requests of theirs that arrive late.
+/// The record of a `keepalive` request that is under way. To drop it is to set the done flag
+/// (<https://fetch.spec.whatwg.org/#done-flag>): the record goes.
+pub(crate) struct TrackedKeepAlive {
+    records: SharedInflightKeepAliveRecords,
+    page: PipelineId,
+    request_id: RequestId,
+    length: u64,
+}
+
+impl Drop for TrackedKeepAlive {
+    fn drop(&mut self) {
+        self.records
+            .lock()
+            .done(self.page, self.request_id, self.length);
+    }
+}
+
+/// Steps 15.1 and 15.2 of <https://fetch.spec.whatwg.org/#concept-fetch>: append a record of a
+/// `keepalive` request to the fetch group of its page. The standard does this for subresource
+/// requests only. Here it is every such request with a page, so that none is left out of the
+/// 64 KiB, or goes on without a time limit after its page: a split browser's first process does
+/// not say what kind a request is that follows a redirect.
+pub(crate) fn track_keep_alive_request(
+    request: &Request,
+    context: &FetchContext,
+) -> Option<TrackedKeepAlive> {
+    if !request.keep_alive {
+        return None;
+    }
+    let tracked = TrackedKeepAlive {
+        records: context.in_flight_keep_alive_records.clone(),
+        page: request.pipeline_id?,
+        request_id: request.id,
+        length: request.keep_alive_body_length(),
+    };
+    tracked.records.lock().add(
+        tracked.page,
+        InFlightKeepAliveRecord {
+            request_id: tracked.request_id,
+            keep_alive_body_length: tracked.length,
+        },
+        context.cancellation_listener.clone(),
+    );
+    Some(tracked)
+}
+
+/// How many pages that have gone are remembered for requests of theirs that arrive late. The
+/// records of `keepalive` requests remember at least as many (see [`GONE_PAGES_KEPT_FOR`]).
 pub(crate) const MOST_GONE_PAGES: usize = 1024;
+
+/// How long a page that has gone is remembered, however many go after it: longer than the first
+/// process of a split browser takes a request for it (`preck-broker`'s `RELEASED_GRACE`), and
+/// the request's way here.
+const GONE_PAGES_KEPT_FOR: Duration = Duration::from_secs(60);
 
 /// The `keepalive` requests that are under way, and the pages that are gone: such a request
 /// goes on without its page, for `network_keepalive_time_after_page_ms` at most.
 #[derive(Default)]
 pub struct InFlightKeepAliveRecords {
     of_page: FxHashMap<PipelineId, Vec<(InFlightKeepAliveRecord, Arc<CancellationListener>)>>,
-    gone: VecDeque<PipelineId>,
+    gone: FxHashSet<PipelineId>,
+    /// The same pages in the order in which they went, with the time.
+    gone_since: VecDeque<(Instant, PipelineId)>,
 }
 
 impl InFlightKeepAliveRecords {
@@ -128,9 +182,15 @@ impl InFlightKeepAliveRecords {
             .push((record, listener));
     }
 
-    fn done(&mut self, page: PipelineId, request_id: RequestId) {
+    /// One record goes: the process of a page writes the number of a request, and may give it to
+    /// several, so the number and the length together say which.
+    fn done(&mut self, page: PipelineId, request_id: RequestId, length: u64) {
         if let Some(records) = self.of_page.get_mut(&page) {
-            records.retain(|(record, _)| record.request_id != request_id);
+            if let Some(position) = records.iter().position(|(record, _)| {
+                record.request_id == request_id && record.keep_alive_body_length == length
+            }) {
+                records.swap_remove(position);
+            }
             if records.is_empty() {
                 self.of_page.remove(&page);
             }
@@ -149,12 +209,41 @@ impl InFlightKeepAliveRecords {
             .map(|(record, _)| record)
     }
 
+    /// The bytes of the requests of `page` that are under way, but for one with this number and
+    /// this length, which is the request that asks.
+    pub(crate) fn bytes_of_the_others(
+        &self,
+        page: PipelineId,
+        request_id: RequestId,
+        length: u64,
+    ) -> u64 {
+        let mut asking_is_left_out = false;
+        self.of_page(page)
+            .filter(|record| {
+                let asks = !asking_is_left_out &&
+                    record.request_id == request_id &&
+                    record.keep_alive_body_length == length;
+                asking_is_left_out |= asks;
+                !asks
+            })
+            .fold(0, |sum, record| {
+                sum.saturating_add(record.keep_alive_body_length)
+            })
+    }
+
     /// The page is gone: the time limit of its requests starts now.
     pub(crate) fn page_gone(&mut self, page: PipelineId) {
-        if self.gone.len() == MOST_GONE_PAGES {
-            self.gone.pop_front();
+        let now = Instant::now();
+        while self.gone_since.len() >= MOST_GONE_PAGES &&
+            let Some(&(since, oldest)) = self.gone_since.front() &&
+            now.duration_since(since) >= GONE_PAGES_KEPT_FOR
+        {
+            self.gone_since.pop_front();
+            self.gone.remove(&oldest);
         }
-        self.gone.push_back(page);
+        if self.gone.insert(page) {
+            self.gone_since.push_back((now, page));
+        }
         if let Some(records) = self.of_page.get(&page) {
             give_up_after_the_limit(
                 records
@@ -427,27 +516,8 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
     // internal priority to an implementation-defined object.
     // TODO: figure out what a Priority object is.
 
-    // Step 15. If request is a subresource request:
-    //
-    // We only check for keep-alive requests here, since that's currently the only usage
-    let should_track_in_flight_record = request.keep_alive && request.is_subresource_request();
-    let pipeline_id = request.pipeline_id;
-
-    if should_track_in_flight_record {
-        // Step 15.1. Let record be a new fetch record whose request is request
-        // and controller is fetchParams’s controller.
-        let record = InFlightKeepAliveRecord {
-            request_id: request.id,
-            keep_alive_body_length: request.keep_alive_body_length(),
-        };
-        // Step 15.2. Append record to request’s client’s fetch group’s fetch records.
-        context.in_flight_keep_alive_records.lock().add(
-            pipeline_id.expect("Must always set a pipeline ID for keep-alive requests"),
-            record,
-            context.cancellation_listener.clone(),
-        );
-    };
-    let request_id = request.id;
+    // Step 15. If request is a subresource request: append its fetch record.
+    let record = track_keep_alive_request(request, context);
 
     // Step 17: Run main fetch given fetchParams.
     let response = main_fetch(&mut fetch_params, false, target, &mut None, context).await;
@@ -456,13 +526,7 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
         request_body_stream_closer.disarm();
     }
 
-    // Mimics <https://fetch.spec.whatwg.org/#done-flag>
-    if should_track_in_flight_record {
-        context.in_flight_keep_alive_records.lock().done(
-            pipeline_id.expect("Must always set a pipeline ID for keep-alive requests"),
-            request_id,
-        );
-    }
+    drop(record);
 
     // Step 18: Return fetchParams’s controller.
     // TODO: We don't implement fetchParams as defined in the spec
