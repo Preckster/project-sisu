@@ -69,6 +69,8 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 
 **What is drawn and dropped is drawn again.** On Back a page marks all of itself as changed, so it sends a new list. One thing had to change in the page for that: it waits, before it draws again, until painting says that the pictures of its canvases are there, and nobody says so if `DelayNewFrameForCanvas` was dropped. It no longer waits for that after Back (`Document::set_activity`).
 
+**A screenshot does not wait for what is dropped** (#1395). Painting takes one once it has, from each page, the epoch that the page said it was ready at. A frame that navigates after it said so has its `UpdateEpoch` dropped here, and painting waited for it for good. Now painting remembers which pipelines its frame tree has dropped or are closing, and if one of those is behind, it asks the pages of the web view again (`components/paint/screenshot.rs`).
+
 A frame without an address has its document at once, and its process makes it as fully active. If a page makes such a frame while it is left (in `pagehide`), the constellation has already told the page that it is not active, and until #802 nobody told the frame. So Back was no change for it, and it did not draw again what had been dropped. Now the constellation tells it when it hears of the frame (`handle_script_new_iframe`).
 
 By reading, one gap is left: a frame that becomes ready in the moment in which the person goes back can have its first list dropped, and is empty until something in it changes.
