@@ -206,6 +206,10 @@ pub(crate) struct UserMicrotask {
 
 impl MicrotaskRunnable for UserMicrotask {
     fn handler(&self, cx: &mut JSContext) {
+        // A chain of these must not outlast the time of a closed tab (issue #1391).
+        if ScriptThread::last_handlers_are_over() {
+            return;
+        }
         let mut realm = enter_auto_realm(cx, &*self.global);
         let cx = &mut realm;
         let _ = self
@@ -278,6 +282,13 @@ pub(crate) fn job_queue_microtask_checkpoint(
                 )
             });
             task.handler(cx);
+            continue;
+        }
+
+        // The last handlers of a closed tab have had their time: their promise jobs are
+        // dropped, or a chain of them would never end (issue #1391). Ours, above, still run:
+        // some of them serve the other pages of the thread too.
+        if ScriptThread::last_handlers_are_over() {
             continue;
         }
 
