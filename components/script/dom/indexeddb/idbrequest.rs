@@ -11,12 +11,13 @@ use js::context::JSContext;
 use js::conversions::ToJSValConvertible;
 use js::jsapi::Heap;
 use js::jsval::{DoubleValue, JSVal, NullValue, ObjectValue, UndefinedValue};
-use js::rust::wrappers2::JS_ClearPendingException;
 use js::rust::{HandleValue, MutableHandleValue};
 use profile_traits::generic_callback::GenericCallback;
+use script_bindings::js::JS_ClearPendingException;
 use script_bindings::reflector::{DomObject, reflect_dom_object};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericSend, SendError};
+use servo_constellation_traits::StructuredSerializedData;
 use storage_traits::indexeddb::{
     AsyncOperation, AsyncReadOnlyOperation, BackendError, BackendResult, IndexedDBKeyType,
     IndexedDBRecord, IndexedDBThreadMsg, IndexedDBTxnMode, PutItemResult, SyncOperation,
@@ -53,13 +54,20 @@ pub(crate) fn read_record_value(
     stored: &[u8],
     value: MutableHandleValue,
 ) -> Fallible<()> {
-    let data = postcard::from_bytes(stored).map_err(|_| Error::NotReadable(None))?;
+    let data: StructuredSerializedData =
+        postcard::from_bytes(stored).map_err(|_| Error::NotReadable(None))?;
+    // A value is stored without a transfer list, so a record that carries transferred objects is
+    // not one that was stored here.
+    if data.ports.is_some() ||
+        data.transform_streams.is_some() ||
+        data.transferred_image_bitmaps.is_some() ||
+        data.offscreen_canvases.is_some()
+    {
+        return Err(Error::NotReadable(None));
+    }
     if structuredclone::read(cx, global, data, value).is_err() {
         // The request gets the error, not the script that happens to run next.
-        #[expect(unsafe_code)]
-        unsafe {
-            JS_ClearPendingException(cx)
-        };
+        JS_ClearPendingException(cx);
         return Err(Error::NotReadable(None));
     }
     Ok(())

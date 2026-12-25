@@ -167,8 +167,19 @@ async function storeToDamage() {
     await done(values(db, 'readwrite').put(bitmap, '3 pixels past the end'));
     await done(values(db, 'readwrite').put('long '.repeat(40), '4 engine bytes cut short'));
     await done(values(db, 'readwrite').put(whole.blob, '5 a blob made a slice'));
+    for (const key of TRANSFERRED) {
+        await done(values(db, 'readwrite').put('text', key));
+    }
     db.close();
 }
+
+// Records that get a kind of transferred object, which no stored value has.
+const TRANSFERRED = [
+    '6 with a port',
+    '7 with a transferred bitmap',
+    '8 with offscreen canvases',
+    '9 with transform streams',
+];
 
 async function readDamaged() {
     // An error of reading belongs to its request: the page's scripts do not get it.
@@ -181,6 +192,7 @@ async function readDamaged() {
         '3 pixels past the end',
         '4 engine bytes cut short',
         '5 a blob made a slice',
+        ...TRANSFERRED,
     ]) {
         for (const [how, reading] of [
             ['get', () => done(values(db).get(key))],
@@ -337,6 +349,10 @@ fn damage_records(storage: &Path) {
         past_the_end,
         engine_bytes,
         slice,
+        port,
+        transferred_bitmap,
+        offscreen_canvases,
+        transform_streams,
     ] = records.as_slice()
     else {
         panic!("{} records", records.len());
@@ -387,6 +403,31 @@ fn damage_records(storage: &Path) {
     let mut cut = engine_part(data);
     cut.truncate(cut.len() - 16);
     write(key, &without_any_object(cut));
+
+    // A record that reads well, but for one of the 16 places, which is filled.
+    let with_object = |data: &[u8], place: usize, filled: &[u8]| {
+        let mut record = without_any_object(engine_part(data));
+        let start = record.len() - 16 + place;
+        record.splice(start..start + 1, filled.iter().copied());
+        record
+    };
+    // A map of one port, under the number (1, 1): detached, not entangled, without messages.
+    let (key, data) = port;
+    write(key, &with_object(data, 9, &[1, 1, 1, 1, 0, 0, 0, 1, 1]));
+    // The map of the bitmaps of a stored bitmap, which is in the 12th place, as transferred ones.
+    let (_, data) = past_the_end;
+    // Without its objects, the record is the engine bytes and then 16 zeros.
+    let engine_length = without_any_object(engine_part(data)).len() - 16;
+    let after_engine_bytes = &data[engine_length..];
+    let bitmaps = &after_engine_bytes[11..after_engine_bytes.len() - 4];
+    assert_eq!(bitmaps.first(), Some(&1), "a map of bitmaps");
+    let (key, data) = transferred_bitmap;
+    write(key, &with_object(data, 12, bitmaps));
+    // Empty maps of the other two kinds.
+    let (key, data) = offscreen_canvases;
+    write(key, &with_object(data, 13, &[1, 0]));
+    let (key, data) = transform_streams;
+    write(key, &with_object(data, 10, &[1, 0]));
 
     // The bitmap is 2 by 1 with 8 bytes of memory, of which its range is all.
     let (key, data) = past_the_end;
