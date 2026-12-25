@@ -230,11 +230,10 @@ fn handle_in(
     }
 }
 
-/// A navigation with a body that another process wrote names that process for what cannot be read.
-/// With the mark that keeps the answer for the Cache API it names the asking process, in whose
-/// group of the router the answer's handles then are. The preference has to be on, or the gate
-/// takes the mark off.
-fn the_mark_for_the_cache_api_names_the_asking_process() {
+/// A navigation with a body that another process wrote names that process for what cannot be read,
+/// also when it asks for its answer to be kept for the Cache API: the gate takes that mark off
+/// every request, with the preference on too.
+fn the_mark_for_the_cache_api_is_taken_off_a_navigation() {
     let page = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     for marked in [false, true] {
         let asking = ProcessRecord::quiet("asks");
@@ -263,12 +262,12 @@ fn the_mark_for_the_cache_api_names_the_asking_process() {
         let Some(CoreResourceMsg::Fetch(passed, _)) = resource::rule(&asking, message) else {
             panic!("the navigation passes: {:?}", asking.refusals());
         };
-        assert_eq!(passed.retain_response_for_cache, marked);
+        assert!(!passed.retain_response_for_cache, "marked: {marked}");
 
         passed.unreadable_report.tell("not a message");
         assert_eq!(
             (asking.refused(), writer.refused()),
-            if marked { (1, 0) } else { (0, 1) },
+            (0, 1),
             "marked: {marked}"
         );
     }
@@ -417,7 +416,7 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     let mut preferences = servo_config::prefs::get().clone();
     preferences.dom_serviceworker_enabled = true;
     servo_config::prefs::set(preferences);
-    the_mark_for_the_cache_api_names_the_asking_process();
+    the_mark_for_the_cache_api_is_taken_off_a_navigation();
     a_carried_body_is_asked_of_its_writer();
     let honest = ProcessRecord::quiet("honest");
     let hostile = ProcessRecord::quiet("leaves messages unfinished");

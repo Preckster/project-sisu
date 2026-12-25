@@ -253,6 +253,7 @@ impl EventLoop {
 
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
+            is_private,
             script_to_constellation_sender,
             script_to_embedder_sender,
             namespace_request_sender,
