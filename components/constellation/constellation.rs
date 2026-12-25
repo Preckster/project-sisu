@@ -658,6 +658,11 @@ pub struct Constellation<STF, SWF> {
     /// was asked before they stopped, so it is not loaded.
     stopping: FxHashSet<PipelineId>,
 
+    /// The scripts that the embedder has sent to a page and that are not answered, and the page
+    /// that was asked. A page that goes answers none (its process may have ended with the script
+    /// still waiting in it), so this answers for it (issue #1375).
+    pending_javascript_evaluations: FxHashMap<JavaScriptEvaluationId, PipelineId>,
+
     /// Bitmask which indicates which combination of mouse buttons are
     /// currently being pressed.
     pressed_mouse_buttons: MouseButtons,
@@ -978,6 +983,7 @@ where
                     last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
                     stopping: Default::default(),
+                    pending_javascript_evaluations: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
@@ -2154,16 +2160,35 @@ where
             return;
         };
 
+        let pipeline_id = pipeline.id;
         if pipeline
             .event_loop
             .send(ScriptThreadMessage::EvaluateJavaScript(
                 webview_id,
-                pipeline.id,
+                pipeline_id,
                 evaluation_id,
                 script,
             ))
             .is_err()
         {
+            self.handle_finish_javascript_evaluation(
+                evaluation_id,
+                Err(JavaScriptEvaluationError::InternalError),
+            );
+        } else {
+            self.pending_javascript_evaluations
+                .insert(evaluation_id, pipeline_id);
+        }
+    }
+
+    /// Answers the scripts that the page `pipeline_id`, which is gone, has not answered.
+    fn fail_javascript_evaluations(&mut self, pipeline_id: PipelineId) {
+        let unanswered: Vec<_> = self
+            .pending_javascript_evaluations
+            .extract_if(|_, asked| *asked == pipeline_id)
+            .map(|(evaluation_id, _)| evaluation_id)
+            .collect();
+        for evaluation_id in unanswered {
             self.handle_finish_javascript_evaluation(
                 evaluation_id,
                 Err(JavaScriptEvaluationError::InternalError),
@@ -2719,7 +2744,14 @@ where
                     .send(mem::ProfilerMsg::Report(sender));
             },
             ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
-                self.handle_finish_javascript_evaluation(evaluation_id, result)
+                // Only the page that was asked answers, and only once: the embedder has no
+                // second place for an answer.
+                if self.pending_javascript_evaluations.get(&evaluation_id) ==
+                    Some(&source_pipeline_id)
+                {
+                    self.pending_javascript_evaluations.remove(&evaluation_id);
+                    self.handle_finish_javascript_evaluation(evaluation_id, result)
+                }
             },
             ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) &&
@@ -4254,6 +4286,7 @@ where
             return;
         };
 
+        self.fail_javascript_evaluations(pipeline_id);
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
         // The network keeps the answers of the page's preloads; no request will use them now.
@@ -8223,10 +8256,20 @@ where
         browsing_context_id: BrowsingContextId,
         cmd: WebDriverScriptCommand,
     ) {
-        let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+        let pipeline_id = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .map(|browsing_context| browsing_context.pipeline_id)
+            .filter(|pipeline_id| self.pipelines.contains_key(pipeline_id));
+        let Some(pipeline_id) = pipeline_id else {
+            // The embedder may hold a clone of the sender, so dropping the command does not
+            // close the channel: a script has to be answered. This happens between the loss of
+            // a page's process and the crash page.
+            if let WebDriverScriptCommand::ExecuteScriptWithCallback(_, sender) = cmd {
+                let _ = sender.send(Err(JavaScriptEvaluationError::InternalError));
+            }
             return warn!("{}: Browsing context is not ready", browsing_context_id);
         };
-        let pipeline_id = browsing_context.pipeline_id;
         let control_msg = ScriptThreadMessage::WebDriverScriptCommand(pipeline_id, cmd);
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }
