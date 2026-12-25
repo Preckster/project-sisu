@@ -443,7 +443,13 @@ struct BlankPage {
     /// The history entries that were passed on before the constellation put the page into the
     /// process.
     pushed_urls: Vec<String>,
+    /// Which was noted earlier: the lowest makes room first ([`MOST_BLANK_PAGES`]).
+    noted: u64,
 }
+
+/// How many blank pages a record notes. A process can name pages that the constellation never
+/// makes, which nothing releases.
+pub const MOST_BLANK_PAGES: usize = 1024;
 
 /// How many blank pages, one in the other, are followed up to the one that has an address.
 const MOST_BLANK_PAGES_ABOVE: usize = 32;
@@ -810,6 +816,8 @@ struct Held {
     frames: Frames,
     /// The blank pages that may take their maker's address by `document.open()` (check 15).
     blank_pages: HashMap<PipelineId, BlankPage>,
+    /// How many times a blank page was noted.
+    blank_pages_noted: u64,
     /// How many requests for a bottle have a thread of the first process that waits for the
     /// answer (check 30).
     pending_bottle_requests: usize,
@@ -2277,7 +2285,9 @@ impl ProcessRecord {
     /// `page` is made with `load` and `sandboxing`, in a frame of `maker` or as a window that
     /// `maker` opened. If it begins blank, `maker`'s `document.open()` gives it `maker`'s address,
     /// and no message says so: the record notes who made it (check 15, #1410). Not for a page
-    /// whose origin is sandboxed (nobody is same-origin with it, so nobody can open it).
+    /// whose origin is sandboxed (nobody is same-origin with it, so nobody can open it), and not
+    /// for a `maker` that the record knows nothing of (it has no address to lend). At most
+    /// [`MOST_BLANK_PAGES`] are noted, the oldest making room.
     pub fn note_blank_page(
         &self,
         page: PipelineId,
@@ -2295,6 +2305,20 @@ impl ProcessRecord {
         let LoadOrigin::Script(origin) = &load.load_origin else {
             return;
         };
+        if !held.pipelines.contains_key(&maker) && !held.blank_pages.contains_key(&maker) {
+            return;
+        }
+        if held.blank_pages.len() >= MOST_BLANK_PAGES &&
+            let Some(oldest) = held
+                .blank_pages
+                .iter()
+                .min_by_key(|(_, blank)| blank.noted)
+                .map(|(page, _)| *page)
+        {
+            held.blank_pages.remove(&oldest);
+        }
+        held.blank_pages_noted += 1;
+        let noted = held.blank_pages_noted;
         held.blank_pages.insert(
             page,
             BlankPage {
@@ -2302,51 +2326,42 @@ impl ProcessRecord {
                 origin: origin.immutable().clone(),
                 address: navigation_key(&load.url),
                 pushed_urls: Vec::new(),
+                noted,
             },
         );
     }
 
     /// The addresses of `pipeline`'s page itself. A blank page that the process has just made
     /// has them before the constellation has put it into the process: its script runs on.
-    fn own_addresses(held: &Held, pipeline: PipelineId) -> Vec<&String> {
-        if let Some(info) = held.pipelines.get(&pipeline) {
-            return Self::addresses_of(info).collect();
-        }
-        held.blank_pages
-            .get(&pipeline)
-            .map(|blank| {
-                std::iter::once(&blank.address)
-                    .chain(&blank.pushed_urls)
-                    .collect()
-            })
-            .unwrap_or_default()
+    fn own_addresses(held: &Held, pipeline: PipelineId) -> impl Iterator<Item = &String> {
+        let info = held.pipelines.get(&pipeline);
+        let blank = match info {
+            Some(_) => None,
+            None => held.blank_pages.get(&pipeline),
+        };
+        info.into_iter().flat_map(Self::addresses_of).chain(
+            blank
+                .into_iter()
+                .flat_map(|blank| std::iter::once(&blank.address).chain(&blank.pushed_urls)),
+        )
     }
 
-    /// The addresses that `pipeline`'s page is or was at: its own, and, for a blank page, those
-    /// of the pages above it that are of its origin, which `document.open()` may have given it.
-    /// What is above it, and at which addresses, is the first process's own record.
-    fn addresses_at(held: &Held, pipeline: PipelineId) -> Vec<&String> {
-        let mut found = Self::own_addresses(held, pipeline);
-        let mut origins = Vec::new();
-        let mut page = pipeline;
-        for _ in 0..MOST_BLANK_PAGES_ABOVE {
-            let Some(blank) = held.blank_pages.get(&page) else {
-                break;
-            };
-            origins.push(&blank.origin);
-            page = blank.maker;
-            found.extend(
-                Self::own_addresses(held, page)
-                    .into_iter()
-                    .filter(|address| {
-                        ServoUrl::parse(address).is_ok_and(|url| {
-                            let origin = url.origin();
-                            origins.iter().all(|blank| **blank == origin)
-                        })
-                    }),
-            );
-        }
-        found
+    /// The addresses that `document.open()` may have given `pipeline`'s page, if it is a blank
+    /// page of the origin of `url`: those of the pages above it, up to the first blank one of
+    /// another origin. What is above it, and at which addresses, is the first process's own
+    /// record. The caller takes only addresses of that origin.
+    fn lent_addresses<'a>(
+        held: &'a Held,
+        pipeline: PipelineId,
+        url: &ServoUrl,
+    ) -> impl Iterator<Item = &'a String> {
+        let origin = url.origin();
+        std::iter::successors(held.blank_pages.get(&pipeline), |blank| {
+            held.blank_pages.get(&blank.maker)
+        })
+        .take(MOST_BLANK_PAGES_ABOVE)
+        .take_while(move |blank| blank.origin == origin)
+        .flat_map(|blank| Self::own_addresses(held, blank.maker))
     }
 
     /// Whether `pipeline`'s page may change its history entry to `url` (`PushHistoryState`,
@@ -2360,9 +2375,21 @@ impl ProcessRecord {
     pub fn may_change_history_to(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let held = self.held();
         let key = navigation_key(url);
-        Self::addresses_at(&held, pipeline)
-            .into_iter()
-            .any(|known| *known == key || same_origin_for_history(known, url))
+        // The page's own addresses first: most messages need no others. The lent ones are not
+        // parsed, as there may be thousands: an address begins with its origin as `ServoUrl`
+        // writes it (one with a user name does not, and is lent only as it is).
+        Self::own_addresses(&held, pipeline)
+            .any(|known| *known == key || same_origin_for_history(known, url)) ||
+            {
+                let origin = format!("{}/", url.origin().ascii_serialization());
+                Self::lent_addresses(&held, pipeline, url).any(|known| {
+                    *known == key ||
+                        known
+                            .strip_prefix("blob:")
+                            .unwrap_or(known)
+                            .starts_with(&origin)
+                })
+            }
     }
 
     /// Whether `pipeline`'s page may navigate to the fragment of `url` (`NavigatedToFragment`):
@@ -2370,8 +2397,8 @@ impl ProcessRecord {
     pub fn may_navigate_to_fragment_of(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let key = navigation_key(url);
         let held = self.held();
-        Self::addresses_at(&held, pipeline)
-            .into_iter()
+        Self::own_addresses(&held, pipeline)
+            .chain(Self::lent_addresses(&held, pipeline, url))
             .any(|known| *known == key)
     }
 

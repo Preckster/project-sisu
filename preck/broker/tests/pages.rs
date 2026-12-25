@@ -25,7 +25,8 @@ use paint_api::{
 };
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{
-    MOST_FONT_VARIATIONS, MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE, paint,
+    MOST_BLANK_PAGES, MOST_FONT_VARIATIONS, MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE,
+    paint,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
@@ -2877,6 +2878,32 @@ fn check_15_a_blank_page_that_document_open_gave_its_makers_address_may_say_it()
         .record
         .hold_pipeline(popup, world.webview, &url("about:blank"));
     assert_eq!(replaces(&world, popup, &opened), Ok(()));
+}
+
+#[test]
+fn check_15_a_blank_page_is_noted_only_for_a_maker_that_the_record_knows() {
+    let world = world();
+    let none = SandboxingFlagSet::empty();
+    // The gate passes on a frame whose parent is a number of the process's own that no page has;
+    // the constellation drops it, and nothing would release a note of it.
+    let ghost = pipeline(OWN_NAMESPACE, 9999);
+    let frame = blank_frame(&world, ghost, &own(), "about:blank", none);
+    assert!(goes_to_fragment(&world, frame, "about:blank#a").is_err());
+}
+
+#[test]
+fn check_15_a_record_notes_only_so_many_blank_pages_and_the_oldest_makes_room() {
+    let world = world();
+    let frames: Vec<PipelineId> = (0..=MOST_BLANK_PAGES)
+        .map(|_| {
+            let frame = PipelineId::new();
+            noted_by_the_constellation(&world, world.page, frame, "about:blank");
+            frame
+        })
+        .collect();
+    assert!(replaces(&world, frames[0], &own()).is_err());
+    assert_eq!(replaces(&world, frames[1], &own()), Ok(()));
+    assert_eq!(replaces(&world, frames[MOST_BLANK_PAGES], &own()), Ok(()));
 }
 
 #[test]
