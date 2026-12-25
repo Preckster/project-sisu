@@ -156,6 +156,12 @@ impl History {
         // Steps 5
         let document = self.window.Document();
         let old_url = document.url();
+        // The entry is not one of this document: its address is never put on it, and its state
+        // is not asked for.
+        if !old_url.can_be_rewritten_to(&url) {
+            warn!("Ignoring a history entry that is not of this document");
+            return;
+        }
         document.set_url(url.clone());
 
         // Step 6
@@ -257,7 +263,7 @@ impl History {
 
                 // Step 6.3 If document cannot have its URL rewritten to newURL,
                 // then throw a "SecurityError" DOMException.
-                if !Self::can_have_url_rewritten(&document_url, &url) {
+                if !document_url.can_be_rewritten_to(&url) {
                     return Err(Error::Security(Some(
                         "Document cannot have URL rewritten".into(),
                     )));
@@ -273,7 +279,11 @@ impl History {
             PushOrReplace::Push => {
                 let state_id = HistoryStateId::new();
                 self.state_id.set(Some(state_id));
-                let msg = ScriptToConstellationMessage::PushHistoryState(state_id, new_url.clone());
+                let msg = ScriptToConstellationMessage::PushHistoryState(
+                    state_id,
+                    new_url.clone(),
+                    document.url(),
+                );
                 let _ = self
                     .window
                     .as_global_scope()
@@ -331,42 +341,6 @@ impl History {
         // https://github.com/servo/servo/issues/19158
 
         Ok(())
-    }
-
-    /// <https://html.spec.whatwg.org/multipage/#can-have-its-url-rewritten>
-    /// Step 2-6
-    fn can_have_url_rewritten(document_url: &ServoUrl, target_url: &ServoUrl) -> bool {
-        // Step 2. If targetURL and documentURL differ in their scheme, username,
-        // password, host, or port components, then return false.
-        if target_url.scheme() != document_url.scheme() ||
-            target_url.username() != document_url.username() ||
-            target_url.password() != document_url.password() ||
-            target_url.host() != document_url.host() ||
-            target_url.port() != document_url.port()
-        {
-            return false;
-        }
-
-        // Step 3. If targetURL's scheme is an HTTP(S) scheme, then return true.
-        if target_url.scheme() == "http" || target_url.scheme() == "https" {
-            return true;
-        }
-
-        // Step 4. If targetURL's scheme is "file", then:
-        if target_url.scheme() == "file" {
-            // Step 4.1 If targetURL and documentURL differ in their path component, then return false.
-            // Step 4.2 Return true.
-            return target_url.path() == document_url.path();
-        }
-
-        // Step 5. If targetURL and documentURL differ in their path component
-        // or query components, then return false.
-        if target_url.path() != document_url.path() || target_url.query() != document_url.query() {
-            return false;
-        }
-
-        // Step 6. Return true.
-        true
     }
 }
 

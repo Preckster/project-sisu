@@ -227,6 +227,10 @@ pub struct LoadData {
     /// Set if history loads the document of a frame again: the state that the document had,
     /// for `history.state`.
     pub history_state: Option<SavedHistoryState>,
+    /// Whether the person made this navigation with the browser itself (a typed address, a
+    /// bookmark, a link from another program, a tab's first page): `Sec-Fetch-Site: none`. Only
+    /// the constellation sets it, so it stays with the load through a reload from the history.
+    pub user_navigation: bool,
 }
 
 /// A history state of an entry, and who can read it.
@@ -284,6 +288,7 @@ impl LoadData {
             is_initial_about_blank: false,
             has_transient_activation: false,
             history_state: None,
+            user_navigation: false,
         }
     }
 
@@ -989,11 +994,13 @@ pub enum ScriptToConstellationMessage {
         data: StructuredSerializedData,
     },
     /// Inform the constellation that a fragment was navigated to and whether or not it was a replacement navigation.
-    NavigatedToFragment(ServoUrl, NavigationHistoryBehavior),
+    /// The last field is the address that the document had before.
+    NavigatedToFragment(ServoUrl, NavigationHistoryBehavior, ServoUrl),
     /// HTMLIFrameElement Forward or Back traversal.
     TraverseHistory(SessionHistoryTraversalRequest),
-    /// Inform the constellation of a pushed history state.
-    PushHistoryState(HistoryStateId, ServoUrl),
+    /// Inform the constellation of a pushed history state. The last field is the address that
+    /// the document had before.
+    PushHistoryState(HistoryStateId, ServoUrl, ServoUrl),
     /// Inform the constellation of a replaced history state.
     ReplaceHistoryState(HistoryStateId, ServoUrl),
     /// Gets the length of the joint session history from the constellation.

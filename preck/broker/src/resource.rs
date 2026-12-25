@@ -18,8 +18,8 @@ use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
     BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
-    RequestMode, RequestPurpose, ResponseTainting, is_cors_safelisted_method,
-    is_cors_safelisted_request_header,
+    RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
+    is_cors_safelisted_method,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -495,7 +495,9 @@ fn pipeline_of_the_process(
     Err(Refused::new(
         message,
         format!("it asked about {pipeline:?}, a page that the first process did not put in it"),
-    ))
+    )
+    // A service worker's `fetch` with `keepalive` asks for the page that registered it.
+    .asked_by_a_page_if(record.service_worker_outlived(pipeline)))
 }
 
 /// **Check 20, the cookie listeners of the process.** A cookie store is named by a number, a pair
@@ -520,18 +522,27 @@ fn cookie_listener_of_the_process(
 /// As [`cookie_listener_of_the_process`], for the removal of a listener, which a process sends as
 /// it ends (the script thread's cookie store unregisters its listeners when it is dropped). The
 /// constellation lets go of the process, and the record gives its listeners up (`close`), before
-/// that message arrives, so a record that is closed may remove a number that nobody holds now. It
-/// still may not remove one that another process holds, and a record that is not closed may remove
-/// only its own.
+/// that message arrives, so a record that is closed may remove a number that nobody holds now, in a
+/// namespace that it may make numbers in (a process registers no others). It still may not remove
+/// one that another process holds, and a record that is not closed may remove only its own.
+///
+/// The record can be closed on another thread between two questions. So whether the number is the
+/// process's is asked first, and whether the record is closed only before a refusal: `close` says
+/// that it is closed before it gives the listeners up.
 fn cookie_listener_of_the_process_or_left_behind(
     record: &ProcessRecord,
     message: &'static str,
     id: &CookieStoreId,
 ) -> Result<(), Refused> {
-    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+    let own = cookie_listener_of_the_process(record, message, id);
+    if own.is_err() &&
+        record.is_closed() &&
+        record.may_make_numbers_in(id.namespace_id) &&
+        !record.cookie_listener_is_taken(id)
+    {
         return Ok(());
     }
-    cookie_listener_of_the_process(record, message, id)
+    own
 }
 
 fn cookie_listener_that_is_free(
@@ -655,7 +666,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
         // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
         // its answer is kept under (12, `number_kept_answers`), the sender in its body (39,
-        // `replace_body_stream`), and its tab (42).
+        // `replace_body_stream`), its tab (42), and whether a person made it (8,
+        // `only_a_person_says_a_person_asked`).
+        user_navigation: _,
         id: _,
         url: _,
         url_list: _,
@@ -705,7 +718,7 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Written over by the first process (`rule`), so that what the content process wrote in
         // it is never used.
         unreadable_report: _,
-        // Cleared while service workers are off (`keep_nothing_for_the_cache_api`).
+        // Always cleared (`keep_nothing_for_the_cache_api`).
         retain_response_for_cache: _,
     } = builder;
     if let Some(client) = client {
@@ -864,6 +877,31 @@ fn nothing_that_the_first_process_says(
     }
 }
 
+/// **Check 8, who asked.** A navigation that says the person made it is sent with
+/// `Sec-Fetch-Site: none`, which a server takes to be no page's doing. Only a navigation of a page
+/// that the constellation put into the process with such a load may say so.
+fn only_a_person_says_a_person_asked(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.user_navigation ||
+        (builder.mode == RequestMode::Navigate &&
+            builder
+                .pipeline_id
+                .is_some_and(|page| record.is_user_navigation(page)))
+    {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for {} as if a person had, which the first process did not say",
+            fetched_address(builder)
+        ),
+    ))
+}
+
 /// **Check 47, preflights.** A server of another site is asked first (a preflight) before it gets
 /// a method or a header that not every page may send. The network does that only in mode `cors`,
 /// and only if the request says so (`use_cors_preflight`, `unsafe_request`), which the content
@@ -906,19 +944,26 @@ fn nothing_that_needs_a_preflight_goes_without_one(
     if mode_is_navigation {
         return Ok(());
     }
-    let written = builder.headers.iter().find(|(name, value)| {
-        let of_an_event_source =
-            mode_is_cors && builder.method == Method::GET && name.as_str() == "last-event-id";
-        let of_a_report = !mode_is_cors &&
-            builder.method == Method::POST &&
-            builder.destination == Destination::Report &&
-            *name == header::CONTENT_TYPE &&
-            value.as_bytes() == b"application/csp-report";
-        !is_cors_safelisted_request_header(name, value) && !of_an_event_source && !of_a_report
-    });
+    // The list of the standard, which also counts the bytes of all safelisted headers together.
+    let written = get_cors_unsafe_header_names(&builder.headers)
+        .into_iter()
+        .find(|name| {
+            let of_an_event_source =
+                mode_is_cors && builder.method == Method::GET && name.as_str() == "last-event-id";
+            let of_a_report = !mode_is_cors &&
+                builder.method == Method::POST &&
+                builder.destination == Destination::Report &&
+                *name == header::CONTENT_TYPE &&
+                builder
+                    .headers
+                    .get_all(name)
+                    .iter()
+                    .all(|value| value.as_bytes() == b"application/csp-report");
+            !of_an_event_source && !of_a_report
+        });
     match written {
         None => Ok(()),
-        Some((name, _)) => Err(Refused::new(
+        Some(name) => Err(Refused::new(
             message,
             format!(
                 "it asked for {} with the header {name} and no preflight",
@@ -943,9 +988,63 @@ fn request_rules(
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
+    only_a_person_says_a_person_asked(record, message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
     tab_of_the_process(record, message, builder)?;
-    a_page_of_the_process_asks(record, message, builder)
+    a_page_of_the_process_asks(record, message, builder)?;
+    a_keepalive_request_can_be_counted(message, builder)
+}
+
+/// **Check 19, what can be added up** (issue #1541). The network counts a `keepalive` request by
+/// the length that its body declares, and the process writes that, as it writes the kind
+/// (`destination`). So a `keepalive` request is passed on only with the kind that script sends
+/// (none: `fetch`, `sendBeacon` and `fetchLater`), with a body only if its length is known (a
+/// stream's is not, and the Fetch Standard refuses it), and with no more bytes kept than that
+/// length. What the
+/// body streams is held to the length by the network. A navigation is never a `keepalive`
+/// request, also not when the process follows its redirect (`FetchRedirect`).
+fn a_keepalive_request_can_be_counted(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.keep_alive {
+        return Ok(());
+    }
+    let refused = |what: &str| {
+        format!(
+            "it made a `keepalive` request for {} {what}",
+            fetched_address(builder)
+        )
+    };
+    // A navigation is loaded for its page; it does not outlive it.
+    if builder.mode == RequestMode::Navigate {
+        return Err(Refused::new(message, refused("that loads a page")));
+    }
+    if builder.destination != Destination::None {
+        return Err(Refused::new(
+            message,
+            refused(&format!("of the kind {:?}", builder.destination)),
+        ));
+    }
+    let Some(body) = &builder.body else {
+        return Ok(());
+    };
+    match body.len() {
+        // A page can bring this about, with a `Request` that already has a stream for its body.
+        Some(length) if !body.source_is_null() => {
+            if body.kept().is_some_and(|kept| kept.len() > length) {
+                return Err(Refused::new(
+                    message,
+                    refused("that keeps more of its body than the length that it declares"),
+                ));
+            }
+            Ok(())
+        },
+        _ => Err(Refused::asked_by_a_page(
+            message,
+            refused("with a body whose length is not known"),
+        )),
+    }
 }
 
 /// **Check 19, the page that asks** (issue #1325). The network adds up the bytes of the
@@ -1920,13 +2019,11 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
 
 /// **Check 12, an answer that is kept for the Cache API.** With this mark on a request the network
 /// puts a handle into the answer with which the process asks for the body itself, past the filter
-/// of this gate, and the network does not look at the preference. While service workers are off no
-/// page has a cache to put the answer in, so the mark is taken off. Section 6.0a of
-/// `docs/design/process-broker.md` says what has to be there before they are switched on.
+/// of this gate, and the network does not look at the preference. The mark is taken off whatever
+/// `dom_serviceworker_enabled` says, until the gate for such a handle exists: switching service
+/// workers on must not switch the filter off. Section 6.0a of `docs/design/process-broker.md` says
+/// what that gate has to do.
 fn keep_nothing_for_the_cache_api(message: &mut CoreResourceMsg) {
-    if servo_config::pref!(dom_serviceworker_enabled) {
-        return;
-    }
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {

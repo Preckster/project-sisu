@@ -519,12 +519,38 @@ fn serve(
     if method != "GET" && method != "HEAD" {
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
+    // Before the pause, so that `?delay=` counts from the release.
+    if asks(target, "gated") {
+        wait_at_the_back_gate();
+    }
     thread::sleep(pause);
     // `?held`: not before the page that holds the frame has been left.
     if asks(target, "held") {
         wait_for(&LEFT_SCRIPTS_RELEASE);
     }
     match path.as_str() {
+        "/back-hold" | "/back-release" | "/back-asked" => {
+            let answer = match path.as_str() {
+                "/back-hold" => {
+                    BACK_ASKED.store(0, Ordering::SeqCst);
+                    BACK_HOLDS.fetch_add(1, Ordering::SeqCst);
+                    "held"
+                },
+                "/back-release" => {
+                    BACK_RELEASES.store(BACK_HOLDS.load(Ordering::SeqCst), Ordering::SeqCst);
+                    "released"
+                },
+                _ if wait_until(BACK_PATIENCE, || BACK_ASKED.load(Ordering::SeqCst) > 0) => "asked",
+                _ => "not asked",
+            };
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                answer.as_bytes(),
+            )
+        },
         "/left-release" => {
             LEFT_SCRIPTS_RELEASE.store(true, Ordering::SeqCst);
             respond(
@@ -1126,13 +1152,41 @@ static LEFT_SCRIPTS_RELEASE: AtomicBool = AtomicBool::new(false);
 /// The longest the checks of frames of a left page wait for any of these.
 const LEFT_BIG_PATIENCE: Duration = Duration::from_secs(8);
 
-/// Waits until `flag` is set, and says whether it was set in time.
-fn wait_for(flag: &AtomicBool) -> bool {
-    let deadline = Instant::now() + LEFT_BIG_PATIENCE;
-    while !flag.load(Ordering::SeqCst) && Instant::now() < deadline {
+/// The gate of the check of going back over a frame (issue #1464). `/back-hold` closes it, and a
+/// request with `?gated` that comes then is answered after the next `/back-release`. The page asks
+/// `/back-asked` for such a request before it goes on, so no step of it has to guess how long the
+/// engine takes to make one.
+static BACK_HOLDS: AtomicUsize = AtomicUsize::new(0);
+static BACK_RELEASES: AtomicUsize = AtomicUsize::new(0);
+/// The requests that have waited at the gate since it was last closed.
+static BACK_ASKED: AtomicUsize = AtomicUsize::new(0);
+
+/// The longest a request waits at the gate, and `/back-asked` for a request.
+const BACK_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Waits until `done`, at most for `patience`, and says whether it came in time.
+fn wait_until(patience: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + patience;
+    while !done() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
-    flag.load(Ordering::SeqCst)
+    done()
+}
+
+/// Holds a request back while the gate is closed.
+fn wait_at_the_back_gate() {
+    let hold = BACK_HOLDS.load(Ordering::SeqCst);
+    if BACK_RELEASES.load(Ordering::SeqCst) < hold {
+        BACK_ASKED.fetch_add(1, Ordering::SeqCst);
+        wait_until(BACK_PATIENCE, || {
+            BACK_RELEASES.load(Ordering::SeqCst) >= hold
+        });
+    }
+}
+
+/// Waits until `flag` is set, and says whether it was set in time.
+fn wait_for(flag: &AtomicBool) -> bool {
+    wait_until(LEFT_BIG_PATIENCE, || flag.load(Ordering::SeqCst))
 }
 
 /// The frame's page, made larger than what is kept of a response for a document, with the count of
@@ -1525,6 +1579,36 @@ mod tests {
         );
         assert_eq!(answer_delay("/data.json?delay=soon"), Duration::ZERO);
         assert_eq!(answer_delay("/data.json?delay=999999999"), LONGEST_DELAY);
+    }
+
+    #[test]
+    fn a_gated_request_is_answered_after_the_release() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "hello").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+        let get = |path: &str| {
+            http::request(&address, "GET", path, None, Duration::from_secs(5)).expect("request")
+        };
+
+        // While the gate is open, nothing waits.
+        assert_eq!(get("/a.txt?gated").body, b"hello");
+
+        get("/back-hold");
+        let mut held = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).expect("connect");
+        write!(held, "GET /a.txt?gated HTTP/1.1\r\nHost: x\r\n\r\n").expect("send");
+        assert_eq!(get("/back-asked").body, b"asked");
+        held.set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("timeout");
+        let early = held.read(&mut [0u8; 1]);
+        assert!(early.is_err(), "answered before the release: {early:?}");
+
+        get("/back-release");
+        held.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut raw = Vec::new();
+        held.read_to_end(&mut raw).expect("read the answer");
+        assert_eq!(http::parse_response(&raw).expect("parse").body, b"hello");
     }
 
     #[test]

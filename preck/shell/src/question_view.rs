@@ -13,14 +13,21 @@
 //! have the same height, shape, colours and weight of text (rule PQ11), and none has the ring
 //! until the keyboard is put there (rule PK5).
 
+use std::cell::Cell;
+
+use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_by, scroll_to};
-use iced::advanced::widget::{Id, Operation};
+use iced::advanced::widget::{Id, Operation, Tree, tree};
+use iced::advanced::{Clipboard, Shell, Widget, overlay, renderer};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Span};
 use iced::widget::{
     button, center, column, container, opaque, rich_text, row, scrollable, span, text, tooltip,
 };
-use iced::{Element, Fill, Length, alignment};
+use iced::{
+    Element, Event, Fill, Length, Rectangle, Renderer, Size, Theme, Vector, alignment, mouse,
+    window,
+};
 
 use crate::access::{Part, State};
 use crate::focus::{Focus, QuestionStop};
@@ -28,7 +35,7 @@ use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::permission::{Answer, Form, Kind, Question};
 use crate::site::Site;
-use crate::{fonts, look};
+use crate::{fonts, look, motion};
 
 /// The ids that the survey finds the places of the question and of the label by.
 pub const QUESTION_ID: &str = "question";
@@ -228,7 +235,8 @@ fn sentence_spans<'a>(sentence: &str, host: &str, name: Option<&str>) -> Vec<Spa
         .collect()
 }
 
-/// The question: its sentence, the lines that follow, the three answers and the last line.
+/// The question: its sentence, the lines that follow, the three answers and the last line. It says
+/// `seen(showing)` once a picture has shown it (rule PQ10).
 #[allow(clippy::too_many_arguments)]
 pub fn card<'a, M: Clone + 'a>(
     paint: Paint,
@@ -239,6 +247,8 @@ pub fn card<'a, M: Clone + 'a>(
     stacked: bool,
     low: bool,
     scrolled: M,
+    showing: u64,
+    seen: fn(u64) -> M,
 ) -> Element<'a, M> {
     // The site's name stands out in the sentence, as in the address field (rule PQ7).
     let name = Site::of(&format!("https://{}/", question.host)).map(|site| site.name);
@@ -346,7 +356,177 @@ pub fn card<'a, M: Clone + 'a>(
         .width(Fill)
         .max_width(WIDTH)
         .style(paint.panel());
-    opaque(frame)
+    watched(opaque(frame), showing, seen)
+}
+
+/// `content`, the question, which says `seen(showing)` once a picture has shown it: the half
+/// second of rule PQ10 starts then, not when the site asked (issue #1557).
+///
+/// Drawing cannot send a message, so it is noted, and said at the next picture, which is after
+/// the noted one has been handed to the screen. Until then another picture is asked for.
+fn watched<'a, M: 'a>(content: Element<'a, M>, showing: u64, seen: fn(u64) -> M) -> Element<'a, M> {
+    Element::new(Watched {
+        content,
+        showing,
+        seen,
+    })
+}
+
+struct Watched<'a, M> {
+    content: Element<'a, M>,
+    showing: u64,
+    seen: fn(u64) -> M,
+}
+
+#[derive(Default)]
+struct WatchedState {
+    /// The showing that was drawn last, and the one that the window has been told of.
+    drawn: Cell<Option<u64>>,
+    told: Option<u64>,
+}
+
+impl<M> Widget<M, Theme, Renderer> for Watched<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<WatchedState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(WatchedState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let Event::Window(window::Event::RedrawRequested(now)) = event else {
+            return;
+        };
+        let state = tree.state.downcast_mut::<WatchedState>();
+        if state.told == Some(self.showing) {
+            return;
+        }
+        if state.drawn.get() == Some(self.showing) {
+            state.told = Some(self.showing);
+            shell.publish((self.seen)(self.showing));
+        } else {
+            shell.request_redraw_at(*now + motion::FRAME);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        tree.state
+            .downcast_ref::<WatchedState>()
+            .drawn
+            .set(Some(self.showing));
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 #[cfg(test)]

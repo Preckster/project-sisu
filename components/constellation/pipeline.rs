@@ -267,6 +267,25 @@ impl Pipeline {
         &self.url
     }
 
+    /// A step in the history moves this pipeline's document to another of its entries. An
+    /// address that the document could not have is refused, and the answer is `false`.
+    pub(crate) fn move_to_entry(
+        &mut self,
+        history_state: Option<SavedHistoryState>,
+        url: ServoUrl,
+    ) -> bool {
+        if !self.url.can_be_rewritten_to(&url) {
+            warn!(
+                "{}: Ignoring a history entry that is not of this document",
+                self.id
+            );
+            return false;
+        }
+        self.history_state = history_state;
+        self.set_url(url);
+        true
+    }
+
     /// The page is at `url` from now on. The frames of a page at the top of a tab are judged by
     /// its new address too.
     pub(crate) fn set_url(&mut self, url: ServoUrl) -> ServoUrl {

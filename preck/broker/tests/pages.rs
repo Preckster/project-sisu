@@ -723,8 +723,8 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
     for (name, same, foreign) in [
         (
             "PushHistoryState",
-            M::PushHistoryState(state, own()),
-            M::PushHistoryState(state, other()),
+            M::PushHistoryState(state, own(), own()),
+            M::PushHistoryState(state, other(), own()),
         ),
         (
             "ReplaceHistoryState",
@@ -733,8 +733,8 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
         ),
         (
             "NavigatedToFragment",
-            M::NavigatedToFragment(own(), NavigationHistoryBehavior::Push),
-            M::NavigatedToFragment(other(), NavigationHistoryBehavior::Push),
+            M::NavigatedToFragment(own(), NavigationHistoryBehavior::Push, own()),
+            M::NavigatedToFragment(other(), NavigationHistoryBehavior::Push, own()),
         ),
         (
             "NewBroadcastChannelNameInRouter",
@@ -2682,33 +2682,44 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         ("another scheme of its own origin", other_scheme),
     ] {
         for message in [
-            M::PushHistoryState(state, address.clone()),
+            M::PushHistoryState(state, address.clone(), own()),
             M::ReplaceHistoryState(state, address.clone()),
         ] {
             let said = says(&world, message);
             assert!(said.is_err(), "{name} address: {said:?}");
         }
-        let said = says(&world, M::NavigatedToFragment(address.clone(), fragment()));
+        let said = says(
+            &world,
+            M::NavigatedToFragment(address.clone(), fragment(), own()),
+        );
         assert!(said.is_err(), "{name} address, a fragment: {said:?}");
     }
 
     // Its own origin: any address; a fragment of the address that it was at, and no other.
     assert_eq!(
-        says(&world, M::PushHistoryState(state, later.clone())),
+        says(&world, M::PushHistoryState(state, later.clone(), own())),
         Ok(())
     );
     assert_eq!(says(&world, M::ReplaceHistoryState(state, later)), Ok(()));
     assert_eq!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/page.html#top"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/page.html#top"),
+                fragment(),
+                own()
+            )
         ),
         Ok(())
     );
     assert!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/else.html#top"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/else.html#top"),
+                fragment(),
+                own()
+            )
         )
         .is_err(),
         "a fragment of an address that the page was not at"
@@ -2721,14 +2732,18 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         (
             world.webview,
             world.page,
-            M::PushHistoryState(state, pushed),
+            M::PushHistoryState(state, pushed, own()),
         ),
     );
     assert!(passed.is_some());
     assert_eq!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/pushed.html#a"),
+                fragment(),
+                own()
+            )
         ),
         Ok(())
     );
@@ -2740,7 +2755,11 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             second,
-            M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/pushed.html#a"),
+                fragment(),
+                own()
+            )
         )
         .is_err(),
         "an address that another page of the process went to"
@@ -2751,7 +2770,11 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     assert!(
         constellation::rule(
             &world_rule,
-            (world.webview, second, M::PushHistoryState(state, at_second))
+            (
+                world.webview,
+                second,
+                M::PushHistoryState(state, at_second, own())
+            )
         )
         .is_some()
     );
@@ -2760,14 +2783,22 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             second,
-            M::NavigatedToFragment(url("http://www.own.example/second.html#b"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/second.html#b"),
+                fragment(),
+                own()
+            )
         ),
         Ok(())
     );
     assert!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/second.html#b"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/second.html#b"),
+                fragment(),
+                own()
+            )
         )
         .is_err(),
         "an address that another page of the process went to"
@@ -2792,7 +2823,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         .hold_pipeline(blank, world.webview, &url("about:blank"));
     for address in ["about:blank", "about:blank#newhash"] {
         for message in [
-            M::PushHistoryState(state, url(address)),
+            M::PushHistoryState(state, url(address), own()),
             M::ReplaceHistoryState(state, url(address)),
         ] {
             assert_eq!(
@@ -2807,7 +2838,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             blank,
-            M::PushHistoryState(state, own())
+            M::PushHistoryState(state, own(), own())
         )
         .is_err(),
         "a page at about:blank is not at an address of the web"
@@ -2817,7 +2848,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             blank,
-            M::PushHistoryState(state, bank)
+            M::PushHistoryState(state, bank, own())
         )
         .is_err()
     );
@@ -2827,7 +2858,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             PipelineId::new(),
-            M::PushHistoryState(state, own())
+            M::PushHistoryState(state, own(), own())
         )
         .is_err()
     );
@@ -2938,7 +2969,7 @@ fn check_54_a_process_cannot_say_which_history_state_a_page_starts_with() {
         (set, true),
     ] {
         for message in [
-            M::PushHistoryState(id, own()),
+            M::PushHistoryState(id, own(), own()),
             M::ReplaceHistoryState(id, own()),
         ] {
             assert_eq!(says(&world, message).is_ok(), allowed, "{id:?}");
@@ -3091,6 +3122,53 @@ fn check_50_a_page_that_is_being_closed_makes_no_new_page() {
     assert!(world.record.why_to_end(Duration::ZERO).is_some());
 }
 
+#[test]
+fn check_8_a_load_that_says_a_person_made_it_is_refused() {
+    // Only the constellation says so: `constellation::load_data`.
+    let world = world();
+    let mut load = load_of(own(), Some(world.page));
+    let message = |load: &LoadData| {
+        M::LoadUrl(
+            load.clone(),
+            NavigationHistoryBehavior::Push,
+            Default::default(),
+        )
+    };
+    assert_eq!(says(&world, message(&load)), Ok(()));
+    load.user_navigation = true;
+    assert!(says(&world, message(&load)).is_err());
+}
+
+#[test]
+fn check_8_only_a_page_that_a_person_loaded_says_a_person_asked() {
+    // `resource::only_a_person_says_a_person_asked`.
+    let world = world();
+    let asked_as_a_person = |mode: net_traits::request::RequestMode| {
+        let (mut message, _) = a_navigation_of(&world, world.page, own());
+        if let net_traits::CoreResourceMsg::Fetch(builder, _) = &mut message {
+            builder.user_navigation = true;
+            builder.mode = mode;
+        }
+        preck_broker::resource::rule(&world.record, message).is_some()
+    };
+    let navigate = net_traits::request::RequestMode::Navigate;
+    let mut load = load_of(own(), None);
+
+    // A load that a page made.
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(navigate.clone()));
+
+    load.user_navigation = true;
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(net_traits::request::RequestMode::NoCors));
+    assert!(asked_as_a_person(navigate.clone()));
+
+    // The same page number with a load of a page again.
+    load.user_navigation = false;
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(navigate));
+}
+
 /// A frame that the page of `world` makes, as the process says it, with the origin `origin`.
 fn blank_frame(
     world: &World,
@@ -3137,7 +3215,7 @@ fn replaces(world: &World, page: PipelineId, address: &ServoUrl) -> Result<(), S
 }
 
 fn goes_to_fragment(world: &World, page: PipelineId, address: &str) -> Result<(), String> {
-    let message = M::NavigatedToFragment(url(address), NavigationHistoryBehavior::Push);
+    let message = M::NavigatedToFragment(url(address), NavigationHistoryBehavior::Push, own());
     says_for(world, world.webview, page, message)
 }
 
@@ -3168,7 +3246,7 @@ fn check_15_a_blank_page_that_document_open_gave_its_makers_address_may_say_it()
             (
                 world.webview,
                 frame,
-                M::PushHistoryState(HistoryStateId::new(), elsewhere.clone())
+                M::PushHistoryState(HistoryStateId::new(), elsewhere.clone(), own())
             )
         )
         .is_some()
