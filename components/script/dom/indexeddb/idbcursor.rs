@@ -13,6 +13,7 @@ use js::jsval::{JSVal, NullValue, UndefinedValue};
 use js::rust::{HandleValue, MutableHandleValue};
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
+use servo_constellation_traits::StructuredSerializedData;
 use storage_traits::indexeddb::{
     AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, IndexedDBKeyRange,
     IndexedDBKeyType, IndexedDBRecord, IterationLimit,
@@ -1109,8 +1110,8 @@ pub(crate) fn iterate_cursor(
         // Step 13.1. Let serialized be found record’s referenced value.
         // Step 13.2. Set cursor’s value to ! StructuredDeserialize(serialized, targetRealm)
         rooted!(&in(cx) let mut new_cursor_value = UndefinedValue());
-        postcard::from_bytes(&found_record.value)
-            .map_err(|_| Error::Data(None))
+        StructuredSerializedData::from_stored_bytes(&found_record.value)
+            .ok_or(Error::Data(None))
             .and_then(|data| {
                 structuredclone::read(cx, global, data, new_cursor_value.handle_mut())
             })?;

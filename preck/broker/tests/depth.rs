@@ -135,26 +135,54 @@ fn check_60_a_response_of_fetch() {
     assert_eq!(most, 1);
 }
 
+/// `inside` as the message that waits in a port that is sent.
+fn port_with_a_message(inside: StructuredSerializedData) -> StructuredSerializedData {
+    thread_local! {
+        static NAMESPACE: () = PipelineNamespace::install(PipelineNamespaceId(1482));
+    }
+    NAMESPACE.with(|_| ());
+    let id = MessagePortId::new();
+    let mut port = MessagePortImpl::new(id);
+    // A port that is not started keeps what arrives.
+    port.handle_incoming(PortMessageTask {
+        origin: ImmutableOrigin::new_opaque(),
+        data: inside,
+    });
+    StructuredSerializedData {
+        ports: Some([(id, port)].into_iter().collect()),
+        ..Default::default()
+    }
+}
+
 // The type with the largest values that is left to the reader's limit: the thread of 2 MiB has
 // to take the most that is read of it, and to refuse what is above the limit.
 #[test]
 fn check_60_a_port_with_a_waiting_message() {
-    let most = most_links(StructuredSerializedData::default, |inside| {
-        thread_local! {
-            static NAMESPACE: () = PipelineNamespace::install(PipelineNamespaceId(1482));
-        }
-        NAMESPACE.with(|_| ());
-        let id = MessagePortId::new();
-        let mut port = MessagePortImpl::new(id);
-        // A port that is not started keeps what arrives.
-        port.handle_incoming(PortMessageTask {
-            origin: ImmutableOrigin::new_opaque(),
-            data: inside,
-        });
-        StructuredSerializedData {
-            ports: Some([(id, port)].into_iter().collect()),
-            ..Default::default()
-        }
-    });
+    let most = most_links(StructuredSerializedData::default, port_with_a_message);
     assert!(most >= 24, "{most} ports inside one another");
+}
+
+// A value of IndexedDB is kept as bytes that a content process wrote, and is read later by the
+// script. The longer chain is one that `postcard` alone cannot read on 2 MiB.
+#[test]
+fn check_60_a_stored_value_of_indexed_db() {
+    fn read(bytes: Vec<u8>) -> bool {
+        thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || StructuredSerializedData::from_stored_bytes(&bytes).is_some())
+            .expect("a thread")
+            .join()
+            .expect("the reader does not panic")
+    }
+    let chain = |links| {
+        nested(
+            links,
+            StructuredSerializedData::default,
+            port_with_a_message,
+        )
+    };
+    let most = most_links(StructuredSerializedData::default, port_with_a_message);
+    assert!(!read(chain(4096)), "far above the limit");
+    assert!(read(chain(most)), "the most that a message may hold");
+    assert!(!read(chain(most + 1)), "one more");
 }

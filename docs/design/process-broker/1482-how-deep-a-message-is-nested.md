@@ -27,10 +27,14 @@ A message between processes is read whole before a gate looks at it. Some types 
 
 The three caps of the script are under the limit, so that an honest page gets an answer of its own and not a message that is lost.
 
+## A value that is kept as bytes
+
+A value of IndexedDB reaches the first process and storage as bytes, which the reader of the message does not look into. The script decodes them later, in whichever process reads the record. It does so with `StructuredSerializedData::from_stored_bytes` (`components/shared/constellation/structured_data/mod.rs`), which reads them with the same limit as a message. A value above the limit is a `DataError`.
+
 ## Measured
 
 The reader printed the depth of every message that it read, in a run of the engine's tests with pages in content processes: 3,904 reads, none refused. The deepest had **13 levels** (a batch of canvas commands, when the batch was still a variant of its own); the next had 10 (a message of a script to the constellation). The smoke tests over the sample pages pass on Linux and on Windows with the limit in place.
 
 ## Tests
 
-The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for five types of the browser, on a thread of 2 MiB: the three that the script caps, `Response` (read to one level), and a port with a waiting message (`StructuredSerializedData`). `components/servo/tests/multiprocess/nested_values.rs` holds the caps of a script's result and of a key, with pages in content processes: 100 arrays inside one another arrive, 101 are the error. The cap of the console's preview has no test: the preview is sent only to a connected developer tool.
+The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for five types of the browser, on a thread of 2 MiB: the three that the script caps, `Response` (read to one level), and a port with a waiting message (`StructuredSerializedData`). It also holds `from_stored_bytes` to the limit. `components/servo/tests/multiprocess/nested_values.rs` holds the caps of a script's result and of a key, with pages in content processes: 100 arrays inside one another arrive, 101 are the error. The cap of the console's preview is held by `python/servo/devtools_tests/test_console_tab.py` (`./mach test-devtools`, which the checks of a pull request do not run).

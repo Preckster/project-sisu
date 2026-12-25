@@ -16,6 +16,7 @@ use profile_traits::generic_callback::GenericCallback;
 use script_bindings::reflector::{DomObject, reflect_dom_object};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericSend, SendError};
+use servo_constellation_traits::StructuredSerializedData;
 use storage_traits::indexeddb::{
     AsyncOperation, AsyncReadOnlyOperation, BackendError, BackendResult, IndexedDBKeyType,
     IndexedDBRecord, IndexedDBThreadMsg, IndexedDBTxnMode, PutItemResult, SyncOperation,
@@ -177,8 +178,8 @@ impl RequestListener {
                     array.to_jsval(cx, answer.handle_mut());
                 },
                 IdbResult::Value(serialized_data) => {
-                    let result = postcard::from_bytes(&serialized_data)
-                        .map_err(|_| Error::Data(None))
+                    let result = StructuredSerializedData::from_stored_bytes(&serialized_data)
+                        .ok_or(Error::Data(None))
                         .and_then(|data| {
                             structuredclone::read(cx, &global, data, answer.handle_mut())
                         });
@@ -191,8 +192,8 @@ impl RequestListener {
                 IdbResult::Values(serialized_values) => {
                     rooted!(&in(cx) let mut values = vec![JSVal::default(); serialized_values.len()]);
                     for (i, serialized_data) in serialized_values.into_iter().enumerate() {
-                        let result = postcard::from_bytes(&serialized_data)
-                            .map_err(|_| Error::Data(None))
+                        let result = StructuredSerializedData::from_stored_bytes(&serialized_data)
+                            .ok_or(Error::Data(None))
                             .and_then(|data| {
                                 structuredclone::read(cx, &global, data, values.handle_mut_at(i))
                             });
