@@ -31,6 +31,7 @@ use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_
 
 tests![
     test_a_lost_frame_shows_the_crash_page_in_its_place,
+    test_a_lost_sandboxed_srcdoc_frame_has_its_text_again,
     test_a_frame_whose_first_page_is_lost_shows_the_crash_page,
     test_a_lost_page_of_the_history_is_loaded_again_by_back,
     test_history_pages_stay_when_the_page_of_a_tab_is_lost,
@@ -48,7 +49,8 @@ tests![
 const TELL: &str = "
 if (self !== parent) {
     addEventListener('load', () => parent.postMessage(
-        document.body.textContent.includes('Servo crashed!') ? 'crashed' : 'frame', '*'));
+        document.body.textContent.includes('Servo crashed!') ? 'crashed' :
+            document.getElementById('text')?.textContent ?? 'frame', '*'));
     addEventListener('message', () => document.querySelector('button').click());
 }";
 
@@ -248,6 +250,28 @@ fn test_a_lost_frame_shows_the_crash_page_in_its_place() {
     tab.run("frames[0].postMessage('press', '*'); null");
     tab.comes_true("said.join() === 'frame,crashed,frame'");
     assert_eq!(tab.times_asked("/frame"), 2);
+    assert_eq!(tab.times_asked("/first"), 1);
+}
+
+/// The page around a sandboxed frame has no part in what its crash page asks for, and the text
+/// of the `srcdoc` attribute is what the frame has again (issue #1347).
+fn test_a_lost_sandboxed_srcdoc_frame_has_its_text_again() {
+    let tab = Tab::open();
+    let started = tab.processes_started_by(|| {
+        tab.run(
+            "window.said = []; onmessage = event => said.push(event.data);
+             const frame = document.createElement('iframe');
+             frame.sandbox = 'allow-scripts';
+             frame.srcdoc = '<p id=text>kept</p>';
+             document.body.append(frame); null",
+        )
+    });
+    tab.comes_true("said.join() === 'kept'");
+
+    tab.lose(&started);
+    tab.comes_true("said.join() === 'kept,crashed'");
+    tab.run("frames[0].postMessage('press', '*'); null");
+    tab.comes_true("said.join() === 'kept,crashed,kept'");
     assert_eq!(tab.times_asked("/first"), 1);
 }
 

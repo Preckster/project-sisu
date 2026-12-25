@@ -7059,6 +7059,9 @@ where
             },
         };
 
+        // Set where the load is the constellation's own stored load of an `about:srcdoc` page.
+        let mut loads_srcdoc_again = false;
+
         // A reload of the page shown for a crash (its button, or the embedder's) brings back the
         // page that crashed. What the crash page's own document says about it is not used.
         if load_data.reload_navigation &&
@@ -7068,6 +7071,7 @@ where
                 .and_then(|pipeline| load_after_crash(&pipeline.load_data))
         {
             load_data = restored_after_crash(before_crash, &load_data);
+            loads_srcdoc_again = load_data.url.as_str() == "about:srcdoc";
             // The window's popup flags are added below, as for every load.
             target_snapshot_params = TargetSnapshotParams::default();
         }
@@ -7089,7 +7093,6 @@ where
         // A reload of a `srcdoc` frame's page is made of the load that made it: the page that
         // asks has neither the text nor what says that the `srcdoc` attribute made it (issue
         // #1347). Nothing of what the asking process says about the load is used.
-        let mut loads_srcdoc_again = false;
         if load_data.reload_navigation &&
             load_data.crash.is_none() &&
             let Some(shown) = self.refresh_load_data(source_id) &&
