@@ -2696,7 +2696,7 @@ impl<'container> PlacementState<'container> {
 
     /// The content that was just placed ends at the clamp point, or has it inside.
     pub(crate) fn note_clamp_point(&mut self, state: &SequentialLayoutState) {
-        self.clamp_point.get_or_insert_with(|| ClampPoint {
+        self.clamp_point.get_or_insert(ClampPoint {
             block_position: self.current_block_direction_position,
             margin: self.current_margin,
             baselines: self.inflow_baselines,
