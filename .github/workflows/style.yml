@@ -202,8 +202,8 @@ jobs:
           python3 etc/ci/check_unit_tests_run.py --self-test
           python3 etc/ci/check_unit_tests_run.py
 
-      # The test program of the engine with content processes has a list of its own (issue #1159):
-      # a file or a test that is not in it never runs. Reads source files only.
+      # The test program of the engine with content processes has a harness of its own (issue #1159):
+      # a test that its file does not list never runs. Reads source files only.
       - name: Every multiprocess test is in the list (etc/ci/check_multiprocess_tests.py)
         timeout-minutes: 5
         run: |
