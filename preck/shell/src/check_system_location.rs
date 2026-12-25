@@ -162,7 +162,7 @@ impl Window {
             .engine
             .take_seen()
             .iter()
-            .any(|seen| matches!(seen, Seen::NewDocument));
+            .any(|seen| matches!(seen, Seen::NewDocument(_)));
         let asks = self.engine.take_permission_asks();
         let page = self.engine.page();
         if let Some(crashed) = page.crashed {
@@ -177,6 +177,8 @@ impl Window {
             true,
         );
         self.outcomes.extend(step.outcomes);
+        // What the window does with its pictures: they show the question, if one is open.
+        self.permissions.seen(self.permissions.showing());
         self.permissions.keep(&mut self.loaded);
         Ok(())
     }

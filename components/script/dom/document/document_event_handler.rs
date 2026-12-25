@@ -54,7 +54,7 @@ use servo_config::pref;
 use servo_constellation_traits::{
     KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage,
 };
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use style::Atom;
 use style::values::computed::Image as StyleImage;
 use style_traits::CSSPixel;
@@ -100,7 +100,7 @@ use crate::dom::window::scrolling_box::{
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::DragGesture;
 use crate::event_loop::script_thread::ScriptThread;
-use crate::navigation::navigate;
+use crate::navigation::{may_open, navigate, refuse_the_file};
 use crate::realms::enter_auto_realm;
 
 /// A data structure used for tracking the state of a particular mouse button's clicks.
@@ -3635,6 +3635,13 @@ impl DocumentEventHandler {
         if !can_open_in_new_webview(&url) {
             return;
         }
+        // The new WebView names no page as its initiator, so what may open a local file is
+        // decided here, by the page of the link.
+        let opens_a_file = url.scheme() == "file";
+        if !may_open(&url, &self.window.Document()) {
+            refuse_the_file(cx, &self.window, &url);
+            return;
+        }
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
         else {
             return;
@@ -3661,7 +3668,14 @@ impl DocumentEventHandler {
             let relations = LinkRelations::for_element(subject);
             hyperlink_load_data(subject, relations, url, target_window, true)
         } else {
-            LoadData::new_for_no_page(url)
+            let mut load_data = LoadData::new_for_no_page(url);
+            if opens_a_file {
+                // Nobody's still, and a local file's: `navigate` asks this of a `file:` load.
+                load_data.load_origin = LoadOrigin::Script(
+                    MutableOrigin::new(ImmutableOrigin::new_opaque_for_file()).snapshot(),
+                );
+            }
+            load_data
         };
         let task = task!(open_link_in_new_webview: move |cx| {
             let window = target.root();
