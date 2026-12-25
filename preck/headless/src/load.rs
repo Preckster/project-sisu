@@ -97,6 +97,13 @@ impl Run {
     pub fn content_processes_locked_down(&self) -> Vec<u32> {
         self.shell.content_processes_locked_down()
     }
+
+    /// Those of `content` whose refused files are not written down; see
+    /// [`Shell::without_the_log_of_files`].
+    #[cfg(target_os = "linux")]
+    pub fn without_the_log_of_files(&self, content: &[u32]) -> Vec<u32> {
+        self.shell.without_the_log_of_files(content)
+    }
 }
 
 /// Loads `url` in a new, isolated engine process and returns the page's screenshot and text.

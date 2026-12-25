@@ -55,6 +55,12 @@ pub struct Opts {
     /// `docs/design/process-launch.md`.
     pub sandbox: bool,
 
+    /// How many threads a content process is to use for what runs side by side, as the first
+    /// process counts them ([`std::thread::available_parallelism`]). `None` in the first process,
+    /// which counts for itself. A locked-down content process cannot read the limit of its control
+    /// group (issue #938).
+    pub parallelism: Option<usize>,
+
     /// The program that serves as a content process, which the embedder names. It is started with
     /// `--content-process` and the name of a connection, and must pass both to
     /// `servo::run_content_process` before it does anything else. `None` is the program that is
@@ -261,7 +267,8 @@ impl Opts {
     /// The options that a content process is given (issue #94, gap G13 of
     /// `docs/design/process-split.md`; the list is in `docs/design/process-other-files.md`).
     ///
-    /// Only these are copied: `hard_fail`, `debug`, `multiprocess`, `force_ipc`,
+    /// The copy also says how many threads to use ([`Opts::parallelism`]). Of the options,
+    /// only these are copied: `hard_fail`, `debug`, `multiprocess`, `force_ipc`,
     /// `background_hang_monitor` and `sandbox`, which a content process reads, and the four options
     /// of the debugging aids (`unminify_js`, `unminify_css`, `unminification_output_directory` and
     /// `local_script_source_override`), which read and write files and start a program, and so are
@@ -297,6 +304,7 @@ impl Opts {
             unminify_css,
             unminification_output_directory,
             local_script_source_override,
+            parallelism: _,
         } = self;
         let debugging_aids = !*sandbox;
         Opts {
@@ -306,6 +314,7 @@ impl Opts {
             force_ipc: *force_ipc,
             background_hang_monitor: *background_hang_monitor,
             sandbox: *sandbox,
+            parallelism: self.parallelism(),
             unminify_js: *unminify_js && debugging_aids,
             unminify_css: *unminify_css && debugging_aids,
             unminification_output_directory: unminification_output_directory
@@ -316,6 +325,16 @@ impl Opts {
                 .filter(|_| debugging_aids),
             ..Opts::default()
         }
+    }
+
+    /// How many threads to use for what runs side by side: what the first process said
+    /// ([`Opts::parallelism`](field@Opts::parallelism)), or else what this process counts.
+    pub fn parallelism(&self) -> Option<usize> {
+        self.parallelism.or_else(|| {
+            std::thread::available_parallelism()
+                .ok()
+                .map(std::num::NonZeroUsize::get)
+        })
     }
 
     /// The debugging aids that are set and that a content process under `--sandbox` will not
@@ -355,6 +374,7 @@ impl Default for Opts {
             random_pipeline_closure_probability: None,
             random_pipeline_closure_seed: None,
             sandbox: false,
+            parallelism: None,
             content_process_program: None,
             debug: Default::default(),
             storage_directory: None,
@@ -446,6 +466,7 @@ fn a_content_process_is_given_only_the_options_on_the_list() {
         force_ipc: true,
         background_hang_monitor: true,
         sandbox: false,
+        parallelism: None,
         content_process_program: Some("/secret/servoshell".into()),
         random_pipeline_closure_probability: Some(0.5),
         random_pipeline_closure_seed: Some(7),
@@ -470,6 +491,20 @@ fn a_content_process_is_given_only_the_options_on_the_list() {
     assert!(given.multiprocess && given.force_ipc && given.background_hang_monitor);
     assert!(given.debug.is_enabled(DiagnosticsLoggingOption::GcProfile));
     assert!(!given.sandbox);
+    // The first process counts the threads for the content process (issue #938).
+    assert_eq!(
+        given.parallelism,
+        std::thread::available_parallelism()
+            .ok()
+            .map(std::num::NonZeroUsize::get)
+    );
+    // What a process was told, it passes on, and it counts nothing itself.
+    let told = Opts {
+        parallelism: Some(12345),
+        ..Opts::default()
+    };
+    assert_eq!(told.parallelism(), Some(12345));
+    assert_eq!(told.for_content_process().parallelism, Some(12345));
     // The debugging aids work in a content process that is not locked down, as before.
     assert!(given.unminify_js && given.unminify_css);
     assert_eq!(
