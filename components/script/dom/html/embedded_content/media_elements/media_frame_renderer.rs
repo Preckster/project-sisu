@@ -218,8 +218,14 @@ impl MediaFrameRenderer {
         self.held.freeze();
     }
 
-    pub(crate) fn drop_pending_picture(&mut self) {
-        self.held.drop_pending();
+    /// The new player is told to seek: what it has drawn so far must not be shown.
+    pub(crate) fn set_aside_pending_picture(&mut self) {
+        self.held.set_aside_pending();
+    }
+
+    /// The seek cannot be done, and the new player's first picture is the one to show.
+    pub(crate) fn take_back_set_aside_picture(&mut self) {
+        self.held.take_back_set_aside();
     }
 
     pub(crate) fn thaw(&mut self) {

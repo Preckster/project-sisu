@@ -388,6 +388,15 @@ jobs:
         timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
 
+      # The first-run screen (issue #553, docs/design/first-run.md): a server of the script's own
+      # on the loopback address counts the connections. While the screen is open, and until it is
+      # finished, there must be none, and no profile folder; the control is the same start on a
+      # folder with a record of the screen, which does ask for the page.
+      - name: Nothing is sent before the first-run screen is finished (check_first_run.py)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_first_run.py target/debug/preck-shell
+
       # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
       # window, three tabs are opened on three pages with the keys that Firefox and Chrome share
       # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
@@ -432,12 +441,18 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
+          set -o pipefail
           shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --multiprocess "$@"; }
           shell --check
           profile="$RUNNER_TEMP/preck-split-profile"
           shell --check-tabs --profile "$profile"
           shell --check-tabs-again --profile "$profile"
           shell --check-downloads --profile "$RUNNER_TEMP/preck-split-downloads-profile" --downloads-folder "$RUNNER_TEMP/preck-split-downloads"
+          # Issue #945: the window's own option for the lockdown. A locked-down content process
+          # says so on standard error, so a run whose option did nothing fails here.
+          log="$RUNNER_TEMP/preck-split-sandbox.log"
+          shell --sandbox --check 2>&1 | tee "$log"
+          grep -q '^\[content [0-9]*\] preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
 
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md): a server of the program's own on the loopback address sends a page that
@@ -456,6 +471,19 @@ jobs:
         run: |
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
+
+      # The window's own cases of the leak test of the proxy (issue #588, XT3 and XT4 of
+      # docs/design/proxy.md): a settings file that cannot be read sends nothing, also where the
+      # environment names a proxy, and a proxy that is set and not there gets the page that says
+      # so. A control without a proxy shows the lookup. Under a minute; it writes nothing to the
+      # build cache.
+      - name: The browser window sends nothing past a proxy (check_proxy_leaks.py --window)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_proxy_leaks.py --window target/debug/preck-shell
 
       # A load is stopped in the window, with the button and with Escape, by pointer and by keys,
       # on a server of the program's own that never answers one of its addresses (issue #826).

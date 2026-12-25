@@ -46,10 +46,35 @@ fn a_picture_from_before_a_seek_is_not_shown() {
     assert_eq!(held.offer(1), Some(1));
     held.freeze();
     assert_eq!(held.offer(2), None);
-    held.drop_pending();
+    held.set_aside_pending();
     assert_eq!(held.thaw(), None);
     held.freeze();
     assert_eq!(held.offer(3), None);
     assert_eq!(held.thaw(), Some(3));
     assert_eq!(held.offer(4), Some(4));
+}
+
+#[test]
+fn a_picture_that_was_set_aside_comes_back_when_the_seek_cannot_be_done() {
+    let mut held = HeldPicture::default();
+    held.freeze();
+    held.offer(1);
+    held.set_aside_pending();
+    held.take_back_set_aside();
+    assert_eq!(held.thaw(), Some(1));
+    // A newer picture goes first.
+    held.freeze();
+    held.offer(2);
+    held.set_aside_pending();
+    held.offer(3);
+    held.take_back_set_aside();
+    assert_eq!(held.thaw(), Some(3));
+    // What was set aside does not outlive the catching up.
+    held.freeze();
+    held.offer(4);
+    held.set_aside_pending();
+    assert_eq!(held.thaw(), None);
+    held.freeze();
+    held.take_back_set_aside();
+    assert_eq!(held.thaw(), None);
 }

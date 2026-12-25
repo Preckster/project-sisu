@@ -234,10 +234,21 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The middle button's switch is the stop before "Put all settings back", which ends General.
+    // The middle button's switch is two stops before "Put all settings back", which ends
+    // General: the proxy's choice stands between them.
     keys(
         &mut p,
-        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
+        &[
+            "Enter",
+            "Tab",
+            "Enter",
+            "Shift+Tab",
+            "Shift+Tab",
+            "Space",
+            "Tab",
+            "Tab",
+            "Tab",
+        ],
     );
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
@@ -262,6 +273,7 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
             Stop::Thing("scrolling.middle_button"),
+            Stop::Thing("network.proxy"),
             Stop::PutAllBack,
         ]
     );
@@ -342,9 +354,9 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
     p.type_search("ip");
     assert_eq!(
         p.said.first().map(String::as_str),
-        Some("4 settings match \"ip\".")
+        Some("5 settings match \"ip\".")
     );
-    assert_eq!(p.shown().len(), 4);
+    assert_eq!(p.shown().len(), 5);
     p.type_search("language");
     assert_eq!(
         p.said,
@@ -356,13 +368,13 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
 }
 
 #[test]
-fn the_button_that_shows_what_can_send_something_shows_nineteen() {
+fn the_button_that_shows_what_can_send_something_shows_twenty() {
     let mut p = page(fresh(), OpenAt::Menu);
     p.set_focus(Stop::Filter);
     keys(&mut p, &["Enter"]);
-    assert_eq!(p.shown().len(), 19);
+    assert_eq!(p.shown().len(), 20);
     keys(&mut p, &["Enter"]);
-    assert_ne!(p.shown().len(), 19);
+    assert_ne!(p.shown().len(), 20);
 }
 
 #[test]
@@ -766,4 +778,61 @@ fn a_private_window_has_the_same_setting() {
     assert!(!crate::settings::window::asks_less_motion(
         &p.profile, &p.context
     ));
+}
+
+/// The two states in which the value of the proxy in force is not one of the list: a settings
+/// file that could not be read, and on Windows a stored "the system's" with no variable.
+fn proxy_not_in_the_list() -> [Page; 2] {
+    let unreadable = fresh().with_own(&[(proxy::CHOICE, proxy::UNCHOSEN)]);
+    let mut context = Context::model();
+    context.system.windows = true;
+    context.system.named = None;
+    let system = fresh().with_own(&[(proxy::CHOICE, proxy::SYSTEM)]);
+    [
+        page(unreadable, OpenAt::Proxy),
+        Page::open(
+            context,
+            Keymap::model(),
+            system,
+            Facts::default(),
+            OpenAt::Proxy,
+        ),
+    ]
+}
+
+#[test]
+fn a_proxy_that_is_not_in_the_list_is_not_chosen_by_opening_and_closing_the_list() {
+    for by_click in [false, true] {
+        for mut p in proxy_not_in_the_list() {
+            let before = p.profile.clone();
+            for open in [true, false] {
+                if by_click {
+                    p.click(Stop::Thing(proxy::CHOICE));
+                } else {
+                    keys(&mut p, &["Enter"]);
+                }
+                assert_eq!(p.open, open, "by click: {by_click}");
+            }
+            assert_eq!(p.profile, before, "by click: {by_click}");
+        }
+    }
+}
+
+#[test]
+fn from_a_proxy_that_is_not_in_the_list_down_goes_to_the_first_value_and_up_to_the_last() {
+    for (arrow, value) in [("Down", proxy::NONE), ("Up", proxy::MANUAL)] {
+        for mut p in proxy_not_in_the_list() {
+            keys(&mut p, &["Enter", arrow]);
+            assert_eq!(p.on.as_deref(), Some(value), "{arrow}");
+            let before = p.value(proxy::CHOICE);
+            keys(&mut p, &["Enter"]);
+            // "No proxy" asks first; "Tab" goes from "Cancel" to the answer.
+            if value == proxy::NONE {
+                assert!(p.question.is_some());
+                assert_eq!(p.value(proxy::CHOICE), before);
+                keys(&mut p, &["Tab", "Enter"]);
+            }
+            assert_eq!(p.value(proxy::CHOICE), value, "{arrow}");
+        }
+    }
 }
