@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
-use http::HeaderMap;
+use http::{HeaderMap, Method};
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
@@ -630,7 +630,9 @@ struct Load {
 #[derive(Debug)]
 struct NavigationBody {
     pipeline: PipelineId,
-    body: RequestBody,
+    /// `None` for a form that is sent again: the load has its bytes and no stream, and the
+    /// page's process makes the body itself.
+    body: Option<RequestBody>,
 }
 
 /// A body that the constellation sent to this process inside a load for one of its iframes, which
@@ -1208,7 +1210,8 @@ impl ProcessRecord {
     /// The constellation puts the page of `pipeline` into this process with `load`: it names the
     /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
     /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, it keeps
-    /// that body.
+    /// that body. Of a load that sends a form again, which has no body yet, it notes that the
+    /// process makes it.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
         if let LoadOrigin::Script(initiator) = &load.load_origin {
@@ -1217,26 +1220,28 @@ impl ProcessRecord {
         let mut held = self.held();
         held.navigation_bodies
             .retain(|named| named.pipeline != pipeline);
-        if let Some(body) = &load.data {
+        let made_there = load.form_post.is_some() && load.method == Method::POST;
+        if load.data.is_some() || made_there {
             keep_newest(
                 &mut held.navigation_bodies,
                 MOST_NAMED_PAGES,
                 NavigationBody {
                     pipeline,
-                    body: body.detached_copy(),
+                    body: load.data.as_ref().map(RequestBody::detached_copy),
                 },
             );
         }
     }
 
     /// The body of the navigation of `pipeline`'s page, if the constellation put the page into
-    /// this process with a body. The copy is the caller's to close.
-    pub fn navigation_body(&self, pipeline: PipelineId) -> Option<RequestBody> {
+    /// this process with one: `Some(None)` if the process makes it itself (a form that is sent
+    /// again). A copy is the caller's to close.
+    pub fn navigation_body(&self, pipeline: PipelineId) -> Option<Option<RequestBody>> {
         self.held()
             .navigation_bodies
             .iter()
             .find(|named| named.pipeline == pipeline)
-            .map(|named| named.body.detached_copy())
+            .map(|named| named.body.as_ref().map(RequestBody::detached_copy))
     }
 
     /// The constellation is about to send `load` to this process, for the iframe `context` of the

@@ -32,10 +32,10 @@ use net_traits::{CoreResourceMsg, FetchChannels};
 use preck_broker::storage::cache_storage_rule;
 use preck_broker::{ProcessRecord, admit_callback, admit_relay, resource};
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, GenericCallback, GenericReceiver};
+use servo_base::generic_channel::{self, GenericCallback, GenericReceiver, GenericSharedMemory};
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
-use servo_constellation_traits::LoadData;
+use servo_constellation_traits::{FormPost, LoadData};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
@@ -333,6 +333,7 @@ fn a_carried_body_is_asked_of_its_writer() {
     assert!(
         asking
             .navigation_body(TEST_PIPELINE_ID)
+            .flatten()
             .expect("the body is kept")
             .clone_stream()
             .lock()
@@ -363,6 +364,50 @@ fn a_carried_body_is_asked_of_its_writer() {
         passed.body.expect("a body").clone_stream().lock().is_none(),
         "a late navigation keeps the stream that it came with"
     );
+
+    // A form that is sent again has no body in its load: the asking process makes it, so its
+    // stream stays open and is its own to answer for, until the page is released.
+    let mut again = LoadData::new_for_new_unrelated_webview(page.clone());
+    again.method = "POST".parse().expect("a method");
+    again.form_post = Some(FormPost {
+        url: page.clone(),
+        body: GenericSharedMemory::from_bytes(b"amount=1"),
+    });
+    for released in [false, true] {
+        asking.name_navigation(TEST_PIPELINE_ID, &again);
+        if released {
+            asking.release_pipeline(TEST_PIPELINE_ID);
+        }
+        let (stream, _askers_end) = ipc::channel().expect("a channel");
+        let builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(page.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(page.origin())
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .redirect_mode(RedirectMode::Manual)
+        .body(Some(RequestBody::new(stream, BodySource::Object, None)));
+        let message = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+        let Some(CoreResourceMsg::Fetch(passed, _)) = resource::rule(&asking, message) else {
+            panic!("the form passes: {:?}", asking.refusals());
+        };
+        assert_eq!(
+            passed.body.expect("a body").clone_stream().lock().is_some(),
+            !released,
+            "released: {released}"
+        );
+        if !released {
+            let before = (asking.refused(), writer.refused());
+            passed.unreadable_report.tell("not a message");
+            assert_eq!(
+                (asking.refused(), writer.refused()),
+                (before.0 + 1, before.1),
+                "the asking process writes the body"
+            );
+        }
+    }
 }
 
 #[test]
