@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, Once};
 use std::{thread, time};
@@ -53,50 +53,71 @@ const DISPOSE_PATIENCE: time::Duration = time::Duration::from_secs(1);
 /// player is being dropped.
 const SEEK_POLL: time::Duration = time::Duration::from_millis(10);
 
-/// How long the end of a stream is held back for a pipeline that has not prerolled.
-const PREROLL_PATIENCE: time::Duration = time::Duration::from_secs(2);
+/// How long the position of a playing stream may stand at its end before the end is
+/// taken for lost. See `end_is_lost`.
+const LOST_END_PATIENCE: time::Duration = time::Duration::from_secs(1);
 
-/// GStreamer guesses the type of a stream from its first 2 KiB, or from all of a shorter
-/// one once that has ended.
-const TYPEFIND_BYTES: u64 = 2048;
+/// How far before the duration a stream that has lost its end can stand.
+const LOST_END_MARGIN: gstreamer::ClockTime = gstreamer::ClockTime::from_mseconds(100);
 
-/// Calls `push_end`, which ends the stream, once `pipeline` has prerolled. A stream of
-/// less than `TYPEFIND_BYTES` gets it at once, as it cannot preroll without it.
-/// `pushed` is the number of bytes that the pipeline got.
+fn is_near_the_end(position: gstreamer::ClockTime, duration: gstreamer::ClockTime) -> bool {
+    position.saturating_add(LOST_END_MARGIN) >= duration
+}
+
+/// GStreamer now and then does not pass the end of a small file on to its sinks. The
+/// pipeline then stays playing with its position at the end, and no end of the stream is
+/// reported (GStreamer 1.24, issue #1455).
 ///
-/// A small file is in GStreamer's queues as a whole before the preroll. When the end
-/// follows it there, the sinks now and then never get it, and the media element waits
-/// for its end for ever (GStreamer 1.24, issue #1455).
-///
-/// A pipeline that cannot preroll without the end gets it after `patience`. A seek for
-/// other data or a stop meanwhile changes `resets`, and then this end is dropped: the
-/// new data has an end of its own.
-fn end_once_prerolled(
-    pipeline: gstreamer::Element,
-    resets: Arc<AtomicU64>,
-    pushed: u64,
-    patience: time::Duration,
-    push_end: impl FnOnce() -> Result<(), PlayerError> + Send + 'static,
-) -> Result<(), PlayerError> {
-    if pushed < TYPEFIND_BYTES ||
-        pipeline.state(gstreamer::ClockTime::ZERO).0 != Ok(gstreamer::StateChangeSuccess::Async)
-    {
-        return push_end();
+/// Tells from two looks at the position, `LOST_END_PATIENCE` apart, whether that happened.
+/// `input_ended` says that the pipeline has been given the end of the stream.
+fn end_is_lost(
+    input_ended: bool,
+    playing: bool,
+    before: gstreamer::ClockTime,
+    now: Option<gstreamer::ClockTime>,
+    duration: gstreamer::ClockTime,
+) -> bool {
+    input_ended && playing && now == Some(before) && is_near_the_end(before, duration)
+}
+
+/// Looks at `pipeline` again after `LOST_END_PATIENCE`, and calls `report_end` if it has
+/// lost the end of its stream.
+fn watch_for_lost_end(
+    pipeline: &gstreamer::Element,
+    input_ended: Arc<AtomicBool>,
+    position: gstreamer::ClockTime,
+    report_end: impl FnOnce() + Send + 'static,
+) {
+    let Some(duration) = pipeline.query_duration::<gstreamer::ClockTime>() else {
+        return;
+    };
+    if !input_ended.load(Ordering::SeqCst) || !is_near_the_end(position, duration) {
+        return;
     }
-    let resets_before = resets.load(Ordering::SeqCst);
-    thread::Builder::new()
-        .name("PlayerEndOfStream".to_owned())
+    // A player that is dropped meanwhile must not be kept.
+    let pipeline = pipeline.downgrade();
+    let spawned = thread::Builder::new()
+        .name("PlayerLostEnd".to_owned())
         .spawn(move || {
-            // Returns as soon as the pipeline has prerolled, failed or stopped.
-            let _ = pipeline.state(gstreamer::ClockTime::from_mseconds(
-                patience.as_millis() as u64
-            ));
-            if resets.load(Ordering::SeqCst) == resets_before && push_end().is_err() {
-                log::warn!("The end of a media stream could not be pushed");
+            thread::sleep(LOST_END_PATIENCE);
+            let Some(pipeline) = pipeline.upgrade() else {
+                return;
+            };
+            let (_, state, pending) = pipeline.state(gstreamer::ClockTime::ZERO);
+            if end_is_lost(
+                input_ended.load(Ordering::SeqCst),
+                state == gstreamer::State::Playing && pending == gstreamer::State::VoidPending,
+                position,
+                pipeline.query_position::<gstreamer::ClockTime>(),
+                duration,
+            ) {
+                log::warn!("GStreamer lost the end of a media stream");
+                report_end();
             }
-        })
-        .map(|_| ())
-        .map_err(|_| PlayerError::EOSFailed)
+        });
+    if spawned.is_err() {
+        log::warn!("No thread to watch for the end of a media stream");
+    }
 }
 
 fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Result<Metadata, ()> {
@@ -214,11 +235,9 @@ struct PlayerInner {
     /// Set when the player is being dropped. No `seek_data` waits from then on.
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
-    /// Counts the seeks for other data and the stops. See `end_once_prerolled`.
-    #[ignore_malloc_size_of = "A counter"]
-    resets: Arc<AtomicU64>,
-    /// The bytes pushed since the last stop. See `end_once_prerolled`.
-    pushed: u64,
+    /// Set while the pipeline has been given the end of its stream. See `end_is_lost`.
+    #[conditional_malloc_size_of]
+    input_ended: Arc<AtomicBool>,
     audio_track: TrackChoice,
     video_track: TrackChoice,
 }
@@ -297,8 +316,7 @@ impl PlayerInner {
     }
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
-        self.resets.fetch_add(1, Ordering::SeqCst);
-        self.pushed = 0;
+        self.input_ended.store(false, Ordering::SeqCst);
         self.player.stop();
         self.audio_track.player_stopped();
         self.video_track.player_stopped();
@@ -332,19 +350,10 @@ impl PlayerInner {
         match self.source {
             Some(ref mut source) => {
                 if let PlayerSource::Seekable(source) = source {
-                    let source = source.clone();
-                    end_once_prerolled(
-                        self.player.pipeline(),
-                        self.resets.clone(),
-                        self.pushed,
-                        PREROLL_PATIENCE,
-                        move || {
-                            source
-                                .push_end_of_stream()
-                                .map(|_| ())
-                                .map_err(|_| PlayerError::EOSFailed)
-                        },
-                    )
+                    source
+                        .push_end_of_stream()
+                        .map(|_| self.input_ended.store(true, Ordering::SeqCst))
+                        .map_err(|_| PlayerError::EOSFailed)
                 } else {
                     Ok(())
                 }
@@ -390,10 +399,10 @@ impl PlayerInner {
             if self.enough_data.load(Ordering::Relaxed) {
                 return Err(PlayerError::EnoughData);
             }
-            let length = data.len() as u64;
+            self.input_ended.store(false, Ordering::SeqCst);
             return source
                 .push_buffer(data)
-                .map(|_| self.pushed += length)
+                .map(|_| ())
                 .map_err(|_| PlayerError::BufferPushFailed);
         }
         Err(PlayerError::BufferPushFailed)
@@ -811,8 +820,7 @@ impl GStreamerPlayer {
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
             closing: Arc::new(AtomicBool::new(false)),
-            resets: Arc::new(AtomicU64::new(0)),
-            pushed: 0,
+            input_ended: Arc::new(AtomicBool::new(false)),
             audio_track: TrackChoice::first(true),
             // Disabled above if there is nothing to show video with.
             video_track: TrackChoice::first(self.video_renderer.is_some()),
@@ -854,10 +862,22 @@ impl GStreamerPlayer {
         });
 
         let observer = self.observer.clone();
-        // Handle `position-update` signal.
+        let pipeline = inner.lock().unwrap().player.pipeline().downgrade();
+        let input_ended = inner.lock().unwrap().input_ended.clone();
+        // Handle `position-update` signal. It only comes when the position has changed.
         signal_adapter.connect_position_updated(move |_, position| {
-            if let Some(seconds) = position.map(|p| p.seconds_f64()) {
-                let _ = notify!(observer, PlayerEvent::PositionChanged(seconds));
+            let Some(position) = position else {
+                return;
+            };
+            let _ = notify!(
+                observer,
+                PlayerEvent::PositionChanged(position.seconds_f64())
+            );
+            let observer = observer.clone();
+            if let Some(pipeline) = pipeline.upgrade() {
+                watch_for_lost_end(&pipeline, input_ended.clone(), position, move || {
+                    let _ = notify!(observer, PlayerEvent::EndOfStream);
+                });
             }
         });
 
@@ -1062,7 +1082,7 @@ impl GStreamerPlayer {
                         let enough_data_ = inner.enough_data.clone();
                         let enough_data__ = inner.enough_data.clone();
                         let closing = inner.closing.clone();
-                        let resets = inner.resets.clone();
+                        let input_ended = inner.input_ended.clone();
                         let seek_channel = Arc::new(Mutex::new(SeekChannel::new(closing.clone())));
                         inner.seek_lock = Some(seek_channel.lock().unwrap().sender());
                         servosrc.set_callbacks(
@@ -1092,7 +1112,7 @@ impl GStreamerPlayer {
                                         return false;
                                     };
                                     let (ret, ack_channel) = if servosrc_.set_seek_offset(offset) {
-                                        resets.fetch_add(1, Ordering::SeqCst);
+                                        input_ended.store(false, Ordering::SeqCst);
                                         let _ = notify!(
                                             observer___,
                                             PlayerEvent::SeekData(
@@ -1362,97 +1382,22 @@ mod tests {
         );
     }
 
-    /// A pipeline that waits for its first buffer to preroll, and a receiver that
-    /// hears when its end is pushed.
-    fn end_of_a_pipeline_without_data(
-        resets: Arc<AtomicU64>,
-        pushed: u64,
-        patience: time::Duration,
-    ) -> (
-        gstreamer::Pipeline,
-        gstreamer_app::AppSrc,
-        mpsc::Receiver<()>,
-    ) {
-        gstreamer::init().unwrap();
-        let pipeline = gstreamer::Pipeline::new();
-        let source = gstreamer_app::AppSrc::builder().build();
-        let sink = gstreamer::ElementFactory::make("fakesink").build().unwrap();
-        pipeline.add_many([source.upcast_ref(), &sink]).unwrap();
-        source.link(&sink).unwrap();
-        pipeline.set_state(gstreamer::State::Paused).unwrap();
-        let (sender, receiver) = mpsc::channel();
-        end_once_prerolled(
-            pipeline.clone().upcast(),
-            resets,
-            pushed,
-            patience,
-            move || {
-                let _ = sender.send(());
-                Ok(())
-            },
-        )
-        .unwrap();
-        (pipeline, source, receiver)
-    }
-
     #[test]
-    fn a_stream_too_short_to_guess_its_type_gets_its_end_at_once() {
-        let (pipeline, _source, ended) = end_of_a_pipeline_without_data(
-            Default::default(),
-            TYPEFIND_BYTES - 1,
-            time::Duration::from_secs(60),
-        );
-        assert_eq!(ended.try_recv(), Ok(()));
-        pipeline.set_state(gstreamer::State::Null).unwrap();
-    }
-
-    #[test]
-    fn the_end_waits_for_the_preroll() {
-        let (pipeline, source, ended) = end_of_a_pipeline_without_data(
-            Default::default(),
-            TYPEFIND_BYTES,
-            time::Duration::from_secs(60),
-        );
-        assert!(
-            ended
-                .recv_timeout(time::Duration::from_millis(200))
-                .is_err()
-        );
-        source
-            .push_buffer(gstreamer::Buffer::with_size(1).unwrap())
-            .unwrap();
-        assert_eq!(ended.recv_timeout(time::Duration::from_secs(10)), Ok(()));
-        pipeline.set_state(gstreamer::State::Null).unwrap();
-    }
-
-    #[test]
-    fn a_pipeline_that_does_not_preroll_gets_its_end() {
-        let (pipeline, _source, ended) = end_of_a_pipeline_without_data(
-            Default::default(),
-            TYPEFIND_BYTES,
-            time::Duration::from_millis(100),
-        );
-        assert_eq!(ended.recv_timeout(time::Duration::from_secs(10)), Ok(()));
-        pipeline.set_state(gstreamer::State::Null).unwrap();
-    }
-
-    #[test]
-    fn a_seek_or_stop_drops_the_held_end() {
-        let resets = Arc::new(AtomicU64::new(0));
-        let (pipeline, source, ended) = end_of_a_pipeline_without_data(
-            resets.clone(),
-            TYPEFIND_BYTES,
-            time::Duration::from_secs(60),
-        );
-        resets.fetch_add(1, Ordering::SeqCst);
-        source
-            .push_buffer(gstreamer::Buffer::with_size(1).unwrap())
-            .unwrap();
-        assert_eq!(
-            ended.recv_timeout(time::Duration::from_secs(10)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        );
-        pipeline.set_state(gstreamer::State::Null).unwrap();
+    fn a_playing_stream_that_stands_at_its_end_has_lost_it() {
+        let milliseconds = gstreamer::ClockTime::from_mseconds;
+        let duration = milliseconds(5008);
+        let stuck = milliseconds(5006);
+        assert!(end_is_lost(true, true, stuck, Some(stuck), duration));
+        // More data may come.
+        assert!(!end_is_lost(false, true, stuck, Some(stuck), duration));
+        // Paused, or waiting for something.
+        assert!(!end_is_lost(true, false, stuck, Some(stuck), duration));
+        // Still playing.
+        assert!(!end_is_lost(true, true, stuck, Some(duration), duration));
+        assert!(!end_is_lost(true, true, stuck, None, duration));
+        // Stands still far from the end.
+        let early = milliseconds(4000);
+        assert!(!end_is_lost(true, true, early, Some(early), duration));
     }
 
     #[test]
