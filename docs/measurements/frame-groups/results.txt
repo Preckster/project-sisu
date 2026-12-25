@@ -1,3 +1,9 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 100-frames-plain before 0 RESULT loaded=true frames=100 new=300 median_ms=8.027 mean_ms=8.343 cpu_ms=21.129 groups=0
 100-frames-plain after 0 RESULT loaded=true frames=100 new=300 median_ms=7.291 mean_ms=7.672 cpu_ms=21.452 groups=0
 100-frames-blend before 0 RESULT loaded=true frames=100 new=300 median_ms=8.587 mean_ms=9.109 cpu_ms=22.118 groups=0
