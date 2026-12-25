@@ -3982,6 +3982,15 @@ impl VirtualMethods for HTMLMediaElement {
         old_doc.unregister_active_media_element(self);
         self.update_keep_alive();
 
+        // A player in a media process is of the page that it was made for, whose mute it goes
+        // by. In another page the element needs a new one, so it loads anew.
+        if pref!(media_process_enabled) &&
+            self.player.borrow().is_some() &&
+            old_doc.webview_id() != self.owner_document().webview_id()
+        {
+            self.media_element_load_algorithm(cx);
+        }
+
         // Note that media control id should be adopting between documents so "privileged"
         // document.servoGetMediaControls(id) API is keeping access to the whitelist of media
         // controls identifiers.

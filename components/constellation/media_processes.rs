@@ -147,6 +147,11 @@ impl MediaProcesses {
         self.running.retain(|(of, _), _| *of != event_loop);
     }
 
+    /// Ends the media process of one page of a content process.
+    pub(crate) fn end_page(&mut self, event_loop: ScriptEventLoopId, webview: WebViewId) {
+        self.running.remove(&(event_loop, webview));
+    }
+
     /// Ends the media process that its content process reports as lost.
     pub(crate) fn end_lost(&mut self, event_loop: ScriptEventLoopId, number: u64) {
         self.running
