@@ -34,7 +34,7 @@ use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PainterId, PipelineId, PipelineNamespace,
-    PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId,
+    PipelineNamespaceId, ScriptEventLoopId, TEST_WEBVIEW_ID, WebViewId,
 };
 use servo_constellation_traits::{
     HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
@@ -449,6 +449,47 @@ fn page_in_a_frame(world: &World, page: PipelineId, frame: BrowsingContextId) ->
 /// Whether the gate passes `message` on.
 fn passes(world: &World, message: M) -> bool {
     constellation::rule(&world.record, (world.webview, world.page, message)).is_some()
+}
+
+#[test]
+fn check_14_a_log_line_or_a_crash_names_only_the_senders_own_event_loop() {
+    // `constellation::own_event_loop`, through the gate's `rule`.
+    use servo_constellation_traits::LogEntry;
+    let world = world();
+    let own = ScriptEventLoopId::new();
+    let another = ScriptEventLoopId::new();
+    world.record.set_event_loop(own);
+    let entries = || {
+        [
+            LogEntry::Panic("a".into(), "b".into()),
+            LogEntry::Error("a".into()),
+            LogEntry::Warn("a".into()),
+        ]
+    };
+    let logs = |named, entry| {
+        let message = M::LogEntry(named, None, entry);
+        constellation::rule(
+            &world.record,
+            (
+                servo_base::id::TEST_WEBVIEW_ID,
+                servo_base::id::TEST_PIPELINE_ID,
+                message,
+            ),
+        )
+        .is_some()
+    };
+
+    for entry in entries() {
+        assert!(logs(Some(own), entry), "its own event loop");
+    }
+    for entry in entries() {
+        assert!(logs(None, entry), "a thread with no number");
+    }
+    assert_eq!(world.record.refused(), 0);
+    for entry in entries() {
+        assert!(!logs(Some(another), entry), "another event loop");
+    }
+    assert_eq!(world.record.refused(), 3);
 }
 
 #[test]
