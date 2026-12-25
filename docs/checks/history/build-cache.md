@@ -201,15 +201,17 @@ Read on 25 December 2026 from runs of 24 December (UTC), after each part had its
 
 | Pull request (runs) | Linux: build, unit, engines, pages, boa | Windows: build, window, unit, boa | Longest part: Linux, Windows |
 | --- | --- | --- | --- |
-| 1158 (51670396124, 51670396148) | 90.8, 93.7, 96.4, 94.1, 97.5 | 93.2, 94.3, 98.0, 97.7 | 27.3, 31.4 |
-| 1212 (51670303324, 51670303341) | 90.8, 93.7, 96.4, 94.1, 99.9 | 93.2, 94.3, 99.7, 99.5 | 23.9, 30.7 |
-| 1220 (51671039998, 51671039973) | 99.8, 99.9, 100, 99.9, 99.9 | 93.2, 94.3, 99.7, 99.5 | 20.8, 30.3 |
+| 1158 (51670396124, 51670396148) | 90.8, 93.7, 96.4, 94.1, 97.5 | (93.2), 94.3, 98.0, 97.7 | 27.3, 31.4 |
+| 1212 (51670303324, 51670303341) | 90.8, 93.7, 96.4, 94.1, 99.9 | (93.2), 94.3, 99.7, 99.5 | 23.9, 30.7 |
+| 1220 (51671039998, 51671039973) | 99.8, 99.9, 100, 99.9, 99.9 | (93.2), 94.3, 99.7, 99.5 | 20.8, 30.3 |
 | 1236 (51670386048, 51670385916) | 90.6, 93.5, 100, 94.0, 99.5 | 75.2, 94.1, 94.2, 99.2 | 25.4, 28.1 |
 | 1342 (51670385875, 51670385721) | 90.8, 93.8, 100, 94.1, 99.5 | 75.5, 94.3, 94.3, 93.6 | 26.2, 30.4 |
 | **Median** | | | **25.4, 30.4** |
 
+The figures in brackets are not of the whole job: 487 compile requests of about 2,290, those after the smoke tests. The two smoke steps before them took more than 10 minutes together, after which the `sccache` server ends by itself and a new one counts from nothing. In the other two runs they took less, and the report is whole.
+
 Fetching a store took 16 to 144 s on Linux and 21 to 99 s on Windows.
 
-**The Windows `build` part on `dev` had no hits.** In the push runs 51667897611 and 51677264814 it fetched a store and hit 0.00% of the Rust compiles (491 misses each), while pull requests that fetched the same kind of store hit 75 to 93%. A push to `dev` also builds the browser window there, so it writes more than a pull request does, and the folder ended at its limit of 2 GiB. The likely cause, read from this and not tried: `sccache` drops the files that were used longest ago first, which are the ones that the next build asks for first, so each miss drops what the next compile needs. The limit of this part is now 3500 MiB. That it brings the hits back has not been run: a push to `dev` shows it from the second run after the change.
+**The Windows `build` part on `dev` gained nothing from its store.** In the push runs 51667897611 and 51677264814 it fetched a store, and `.\mach build` took 950 and 1,104 s, against 877 s in run 51657287949, which had no store, and 298 to 485 s in the five pull requests, which had the store of that run. The report of these two runs covers only what was compiled after the smoke tests (about 700 requests of 2,500: the browser window and the tests of the crates); of that, 0.00% of the Rust compiles hit (491 misses each). A push to `dev` also builds the browser window there, so it writes more than a pull request does, and the folder ended at its limit of 2 GiB. The likely cause, read from this and not tried: `sccache` drops the files that were used longest ago first, which are the ones that the next build asks for first, so each miss drops what the next compile needs. A pull request has a wider limit and drops nothing: it missed only what the store had lost already (253 and 256 Rust compiles in the two whole reports). In all five the folder ended at 2.5 GiB, which is about what a push to `dev` needs. The limit of this part is now 3500 MiB. That it brings the hits back has not been run: a push to `dev` shows it from the second run after the change.
 
 **The longest Linux part now.** Medians of the same five runs. Of `build, smoke tests, window`, the three largest steps are `./mach build` (320 s), the three smoke runs side by side (295 s) and `./mach build -p preck-shell` (173 s); the check of what leaves past a proxy takes 165 s and the typing check about 60 s. Of the unit tests, which were the longest in two of the five runs, they are `./mach test-unit` (796 s), the tests of `preck-broker` (229 s) and `./mach bootstrap` (163 s). What could take time off the first, not tried: run the proxy and typing checks beside the smoke runs, at most about 3.7 minutes. Five minutes need a step moved to another part as well, and the check as a whole gets shorter by less when another part is then the longest.
