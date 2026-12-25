@@ -1,0 +1,17 @@
+# Copyright (c) Preck.Dev
+# Public pages that usually have many frames: a short name and the address.
+mdn-mix-blend-mode https://developer.mozilla.org/en-US/docs/Web/CSS/mix-blend-mode
+mdn-blend-mode-values https://developer.mozilla.org/en-US/docs/Web/CSS/blend-mode
+mdn-background-blend https://developer.mozilla.org/en-US/docs/Web/CSS/background-blend-mode
+mdn-filter https://developer.mozilla.org/en-US/docs/Web/CSS/filter
+mdn-transform-function https://developer.mozilla.org/en-US/docs/Web/CSS/transform-function
+mdn-gradient https://developer.mozilla.org/en-US/docs/Web/CSS/gradient
+mdn-iframe https://developer.mozilla.org/en-US/docs/Web/HTML/Element/iframe
+w3schools-iframe https://www.w3schools.com/html/html_iframe.asp
+w3schools-blend https://www.w3schools.com/cssref/pr_mix-blend-mode.php
+weather https://weather.com/
+dailymail https://www.dailymail.co.uk/
+cnn https://edition.cnn.com/
+speed-of-ads https://www.yahoo.com/
+globo https://www.globo.com/
+foxnews https://www.foxnews.com/

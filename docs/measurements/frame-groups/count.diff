@@ -1,0 +1,20 @@
+Copyright (c) Preck.Dev
+
+Adds a line to the log for each display list that gets a group which it did not get before
+pull request 1412. `job.sh` applies it to the build with the change.
+
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index 5106010fc1..edafecd3db 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -661,6 +661,10 @@ impl DisplayListBuilder<'_> {
+             // page around it. WebRender only needs a stacking context for this when something
+             // blends in the root stacking context or directly in the root element.
+             StackingContextFragments::Root => {
++                let before = is_blend_container;
++                if !before && stacking_context.children.iter().any(|child| child.is_for_root_element() && child.has_child_with_mix_blend_mode()) {
++                    eprintln!("NEWGROUP {:?}", self.paint_info.pipeline_id);
++                }
+                 is_blend_container |= stacking_context
+                     .children
+                     .iter()
