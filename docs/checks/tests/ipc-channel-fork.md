@@ -6,7 +6,11 @@
 
 # Tests of ipc-channel (our fork)
 
-What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-crate) say more about.
+The `cargo test` steps of this crate in the two build workflows, one row for each command, in alphabetical order of the command. The rules of these tables: [Tests of each crate](../../checks.md#tests-of-each-crate).
+
+| Command | Runs on | What it is |
+| --- | --- | --- |
+| `cargo test --manifest-path ../ipc-channel-fork/Cargo.toml` | Windows | The tests of our fork of `ipc-channel`. More [below](#cargo-test---manifest-path-ipc-channel-forkcargotoml). |
 
 ## `cargo test --manifest-path ../ipc-channel-fork/Cargo.toml`
 
