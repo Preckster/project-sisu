@@ -400,6 +400,7 @@ fn fetch_builder(webview: WebViewId, mode: RequestMode) -> RequestBuilder {
     )
     .origin(own().origin())
     .mode(mode)
+    .pipeline_id(Some(page(1)))
 }
 
 fn send_fetch(gate: &GenericSender<CoreResourceMsg>, builder: RequestBuilder) -> RequestId {

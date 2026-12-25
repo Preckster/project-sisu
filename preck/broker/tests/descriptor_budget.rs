@@ -560,7 +560,9 @@ fn check_532_the_requests_of_a_process_that_ended_are_cancelled() {
         GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
     let mut ids = Vec::new();
     for index in 0..10 {
-        let builder = request().keep_alive(index == 0);
+        let builder = request()
+            .keep_alive(index == 0)
+            .pipeline_id(Some(TEST_PIPELINE_ID));
         ids.push(builder.id);
         gate.send(CoreResourceMsg::Fetch(
             builder,
