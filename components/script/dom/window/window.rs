@@ -2926,6 +2926,12 @@ impl Window {
         reflow_phases_run
     }
 
+    /// Wait for no answer to a stop any more. One that was asked for while the page was being
+    /// left may have been dropped, and then none comes.
+    pub(crate) fn forget_scroll_stops(&self) {
+        self.stops_unanswered.borrow_mut().clear();
+    }
+
     /// Whether to take in a report of painting about this node. One that was made before
     /// painting heard of a stop would put the node back where the glide had it. `stopped`
     /// says that the report answers a stop.

@@ -1269,6 +1269,9 @@ impl Document {
         // pictures of its canvases are there: the page would wait for that and never be painted
         // again.
         self.waiting_on_canvas_image_updates.set(false);
+        // The same for a stop of a smooth scroll: until its answer comes, the page takes in
+        // no offset of that node.
+        self.window().forget_scroll_stops();
         self.window().resume(cx);
         if let Some(media) = ServoMedia::try_get() {
             media.resume(&client_context_id);

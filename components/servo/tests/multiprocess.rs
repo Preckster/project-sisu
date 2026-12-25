@@ -53,6 +53,7 @@ mod multiprocess {
     pub(crate) mod page_zoom;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
+    pub(crate) mod scroll_after_back;
     pub(crate) mod shown_in_tab;
     pub(crate) mod text_of_its_own;
     pub(crate) mod web_fonts;
