@@ -10,8 +10,8 @@ Check 15 of [the first process checks what a content process asks for](../proces
 
 `SetFavicon` carries the icon together with the address of the document that it was read for, and the window shows the icon on the pages of that address's site. The address therefore says on which site's page the icon appears, and it is not the sender's to choose.
 
-**What is checked.** After check 26 (the window, and a page at its top), the address is of a site that the process holds. `about:`, `data:` and `file:` addresses name no site and pass. A message of a page that was left is dropped before the address is looked at, and is not counted.
+**What is checked.** After check 26 (the window, and a page at its top), the address is one that a page of the process at the top of that window, waiting or active, may give a history entry of its own (`ProcessRecord::may_change_history_to`). A site that the process merely holds is not enough, and nor is another origin of the page's own site. What [#1410](1410-document-open.md) lists as still refused for a history address is refused here too.
 
-**What is not checked.** A process that holds several sites can name any one of them.
+**Late messages.** With no page at the top, the message is dropped before the address is looked at. An address that only a page that was left may give is dropped too. Neither is counted.
 
-Test: `check_15_the_address_of_an_icon_is_of_a_site_the_process_holds` (`preck/broker/tests/embedder.rs`). Without the check it fails: the address of another site is passed on.
+Test: `check_15_the_address_of_an_icon_is_one_that_its_page_may_say_it_is_at` (`preck/broker/tests/embedder.rs`).

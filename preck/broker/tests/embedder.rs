@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
@@ -41,6 +42,7 @@ use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedM
 use servo_base::id::{
     Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
+use servo_constellation_traits::{LoadData, LoadOrigin};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{MutableOrigin, ServoUrl};
@@ -1670,38 +1672,78 @@ fn check_26_a_late_title_of_a_page_that_lost_the_tab_is_dropped_and_not_counted(
 }
 
 /// Check 15, the address that comes with an icon (issue #1627): the window shows the icon on the
-/// pages of that address's site.
+/// pages of that address's site, so it is one that the page may give a history entry of its own.
 #[test]
-fn check_15_the_address_of_an_icon_is_of_a_site_the_process_holds() {
+fn check_15_the_address_of_an_icon_is_one_that_its_page_may_say_it_is_at() {
     let world = world();
     let (webview, page) = (world.webview, world.page);
-    let icon =
-        |address: &str| EmbedderMsg::SetFavicon(webview, Some((url(address).into_url(), image())));
+    let icon = |webview, address: &str| {
+        EmbedderMsg::SetFavicon(webview, Some((url(address).into_url(), image())))
+    };
     let record = record_of(webview, &[(page, false)]);
     record.activate_top_level(page, Epoch(1));
-    for own in [
+    // A second site that the process holds, by a page in another window.
+    let bank = "http://bank.example/";
+    record.hold_url(&url(bank));
+    record.hold_pipeline(world.second_page, world.second_webview, &url(bank));
+
+    let pushed = "http://www.own.example/pushed";
+    record.note_history_address(page, &url(pushed));
+    for own in ["http://www.own.example/another/path", pushed] {
+        assert!(
+            embedder::rule(&record, icon(webview, own)).is_some(),
+            "{own}"
+        );
+    }
+    assert!(embedder::rule(&record, EmbedderMsg::SetFavicon(webview, None)).is_some());
+
+    // A blank popup that its opener writes with `document.open()` is at the opener's address.
+    let (popup, popup_webview) = (
+        pipeline(1, 20),
+        WebViewId::new(PainterId::from(IdNamespace(3))),
+    );
+    let mut blank = LoadData::new_for_no_page(url("about:blank"));
+    blank.load_origin = LoadOrigin::Script(
+        MutableOrigin::new(url("http://www.own.example/page.html").origin()).snapshot(),
+    );
+    record.note_blank_page(popup, page, &blank, SandboxingFlagSet::empty());
+    record.hold_pipeline(popup, popup_webview, &url("about:blank"));
+    let lent = "http://www.own.example/page.html";
+    assert!(embedder::rule(&record, icon(popup_webview, lent)).is_some());
+    assert_eq!(record.refused(), 0);
+
+    for (refused, other) in [
         "http://cdn.own.example/a",
         "about:blank",
         "data:text/html,a",
-    ] {
-        assert!(embedder::rule(&record, icon(own)).is_some(), "{own}");
+        "file:///tmp/x",
+        bank,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            embedder::rule(&record, icon(webview, other)).is_none(),
+            "{other}"
+        );
+        assert_eq!(record.refused(), refused + 1, "{other}");
     }
-    assert!(embedder::rule(&record, EmbedderMsg::SetFavicon(webview, None)).is_some());
-    assert_eq!(record.refused(), 0);
 
-    let other = "http://other.example/page.html";
-    assert!(embedder::rule(&record, icon(other)).is_none());
-    assert_eq!(record.refused(), 1, "another site's address");
-
-    // A page that was left says it too late: dropped, and not counted.
+    // The next page of the window is loading: the old page's icon is late, not refused.
+    let counted = record.refused();
+    let next = "http://cdn.own.example/a";
+    record.hold_pipeline(pipeline(1, 21), webview, &url(next));
     record.leave_top_level(page);
-    assert!(embedder::rule(&record, icon(other)).is_none());
-    assert_eq!(record.refused(), 1, "a page that was left");
+    assert!(embedder::rule(&record, icon(webview, lent)).is_none());
+    assert!(embedder::rule(&record, icon(webview, next)).is_some());
+    assert_eq!(record.refused(), counted, "a page that was left");
+
+    // No page at the top any more: dropped before the address is looked at.
+    record.release_pipeline(pipeline(1, 21));
+    assert!(embedder::rule(&record, icon(webview, bank)).is_none());
+    assert_eq!(record.refused(), counted, "a late message");
 }
 
-/// Check 26, the accessibility tree: `accessibility_of_the_active_page` in `src/embedder.rs`, and
-/// what the constellation tells the record (`ProcessRecord::activate_top_level` and
-/// `leave_top_level`, from `set_frame_tree_for_webview`).
 #[test]
 fn check_26_only_the_active_top_level_page_updates_the_accessibility_tree() {
     let world = world();

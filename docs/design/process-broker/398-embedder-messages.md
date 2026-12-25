@@ -31,7 +31,7 @@ Section 5.6 of [The first process checks what a content process asks for](../pro
 | `ClearClipboard` | **Yes** | window (26); an activation of a page of the window, or a copy or cut command, in the last 5 seconds (28) |
 | `SetClipboardText` | **Yes** | window (26); as `ClearClipboard` (28) |
 | `SetCursor` | **Yes** | window (26) |
-| `SetFavicon` | **Yes** | window (26); a page at the top that is the window's page now or is loading, as `ChangePageTitle` (26); the icon's address is of a held site (15, [its page](1627-address-of-an-icon.md)) |
+| `SetFavicon` | **Yes** | window (26); a page at the top that is the window's page now or is loading, as `ChangePageTitle` (26); the icon's address is one that the page may give a history entry (15, [its page](1627-address-of-an-icon.md)) |
 | `GetWindowRect` | **Yes** | window (26); a refused request is answered with the empty rectangle |
 | `GetScreenMetrics` | **Yes** | window (26); a refused request is answered with the default metrics |
 | `NotifyFullscreenStateChanged` | **Yes, the window only** | window (26). Entering fullscreen is not gated on an act of the user here: the page's script gates it (`has_transient_activation`), and a process that has been taken over can put its own window into fullscreen (F29) |
