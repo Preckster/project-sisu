@@ -205,7 +205,7 @@ impl EventLoop {
                     preck_broker::admit_memory_profiler(record, &constellation.mem_profiler_chan),
                     preck_broker::admit_namespace_requests(
                         record,
-                        constellation.namespace_ipc_sender.clone(),
+                        constellation.process_namespace_sender.clone(),
                     ),
                 ),
                 None => (
@@ -505,8 +505,9 @@ impl EventLoop {
     /// The constellation puts pipeline `pipeline` into this event loop, for the page at `url` in
     /// `webview_id`: its process may speak for it to the constellation
     /// and to painting from now on (docs/design/process-broker.md, F4), and `is_in_its_tab` says
-    /// whether the page belongs to what its web view shows (check 42). This must happen before
-    /// the pipeline is sent to the process.
+    /// whether the page belongs to what its web view shows (check 42). `sandboxing` is what the
+    /// page is made with, which a frame in it has too (check 15). This must happen before the
+    /// pipeline is sent to the process.
     pub(crate) fn hold_pipeline(
         &self,
         pipeline: PipelineId,
@@ -514,13 +515,28 @@ impl EventLoop {
         url: &ServoUrl,
         is_frame: bool,
         is_in_its_tab: bool,
+        sandboxing: SandboxingFlagSet,
     ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.hold_pipeline_as(pipeline, webview_id, url, is_frame, is_in_its_tab);
+            record.hold_page(
+                pipeline,
+                webview_id,
+                url,
+                is_frame,
+                is_in_its_tab,
+                sandboxing,
+            );
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
+        let _ = (
+            pipeline,
+            webview_id,
+            url,
+            is_frame,
+            is_in_its_tab,
+            sandboxing,
+        );
     }
 
     /// A WebDriver session sent keys to an element of `pipeline`: if that element is a file

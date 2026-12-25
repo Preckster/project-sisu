@@ -204,6 +204,12 @@ impl WebViewRenderer {
         }
     }
 
+    /// Takes up the document and the watch of a new WebRender.
+    pub(crate) fn set_webrender(&mut self, document: DocumentId, drawing: DrawingWatch) {
+        self.webrender_document = document;
+        self.drawing = drawing;
+    }
+
     fn hit_test(&self, webrender_api: &RenderApi, point: DevicePoint) -> Vec<PaintHitTestResult> {
         Painter::hit_test_at_point_with_api_and_document(
             webrender_api,
