@@ -37,6 +37,10 @@ tests![
     test_history_state_after_a_stopped_back_in_several_processes,
     test_no_state_across_sandboxing_in_one_process,
     test_no_state_across_sandboxing_in_several_processes,
+    test_history_states_after_a_reload_in_one_process,
+    test_history_states_after_a_reload_in_several_processes,
+    test_history_states_of_a_page_with_a_frame_let_go_in_one_process,
+    test_history_states_of_a_page_with_a_frame_let_go_in_several_processes,
 ];
 
 /// How long the server keeps back an answer that a test stops.
@@ -313,6 +317,36 @@ fn let_go(case: &Case) {
     case.wait("w.atLoad + ' ' + w.history.state", "state again");
 }
 
+/// A reload, of a page that was never let go, keeps the states of the entries it made.
+fn reloaded(case: &Case) {
+    case.push("/pushed");
+    case.run("w.history.pushState('second', '', '/second')");
+    // The second round reloads a page that was itself loaded by a reload.
+    for _ in 0..2 {
+        case.run("w.notReloaded = true; w.location.reload()");
+        case.wait("String(w.notReloaded)", "undefined");
+        case.wait_for_path("/second");
+        case.run("w.history.back()");
+        case.wait_for_path("/pushed");
+        case.state_is_whole();
+        case.run("w.history.forward()");
+        case.wait_for_path("/second");
+        case.wait("String(w.history.state)", "second");
+    }
+}
+
+/// As `let_go`, for a page that has a frame of its own when it is let go.
+fn let_go_with_a_frame(case: &Case) {
+    case.wait("String(!!w.document.body)", "true");
+    case.run(
+        "const frame = w.document.createElement('iframe'); \
+         frame.onload = () => w.framed = 'yes'; frame.src = '/inner'; \
+         w.document.body.append(frame)",
+    );
+    case.wait("String(w.framed)", "yes");
+    let_go(case);
+}
+
 /// The person stops a Back before the page that it loads again arrives. The next Back finds
 /// the state of that entry as before.
 fn stopped(case: &Case) {
@@ -519,6 +553,22 @@ fn test_history_states_beside_a_replaced_entry_in_one_process() {
 
 fn test_history_states_beside_a_replaced_entry_in_several_processes() {
     test_whole_history_state(true, 0, true, replaced);
+}
+
+fn test_history_states_after_a_reload_in_one_process() {
+    test_whole_history_state(false, 20, false, reloaded);
+}
+
+fn test_history_states_after_a_reload_in_several_processes() {
+    test_whole_history_state(true, 20, false, reloaded);
+}
+
+fn test_history_states_of_a_page_with_a_frame_let_go_in_one_process() {
+    test_whole_history_state(false, 0, true, let_go_with_a_frame);
+}
+
+fn test_history_states_of_a_page_with_a_frame_let_go_in_several_processes() {
+    test_whole_history_state(true, 0, true, let_go_with_a_frame);
 }
 
 fn test_history_state_after_a_stopped_back_in_one_process() {

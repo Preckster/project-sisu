@@ -8398,7 +8398,7 @@ where
                 if let Some(pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
                     pipeline.history_state_id = history_state_id;
                     pipeline.inherited_history_states =
-                        webview.session_history.states_of_discarded(pipeline_id);
+                        webview.session_history.states_of(pipeline_id);
                     pipeline.inherited_history_states.extend(history_state_id);
                 }
                 webview.add_pending_change(SessionHistoryChange {
@@ -8805,6 +8805,7 @@ where
         };
 
         webview.replace_history_entry(pipeline_id, history_state_id, url);
+        self.prune_kept_history_states(webview_id);
         self.notify_history_changed(webview_id);
     }
 
@@ -9774,17 +9775,16 @@ where
                         NeedsToReload::No(change.new_pipeline_id),
                     );
 
-                    // A reload of a page that history loaded again: the entries still name the
-                    // states of the document before that one.
-                    if same_page &&
-                        let NeedsToReload::No(replaced) = replace_reloader &&
-                        let Some(states) = self
-                            .pipelines
-                            .get(&replaced)
-                            .map(|pipeline| pipeline.inherited_history_states.clone()) &&
-                        let Some(pipeline) = self.pipelines.get_mut(&change.new_pipeline_id)
-                    {
-                        pipeline.inherited_history_states = states;
+                    // A reload: the entries name the states of the documents before this
+                    // one, which has stored none of them.
+                    if same_page && let NeedsToReload::No(replaced) = replace_reloader {
+                        let mut states = webview.session_history.states_of(change.new_pipeline_id);
+                        if let Some(replaced) = self.pipelines.get(&replaced) {
+                            states.extend(&replaced.inherited_history_states);
+                        }
+                        if let Some(pipeline) = self.pipelines.get_mut(&change.new_pipeline_id) {
+                            pipeline.inherited_history_states = states;
+                        }
                     }
 
                     match replace_reloader {
@@ -9992,7 +9992,6 @@ where
             past_trim.chain(future_trim).collect::<Vec<_>>()
         };
 
-        let mut dead_pipelines = vec![];
         for evicted_id in pipelines_to_evict {
             // A traversal that has to load a document again moves the history before that
             // document is there. Until then the frame goes on showing the page it had, which
@@ -10004,18 +10003,19 @@ where
                 continue;
             };
 
+            // Before it is closed: closing its frames drops what no entry names.
+            if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                webview.session_history.replace_reloader(
+                    NeedsToReload::No(evicted_id),
+                    NeedsToReload::Yes(evicted_id, load_data),
+                );
+            }
             self.keep_state_of_let_go(webview_id, evicted_id);
-            dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, load_data)));
             self.close_pipeline(evicted_id, DiscardBrowsingContext::No);
         }
 
-        if let Some(webview) = self.webviews.get_mut(&webview_id) {
-            for (alive_id, dead) in dead_pipelines {
-                webview
-                    .session_history
-                    .replace_reloader(NeedsToReload::No(alive_id), dead);
-            }
-        };
+        // Every navigation ends here, also one that cut the entries ahead.
+        self.prune_kept_history_states(webview_id);
     }
 
     #[servo_tracing::instrument(skip_all)]

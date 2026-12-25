@@ -135,24 +135,27 @@ impl JointSessionHistory {
         (discarded, states)
     }
 
-    /// The history states of the entries of the discarded page `pipeline_id`.
-    pub(crate) fn states_of_discarded(&self, pipeline_id: PipelineId) -> FxHashSet<HistoryStateId> {
+    /// The history states of the entries of the page `pipeline_id`, discarded or not.
+    pub(crate) fn states_of(&self, pipeline_id: PipelineId) -> FxHashSet<HistoryStateId> {
         self.past
             .iter()
             .chain(&self.future)
             .filter_map(|diff| match diff {
                 SessionHistoryDiff::Pipeline {
-                    pipeline_reloader: NeedsToReload::Yes(discarded, _),
+                    pipeline_reloader,
                     old_history_state_id,
                     new_history_state_id,
                     ..
                 } |
                 SessionHistoryDiff::Hash {
-                    pipeline_reloader: NeedsToReload::Yes(discarded, _),
+                    pipeline_reloader,
                     old_history_state_id,
                     new_history_state_id,
                     ..
-                } if *discarded == pipeline_id => {
+                } if match pipeline_reloader {
+                    NeedsToReload::No(id) | NeedsToReload::Yes(id, _) => *id == pipeline_id,
+                } =>
+                {
                     Some([*old_history_state_id, *new_history_state_id])
                 },
                 _ => None,
