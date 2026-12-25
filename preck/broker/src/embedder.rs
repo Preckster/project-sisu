@@ -313,7 +313,7 @@ fn top_page_held(
 
 /// **Check 15, the address that comes with an icon** (#1627): an address that a page at the top of
 /// the window may give a history entry of its own, not one of any site that the process holds. A
-/// late one, which only a page that was left may give, is dropped and not counted.
+/// late one, of a page that was left or closed a moment ago, is dropped and not counted.
 fn address_of_an_icon(
     record: &ProcessRecord,
     message: &'static str,

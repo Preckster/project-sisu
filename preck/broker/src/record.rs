@@ -1866,7 +1866,8 @@ impl ProcessRecord {
     /// Whether a page at the top of `webview` may give `url` as the address of its icon (check
     /// 15, #1627): an address that it may give a history entry of its own
     /// ([`ProcessRecord::may_change_history_to`]). `Some(true)` if a page that is waiting or
-    /// active may; `Some(false)` if only a page that was left may, whose message is late.
+    /// active may. `Some(false)` if the message is late: only a page that was left may, or a
+    /// page at the top was closed within [`RELEASED_GRACE`], whose address is no longer known.
     pub(crate) fn may_give_icon_address(&self, webview: WebViewId, url: &ServoUrl) -> Option<bool> {
         // The pages first: `may_change_history_to` takes the lock itself.
         let pages: Vec<(PipelineId, bool)> = self
@@ -1884,7 +1885,12 @@ impl ProcessRecord {
         if may(true) {
             return Some(true);
         }
-        may(false).then_some(false)
+        if may(false) {
+            return Some(false);
+        }
+        Self::released_within_grace(&self.held())
+            .any(|gone| !gone.is_frame && gone.webview_id == webview)
+            .then_some(false)
     }
 
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the

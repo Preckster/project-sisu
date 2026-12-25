@@ -1738,12 +1738,20 @@ fn check_15_the_address_of_an_icon_is_one_that_its_page_may_say_it_is_at() {
     assert!(embedder::rule(&record, icon(webview, next)).is_some());
     assert_eq!(record.refused(), counted, "a page that was left");
 
+    // The old page is closed, not left: its icon is late all the same.
+    record.release_pipeline(page);
+    assert!(embedder::rule(&record, icon(webview, lent)).is_none());
+    assert_eq!(record.refused(), counted, "a page that was closed");
+
     // No page at the top any more: dropped before the address is looked at.
     record.release_pipeline(pipeline(1, 21));
     assert!(embedder::rule(&record, icon(webview, bank)).is_none());
     assert_eq!(record.refused(), counted, "a late message");
 }
 
+/// Check 26, the accessibility tree: `accessibility_of_the_active_page` in `src/embedder.rs`, and
+/// what the constellation tells the record (`ProcessRecord::activate_top_level` and
+/// `leave_top_level`, from `set_frame_tree_for_webview`).
 #[test]
 fn check_26_only_the_active_top_level_page_updates_the_accessibility_tree() {
     let world = world();
