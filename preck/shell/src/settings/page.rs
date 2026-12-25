@@ -12,7 +12,7 @@
 
 use super::fixed::{ChecksView, Updates, checks_view};
 use super::keys::Keymap;
-use super::profile::{Context, Profile, change, choose_mode};
+use super::profile::{Context, Lists, Profile, change, choose_mode};
 use super::reset::plan;
 use super::search::{self, Found};
 use super::tree::{Back, Cat, Control, Kind, MODE_SETTINGS, Mode, Thing, shown_things, thing};
@@ -459,13 +459,23 @@ impl Page {
             proxy::SYSTEM => {
                 match &system.named {
                     Some(named) => {
-                        if !named.servers.is_empty() {
+                        if let Some(only) = named.only {
+                            let other = if only == "http:" { "https:" } else { "http:" };
+                            lines.push(words::fill(
+                                words::SYSTEM_ONLY,
+                                &[
+                                    ("server", &named.servers.join(", ")),
+                                    ("only", only),
+                                    ("other", other),
+                                ],
+                            ));
+                        } else if !named.servers.is_empty() {
                             lines.push(words::fill(
                                 words::SYSTEM_USES,
                                 &[("server", &named.servers.join(", "))],
                             ));
                         }
-                        if named.unusable {
+                        if named.unusable && named.only.is_none() {
                             lines.push(words::SYSTEM_UNREADABLE.to_owned());
                         }
                         if named.star {
@@ -522,14 +532,21 @@ impl Page {
             return;
         };
         let mut server = proxy::Server::of(&self.profile);
-        let held = match field {
-            ServerField::Host => &mut server.host,
-            ServerField::Port => &mut server.port,
-        };
-        if *held == text {
+        let before = server.clone();
+        match field {
+            // `server:port` typed as the server gives the port its field too.
+            ServerField::Host => match proxy::host_and_port(&text) {
+                Some((host, port)) => {
+                    server.host = host.to_owned();
+                    server.port = port.to_owned();
+                },
+                None => server.host = text,
+            },
+            ServerField::Port => server.port = text,
+        }
+        if server == before {
             return;
         }
-        *held = text;
         let mut next = self.profile.clone();
         next.own.insert(proxy::SERVER.to_owned(), server.stored());
         self.set_profile(next);
@@ -1347,6 +1364,43 @@ impl Page {
         if count > 0 && self.inside >= count {
             self.inside = count - 1;
         }
+    }
+
+    /// The window changed a list of the profile itself: the switch of the site button, or what
+    /// sites may do. The page takes these lists from `from`, also into the profiles that "Undo"
+    /// and an open question would put in place. Says whether what the page shows changed.
+    pub fn take_window_lists(&mut self, from: &Lists) -> bool {
+        let shown = &self.profile.lists;
+        if shown.off_sites == from.off_sites &&
+            shown.answers == from.answers &&
+            shown.taken_back == from.taken_back
+        {
+            return false;
+        }
+        let asked = match &mut self.question {
+            Some(Question {
+                what: Answer::Apply(after, _),
+                ..
+            }) => Some(after.as_mut()),
+            _ => None,
+        };
+        for profile in std::iter::once(&mut self.profile)
+            .chain(self.undo.as_mut())
+            .chain(asked)
+        {
+            profile.lists.off_sites.clone_from(&from.off_sites);
+            profile.lists.answers.clone_from(&from.answers);
+            profile.lists.taken_back.clone_from(&from.taken_back);
+        }
+        self.revision += 1;
+        // A list may be shorter now than where the keyboard was in it.
+        if let Stop::Thing(id) = self.focus {
+            let count = self.buttons_of(id).len();
+            if count > 0 && self.inside >= count {
+                self.inside = count - 1;
+            }
+        }
+        true
     }
 
     fn set_profile(&mut self, next: Profile) {

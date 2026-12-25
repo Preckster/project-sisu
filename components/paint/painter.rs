@@ -1243,6 +1243,7 @@ impl Painter {
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
         if fully_exited {
+            self.remove_fonts_of_ended_processes();
             // The constellation names it in no further reply to a screenshot request.
             if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
                 webview_renderer.left_pipelines.remove(&pipeline_id);
@@ -1763,6 +1764,33 @@ impl Painter {
         }
     }
 
+    /// A content process has ended: its fonts go once none of its pages is here (#1501).
+    pub(crate) fn fonts_of_an_ended_process(
+        &mut self,
+        pipelines: Vec<PipelineId>,
+        keys: Vec<FontKey>,
+        instance_keys: Vec<FontInstanceKey>,
+    ) {
+        self.fonts.process_ended(pipelines, keys, instance_keys);
+        self.remove_fonts_of_ended_processes();
+    }
+
+    fn remove_fonts_of_ended_processes(&mut self) {
+        let webviews = &self.webview_renderers;
+        let ended = self.fonts.take_ended(|pipeline| {
+            webviews
+                .values()
+                .any(|webview| webview.pipelines.contains_key(&pipeline))
+        });
+        for (keys, instance_keys) in ended {
+            self.remove_fonts(keys, instance_keys);
+        }
+    }
+
+    pub(crate) fn font_key_numbers_held(&self) -> usize {
+        self.fonts.numbers_held()
+    }
+
     pub(crate) fn set_viewport_description(
         &mut self,
         webview_id: WebViewId,
@@ -1818,6 +1846,7 @@ impl Painter {
         self.send_transaction(transaction);
 
         self.send_root_pipeline_display_list();
+        self.remove_fonts_of_ended_processes();
     }
 
     pub(crate) fn is_empty(&mut self) -> bool {

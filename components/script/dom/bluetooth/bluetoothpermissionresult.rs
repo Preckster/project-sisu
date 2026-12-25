@@ -6,8 +6,7 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::reflect_dom_object;
-use servo_base::generic_channel::GenericSender;
-use servo_bluetooth_traits::{BluetoothRequest, BluetoothResponse};
+use servo_bluetooth_traits::BluetoothResponse;
 
 use crate::dom::bindings::codegen::Bindings::BluetoothPermissionResultBinding::BluetoothPermissionResultMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::Navigator_Binding::NavigatorMethods;
@@ -58,10 +57,6 @@ impl BluetoothPermissionResult {
 
     pub(crate) fn get_bluetooth(&self, cx: &mut JSContext) -> DomRoot<Bluetooth> {
         self.global().as_window().Navigator(cx).Bluetooth(cx)
-    }
-
-    pub(crate) fn get_bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.global().as_window().bluetooth_thread()
     }
 
     pub(crate) fn get_query(&self) -> PermissionName {

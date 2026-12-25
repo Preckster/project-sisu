@@ -24,12 +24,12 @@ do not conflict. This script keeps the tables honest. It exits with 1, saying wh
 A command is compared as the workflow writes it, less `--locked` and anything after a lone `--` (so less
 `-- --nocapture`).
 
-The page also has a list of the steps of `.github/workflows/style.yml`, under the heading "The steps of the
-Style check", one item for each step: `- `name of the step`: what it does`. The list counts and numbers
+docs/checks/style-steps.md has a list of the steps of `.github/workflows/style.yml`, under the heading
+"The steps of the Style check", one item for each step: `- `name of the step`: what it does`. The list counts and numbers
 nothing, so that two pull requests that each add a step do not conflict over a number. It exits with 1 when
 a step has no item, an item names no step, a name is there twice, or a step has no `name:`.
 
-The workflows and the list under the heading "The required checks" must agree too, since the rulesets require
+The workflows and the list under the heading "The required checks" of docs/checks/branch-protection.md must agree too, since the rulesets require
 the checks by name. It exits with 1 when a name in the list is no job's name, or when a part of a build workflow
 (etc/ci/builds_needed.py, `PARTS`) is not a job of its own: id and name as there, run only when its group is wanted,
 the one list of steps, and awaited by the deleting of stores and the download. A build workflow has no `matrix.`,
@@ -49,7 +49,8 @@ DOC = os.path.join("docs", "checks.md")
 # The folder of the pages that hold the tables of tests, one page for each crate.
 TESTS = os.path.join("docs", "checks", "tests")
 STYLE_WORKFLOW = os.path.join(".github", "workflows", "style.yml")
-STYLE_HEADING = "#### The steps of the Style check"
+STYLE_DOC = os.path.join("docs", "checks", "style-steps.md")
+STYLE_HEADING = "## The steps of the Style check"
 # An item of the list of the Style check's steps: the name of the step in backticks, then a colon.
 ITEM = re.compile(r"^- `([^`]+)`:")
 # The first line of a step of style.yml, and the name that it should give.
@@ -59,7 +60,8 @@ WORKFLOWS = {
     "Windows": os.path.join(".github", "workflows", "build-windows.yml"),
 }
 # The list of the checks that the rulesets require, one name in each item, and the workflows that make them.
-REQUIRED_HEADING = "### The required checks"
+REQUIRED_DOC = os.path.join("docs", "checks", "branch-protection.md")
+REQUIRED_HEADING = "## The required checks"
 ITEM_NAME = re.compile(r"^- `([^`]+)`")
 PARTS_SCRIPT = os.path.join("etc", "ci", "builds_needed.py")
 CHECK_WORKFLOWS = tuple(
@@ -150,21 +152,21 @@ def document_steps(path: str) -> list[str]:
 
 def style_problems(root: str) -> list[str]:
     steps = style_steps(os.path.join(root, STYLE_WORKFLOW))
-    items = document_steps(os.path.join(root, DOC))
+    items = document_steps(os.path.join(root, STYLE_DOC))
     problems = []
     if not steps:
         problems.append(f"{STYLE_WORKFLOW}: no step found.")
     if None in steps:
         problems.append(f"{STYLE_WORKFLOW}: a step does not begin with `- name:`.")
     named = [name for name in steps if name is not None]
-    for where, names in ((STYLE_WORKFLOW, named), (DOC, items)):
+    for where, names in ((STYLE_WORKFLOW, named), (STYLE_DOC, items)):
         for name in sorted(set(names)):
             if names.count(name) > 1:
                 problems.append(f"{where}: the step `{name}` appears more than once.")
     for name in sorted(set(named) - set(items)):
-        problems.append(f"{DOC}: no item under `{STYLE_HEADING}` for the step `{name}` of {STYLE_WORKFLOW}.")
+        problems.append(f"{STYLE_DOC}: no item under `{STYLE_HEADING}` for the step `{name}` of {STYLE_WORKFLOW}.")
     for name in sorted(set(items) - set(named)):
-        problems.append(f"{DOC}: the item `{name}` names no step of {STYLE_WORKFLOW}.")
+        problems.append(f"{STYLE_DOC}: the item `{name}` names no step of {STYLE_WORKFLOW}.")
     return problems
 
 
@@ -182,7 +184,7 @@ def job_line(body: str, key: str) -> str:
 
 def required_names(files: dict[str, str]) -> list[str]:
     """The items of the list under `REQUIRED_HEADING`."""
-    lines = files[DOC].split("\n")
+    lines = files[REQUIRED_DOC].split("\n")
     if REQUIRED_HEADING not in lines:
         return []
     names = []
@@ -196,7 +198,7 @@ def required_names(files: dict[str, str]) -> list[str]:
 
 
 def required_problems(files: dict[str, str]) -> list[str]:
-    """`files` holds the text of the page, of `PARTS_SCRIPT` and of the workflows of `CHECK_WORKFLOWS`."""
+    """`files` holds the text of `REQUIRED_DOC`, of `PARTS_SCRIPT` and of the workflows of `CHECK_WORKFLOWS`."""
     script: dict = {"__name__": "builds_needed"}
     exec(compile(files[PARTS_SCRIPT], PARTS_SCRIPT, "exec"), script)
     problems = []
@@ -239,16 +241,16 @@ def required_problems(files: dict[str, str]) -> list[str]:
             wanted += [job_line(body, "name") for body in job_blocks(files[path]).values()]
     listed = required_names(files)
     for name in sorted(set(wanted) - set(listed)):
-        problems.append(f"{DOC}: `{name}` is missing in the list under `{REQUIRED_HEADING}`.")
+        problems.append(f"{REQUIRED_DOC}: `{name}` is missing in the list under `{REQUIRED_HEADING}`.")
     for name in sorted(set(listed) - set(wanted)):
-        problems.append(f"{DOC}: the list under `{REQUIRED_HEADING}` names `{name}`, which is no job's name.")
+        problems.append(f"{REQUIRED_DOC}: the list under `{REQUIRED_HEADING}` names `{name}`, which is no job's name.")
     return problems
 
 
 def read_files(root: str) -> dict[str, str]:
     files: dict[str, str] = {}
     pages = sorted(os.path.join(TESTS, name) for name in os.listdir(os.path.join(root, TESTS)) if name.endswith(".md"))
-    for path in (DOC, *pages, PARTS_SCRIPT, *CHECK_WORKFLOWS):
+    for path in (DOC, REQUIRED_DOC, *pages, PARTS_SCRIPT, *CHECK_WORKFLOWS):
         with open(os.path.join(root, path), encoding="utf-8") as file:
             files[path] = file.read()
     return files
@@ -272,8 +274,8 @@ def self_test(root: str) -> list[str]:
         ("a part the deleting of stores does not await", linux, "[build, unit, engines,", "[build, unit,"),
         ("a part the deleting does not await", windows, "boa, windows-publish]", "windows-publish]"),
         ("a part the download does not await", windows, "needs: [build, window, unit, boa]\n", "needs: [build]\n"),
-        ("a name the list lacks", DOC, "\n- `Sign-off`", "\n"),
-        ("a name of no job", DOC, "\n- `Sign-off`", "\n- `Signoff`\n- `Sign-off`"),
+        ("a name the list lacks", REQUIRED_DOC, "\n- `Sign-off`", "\n"),
+        ("a name of no job", REQUIRED_DOC, "\n- `Sign-off`", "\n- `Signoff`\n- `Sign-off`"),
         ("a job with another name", CHECK_WORKFLOWS[-1], "name: Style\n    ", "name: Styles\n    "),
     ):
         broken = dict(good)

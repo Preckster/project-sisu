@@ -36,10 +36,9 @@
 //!
 //! # Not in a `Drop`
 //!
-//! A weak reference's methods that look at the collector (`new`, `root`, `unrooted`,
-//! `is_alive`, `==` on a reference) must not be called from the `Drop` of a DOM object, or
-//! while one is being freed: Boa's `WeakGc` asserts that it is not (`finalizer_safe`), as the
-//! handles do. Dropping a `WeakRef` is fine.
+//! `root` and `unrooted` give `None` while the collector frees objects, so in the `Drop` of a
+//! DOM object. The other methods that look at the collector (`new`, `is_alive`, `==` on a
+//! reference) must not be called there. Dropping a `WeakRef` is fine.
 
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
@@ -108,7 +107,14 @@ impl<T: WeakReferenceable> WeakRef<T> {
     }
 
     /// DomRoot a weak reference. Returns `None` if the object was already collected.
+    ///
+    /// Also `None` while the collector frees objects, so in the `Drop` of a DOM object: the
+    /// object of this reference may be one of those that it frees, or has freed (when a thread
+    /// ends it frees all of them), and no handle to it may be read (issue #1449).
     pub fn root(&self) -> Option<DomRoot<T>> {
+        if !boa_gc::finalizer_safe() {
+            return None;
+        }
         self.weak
             .upgrade()
             .map(|handle| DomRoot::from(Dom::from_gc(handle)))

@@ -6,7 +6,6 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use profile_traits::generic_channel;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_base::generic_channel::GenericSender;
 use servo_bluetooth_traits::BluetoothRequest;
 
 use crate::conversions::Convert;
@@ -33,10 +32,6 @@ impl TestRunner {
     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<TestRunner> {
         reflect_dom_object(cx, Box::new(TestRunner::new_inherited()), global)
     }
-
-    fn get_bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.global().as_window().bluetooth_thread()
-    }
 }
 
 impl TestRunnerMethods<crate::DomTypeHolder> for TestRunner {
@@ -45,9 +40,9 @@ impl TestRunnerMethods<crate::DomTypeHolder> for TestRunner {
     fn SetBluetoothMockDataSet(&self, dataSetName: DOMString) -> ErrorResult {
         let (sender, receiver) =
             generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::Test(String::from(dataSetName), sender))
-            .unwrap();
+        self.global()
+            .as_window()
+            .send_to_bluetooth(BluetoothRequest::Test(String::from(dataSetName), sender))?;
         match receiver.recv().unwrap() {
             Ok(()) => Ok(()),
             Err(error) => Err(error.convert()),
