@@ -17,6 +17,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,8 +31,8 @@ use net_traits::request::{
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
-    BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
-    ScriptEventLoopId, WebViewId,
+    BrowsingContextId, CookieStoreId, HistoryStateId, Index, PainterId, PipelineId,
+    PipelineNamespaceId, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{LoadData, LoadOrigin};
 use servo_url::origin::Scheme;
@@ -119,6 +120,16 @@ const MOST_GONE_PIPELINES: usize = 16_384;
 
 /// The most pages that the record remembers to have registered a service worker (check 50).
 const MOST_SERVICE_WORKER_REGISTRATIONS: usize = 1024;
+
+/// A number for [`ProcessRecord::page_of_unknown_numbers`], another for each record. It is in a
+/// namespace that the constellation, which counts them up from 0, gives to nothing.
+fn new_page_of_unknown_numbers() -> PipelineId {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    PipelineId {
+        namespace_id: PipelineNamespaceId(u32::MAX),
+        index: Index::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("fewer than 2^32 processes"),
+    }
+}
 
 /// The `keepalive` requests of one process that are passed on after its record was closed.
 const MOST_PASSED_AFTER_CLOSE: u32 = 64;
@@ -927,6 +938,8 @@ pub struct ProcessRecord {
     label: String,
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
+    /// See [`ProcessRecord::page_of_unknown_numbers`].
+    page_of_unknown_numbers: PipelineId,
     held: Mutex<Held>,
     /// What the process was given of the things that draw (checks 33 and 34, `crate::gpu`).
     pub(crate) gpu: Mutex<crate::gpu::Gpu>,
@@ -979,6 +992,7 @@ impl ProcessRecord {
             unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
+            page_of_unknown_numbers: new_page_of_unknown_numbers(),
             held: Mutex::default(),
             gpu: Mutex::default(),
             fonts: Mutex::default(),
@@ -1023,6 +1037,7 @@ impl ProcessRecord {
             unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
+            page_of_unknown_numbers: new_page_of_unknown_numbers(),
             held: Mutex::default(),
             gpu: Mutex::default(),
             fonts: Mutex::default(),
@@ -2180,6 +2195,29 @@ impl ProcessRecord {
         pages
     }
 
+    /// Whether the process may name `pipeline` as the page of a request (check 19): a page that
+    /// it was given, however long ago it went, or a number that it made. A record that has no
+    /// namespace (a worker's manager) says yes to every one.
+    pub(crate) fn may_ask_for(&self, pipeline: PipelineId) -> bool {
+        self.was_given_pipeline(pipeline) || {
+            let held = self.held();
+            held.own_namespace.is_none() || Self::made_by_process(&held, pipeline)
+        }
+    }
+
+    /// Whether the constellation has put `pipeline` into the process, at any time (of the last
+    /// [`MOST_GONE_PIPELINES`] that have gone).
+    pub(crate) fn was_given_pipeline(&self, pipeline: PipelineId) -> bool {
+        let held = self.held();
+        held.pipelines.contains_key(&pipeline) || held.gone.contains(&pipeline)
+    }
+
+    /// The page that the `keepalive` requests count for which name no page that the process was
+    /// given, or one that went longer ago than [`RELEASED_GRACE`].
+    pub fn page_of_unknown_numbers(&self) -> PipelineId {
+        self.page_of_unknown_numbers
+    }
+
     /// Whether `pipeline` is one that the process holds, or made, whatever its web view.
     pub fn holds_pipeline(&self, pipeline: PipelineId) -> bool {
         let held = self.held();
@@ -3278,7 +3316,8 @@ impl ProcessRecord {
     /// `network` is where the process's requests are passed on to. When the record is closed,
     /// those that were passed on are cancelled there: the network would keep them, and their
     /// descriptors, for as long as their servers do, and the next process would start with a
-    /// share of its own.
+    /// share of its own. It is also told that
+    /// [`page_of_unknown_numbers`](ProcessRecord::page_of_unknown_numbers) is gone.
     pub fn cancel_at_close(&self, network: GenericSender<CoreResourceMsg>) {
         self.held().network = Some(network);
     }
@@ -3301,6 +3340,12 @@ impl ProcessRecord {
         if !now.is_empty() {
             let _ = network.send(CoreResourceMsg::Cancel(now));
         }
+        // No pipeline of the constellation's stands for this page, so nobody else says that it
+        // is gone. The network then ends its requests some time from now, also those that the
+        // record has forgotten and cannot name.
+        let _ = network.send(CoreResourceMsg::ForgetPreloadsOfPage(
+            self.page_of_unknown_numbers,
+        ));
         if later.is_empty() {
             return;
         }

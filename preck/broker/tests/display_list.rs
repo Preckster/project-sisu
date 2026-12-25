@@ -22,7 +22,8 @@ use crossbeam_channel::{Receiver, unbounded};
 use embedder_traits::{EventLoopWaker, ViewportDetails};
 #[cfg(target_os = "linux")]
 use fonts_traits::{
-    FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage, SystemFontServiceProxySender,
+    FontIdentifier, LocalFontIdentifier, ProcessFontRequest, SystemFontServiceMessage,
+    SystemFontServiceProxySender,
 };
 use ipc_channel::ipc;
 use paint_api::display_list::{
@@ -1428,7 +1429,11 @@ fn check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_aske
         generic_channel::channel::<SystemFontServiceMessage>().expect("a channel");
     thread::spawn(move || {
         while let Ok(message) = port.recv() {
-            if let SystemFontServiceMessage::GetFontInstance(.., reply) = message {
+            if let SystemFontServiceMessage::ForProcess(
+                _,
+                ProcessFontRequest::GetFontInstance(.., reply),
+            ) = message
+            {
                 let _ = reply.send(system);
             }
         }
