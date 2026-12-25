@@ -1571,9 +1571,11 @@ impl GlobalScope {
         if let MessagePortState::UnManaged = &*current_state {
             // Setup a route for IPC, for messages from the constellation to our ports.
             let context = Trusted::new(self);
+            let router_id = MessagePortRouterId::new();
             let listener = MessageListener {
                 task_source: self.task_manager().port_message_queue().into(),
                 context,
+                router_id,
             };
 
             let port_control_callback = GenericCallback::new(move |message| match message {
@@ -1581,7 +1583,6 @@ impl GlobalScope {
                 Err(err) => warn!("Error receiving a MessagePortMsg: {:?}", err),
             })
             .expect("Could not create callback");
-            let router_id = MessagePortRouterId::new();
             *current_state = MessagePortState::Managed(router_id, HashMapTracedValues::new_fx());
             let _ = self.script_to_constellation_chan().send(
                 ScriptToConstellationMessage::NewMessagePortRouter(

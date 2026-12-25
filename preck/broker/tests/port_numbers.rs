@@ -60,7 +60,7 @@ fn messages(
         M::RemoveMessagePortRouter(router),
         M::NewMessagePort(router, port),
         M::CompleteMessagePortTransfer(router, Vec::new()),
-        M::MessagePortTransferResult(Some(router), Vec::new(), Default::default()),
+        M::MessagePortTransferResult(router, Vec::new(), Default::default()),
         M::NewBroadcastChannelRouter(
             broadcasts,
             GenericCallback::new(|_| {}).expect("a callback"),
