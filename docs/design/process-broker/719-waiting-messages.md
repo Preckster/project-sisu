@@ -10,20 +10,26 @@ A gate reads one message at a time (#511). Where its reader took the message fro
 the router emptied the channel at once into a queue without an end, so a content process that
 sent faster than the first process read filled its memory.
 
-**The rule: the gate waits.** With several processes, these readers hold one message and take the
-next from the channel only when it has been taken. What is not read stays in the channel, and the
-process's own `send` blocks. Nothing is ended and no message is lost.
+**The rule: the gate waits.** With several processes, these readers hold a few messages and take
+more from the channel only when those have been taken. What is not read stays in the channel, and
+the process's own `send` blocks. Nothing is ended and no message is lost.
 
 | Reader | How it waits |
 |---|---|
 | The constellation: messages of script, pipeline numbers, media processes, hang alerts | `GenericReceiver::route_bounded(1)` |
-| The window (embedder) | the gate waits until the window has taken its message, before it reads the next |
+| The window (embedder) | the gate waits when the window is behind by 16 of its messages (`UNTAKEN_PER_GATE`) |
 
 The window keeps one queue for the constellation's and the processes' messages, so their order
 holds: a new document is announced before the page's first message. The gate puts a marker behind
-its message and waits until the window takes the marker or the queue is gone.
+every 8th message and, before it puts the next marker, waits until the window has taken this one
+or the queue is gone.
 
-For each process there then waits, on these paths, the message in the hand of each of its gates.
+It is not one message: the constellation writes into the same queue without passing the gate, so a
+page's title that waits in the channel could come after the end of its load. A process that says
+more than 16 things while the window is busy can still be overtaken so.
+
+For each process there then waits, on these paths, at most 16 messages in the window's queue and
+a few in the constellation's readers and gates.
 The readers above are shared: a process that floods one can slow the others' messages, and they
 go on as the reader does. The constellation never sends into its own channels, and neither reader
 waits for a content process.
@@ -40,10 +46,12 @@ a gate with a thread of its own, not in `admit_relay`.
 - painting's queues;
 - the service worker managers' channels to the constellation;
 - the size of a single message;
+- what stays in the sockets: the kernel holds hundreds of small messages, and a message that
+  carries shared memory is small. Their regions are the first process's only when it reads them;
 - what the first process has sent towards a child (request bodies, #1530).
 
 **Test:** `preck/broker/tests/waiting_memory.rs`: a sender into a gate whose reader takes nothing
-gets at most a few messages of 1 MiB ahead (before, all 512 did), in data and in shared memory,
-and all of them arrive once the reader goes on. For the window, through `admit_with`: the same
-with a window that reads nothing; a document announced first is read first; and the gate goes on
-when the queue is dropped.
+gets at most a few messages of 1 MiB of data ahead (before, all 512 did), and with shared memory
+at most a few regions are mapped in the first process; all messages arrive once the reader goes
+on. For the window, through `admit_with`: at most 20 with a window that reads nothing; a document
+announced first is read first; and the gate goes on when the queue is dropped.

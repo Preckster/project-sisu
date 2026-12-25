@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
+use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan, UNTAKEN_PER_GATE};
 use net_traits::ResourceThreads;
 use preck_broker::{ProcessRecord, admit_with, gate};
 use servo_base::generic_channel::{GenericSharedMemory, channel};
@@ -37,10 +37,12 @@ mod descriptor_limit;
 
 const MESSAGES: usize = 512;
 const EACH: usize = 1 << 20;
-/// The most messages that leave the sender while nobody takes any: the one that waits, the one
-/// in the hand of the reading thread, the one in the gate's, and what the kernel's buffers of the
-/// two channels may hold of others.
+/// The most messages that leave the sender while the constellation's reader takes none: the one
+/// that waits, the one in the hand of the reading thread, the one in the gate's, and what the
+/// kernel's buffers of the two channels may hold of others.
 const MOST_AHEAD: usize = 8;
+/// The same for the window, whose queue takes a few more before the gate waits.
+const MOST_AHEAD_OF_THE_WINDOW: usize = UNTAKEN_PER_GATE + 4;
 
 fn several_processes() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -53,8 +55,13 @@ fn several_processes() {
     });
 }
 
-fn flood<T>(label: &str, message: impl Fn() -> T + Send + 'static)
-where
+/// `waiting_here` says how many messages the first process has taken in, from the count of those
+/// that have left the sender.
+fn flood<T>(
+    label: &str,
+    message: impl Fn() -> T + Send + 'static,
+    waiting_here: impl Fn(usize) -> usize,
+) where
     T: for<'de> serde::Deserialize<'de> + serde::Serialize + Send + 'static,
 {
     several_processes();
@@ -74,10 +81,11 @@ where
         }
     });
     thread::sleep(Duration::from_secs(3));
-    let ahead = sent.load(Ordering::SeqCst);
+    let ahead = waiting_here(sent.load(Ordering::SeqCst));
+    assert!(ahead >= 1, "{label}: nothing is counted");
     assert!(
         ahead <= MOST_AHEAD,
-        "{label}: {ahead} messages of 1 MiB left the sender while nobody read"
+        "{label}: {ahead} messages of 1 MiB are in the first process or gone while nobody read"
     );
     // The process waited and was not ended: every message arrives once the reader goes on.
     for _ in 0..MESSAGES {
@@ -92,12 +100,36 @@ where
 
 #[test]
 fn what_one_process_sends_in_messages_does_not_fill_the_first_processs_memory() {
-    flood("data", || "x".repeat(EACH));
+    flood("data", || "x".repeat(EACH), |sent| sent);
+}
+
+/// The shared memory regions of 1 MiB that are mapped here. A region is mapped when its message
+/// is read, and the sender's own mapping goes when the message has left.
+fn mapped_regions() -> usize {
+    std::fs::read_to_string("/proc/self/maps")
+        .expect("the mappings")
+        .lines()
+        .filter(|line| {
+            let mut words = line.split_whitespace();
+            let range = words.next().and_then(|range| range.split_once('-'));
+            let size = range.map(|(from, to)| {
+                usize::from_str_radix(to, 16).unwrap_or(0) -
+                    usize::from_str_radix(from, 16).unwrap_or(0)
+            });
+            size == Some(EACH) && line.contains("memfd:")
+        })
+        .count()
 }
 
 #[test]
 fn what_one_process_sends_in_shared_memory_does_not_fill_the_first_processs_memory() {
-    flood("shared memory", || GenericSharedMemory::from_byte(1, EACH));
+    // Such a message is a few bytes and a descriptor: the kernel's buffers hold hundreds, which
+    // are not the first process's memory until it reads them. So count what it has mapped.
+    flood(
+        "shared memory",
+        || GenericSharedMemory::from_byte(1, EACH),
+        |_| mapped_regions(),
+    );
 }
 
 #[derive(Clone)]
@@ -202,12 +234,13 @@ fn what_one_process_says_to_a_window_that_is_behind_does_not_pile_up() {
     thread::sleep(Duration::from_secs(3));
     let ahead = sent.load(Ordering::SeqCst);
     assert!(
-        ahead <= MOST_AHEAD,
+        ahead <= MOST_AHEAD_OF_THE_WINDOW,
         "{ahead} messages of 1 MiB left the sender while the window read nothing"
     );
+    // Its messages and two markers.
     assert!(
-        window.queue.len() <= 2,
-        "one message and its marker wait, not {}",
+        window.queue.len() <= UNTAKEN_PER_GATE + 2,
+        "{} wait",
         window.queue.len()
     );
     for number in 0..MESSAGES {
@@ -243,7 +276,7 @@ fn a_gate_that_waits_for_the_window_goes_on_when_the_windows_queue_is_dropped() 
     let window = window();
     let (sent, sender) = flood_the_window(window.process.clone(), window.webview);
     thread::sleep(Duration::from_secs(1));
-    assert!(sent.load(Ordering::SeqCst) <= MOST_AHEAD);
+    assert!(sent.load(Ordering::SeqCst) <= MOST_AHEAD_OF_THE_WINDOW);
     drop(window.queue);
     let until = Instant::now() + Duration::from_secs(60);
     while !sender.is_finished() {

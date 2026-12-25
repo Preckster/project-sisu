@@ -626,9 +626,10 @@ pub enum EmbedderMsg {
     InputEventsHandled(WebViewId, Vec<InputEventOutcome>),
     /// Send the embedder an accessibility tree update.
     AccessibilityTreeUpdate(WebViewId, TreeUpdate, Epoch),
-    /// Not a message. The gate of a content process puts it behind each message that it passes
-    /// on, and reads no further until the window has taken it, or the queue is gone: either
-    /// drops the sender (#719). It is never serialized, so no process can send one.
+    /// Not a message. The gate of a content process puts it behind every few messages that it
+    /// passes on, and does not put the next one before the window has taken this one, or the
+    /// queue is gone: either drops the sender (#719). It is never serialized, so no process can
+    /// send one.
     /// Keep this variant last.
     #[serde(skip)]
     TakenByTheWindow(Sender<()>),
@@ -1387,15 +1388,18 @@ impl ScriptToEmbedderChan {
     /// for every process), and returns it if it may go on to the embedder. A rule that returns
     /// `None` has dealt with the message itself (docs/design/process-broker.md). The thread reads
     /// inside `scope`: the senders in a message are replaced by ones that the embedder answers
-    /// into without waiting for the process (F31). The thread passes on one message at a time:
-    /// it reads the next when the embedder has taken the one before, so that what the process
-    /// sends does not pile up in the first process (#719).
+    /// into without waiting for the process (F31). The thread waits when the embedder is behind
+    /// by [`UNTAKEN_PER_GATE`] messages, so that what the process sends does not pile up in the
+    /// first process (#719).
     pub fn new_checked(
         embedder_chan: Sender<EmbedderMsg>,
         waker: Box<dyn EventLoopWaker>,
         scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
     ) -> Result<ScriptToEmbedderChan, SendError> {
+        // The marker behind the last full batch, which the window may not have taken yet.
+        let mut marker: Option<crossbeam_channel::Receiver<()>> = None;
+        let mut since_marker = 0;
         let embedder_callback = GenericCallback::new_read_on_thread(
             "Gate:embedder".to_owned(),
             scope,
@@ -1411,16 +1415,21 @@ impl ScriptToEmbedderChan {
                     return;
                 };
                 let _ = embedder_chan.send(msg);
+                since_marker += 1;
                 // Without a thread of its own, this runs on the sender's thread and must not wait.
-                if !servo_base::generic_channel::use_ipc() {
+                if !servo_base::generic_channel::use_ipc() || since_marker < UNTAKEN_PER_GATE / 2 {
                     waker.wake();
                     return;
                 }
+                since_marker = 0;
                 let (taken, until_taken) = crossbeam_channel::bounded(0);
+                let previous = marker.replace(until_taken);
                 let _ = embedder_chan.send(EmbedderMsg::TakenByTheWindow(taken));
                 waker.wake();
                 // Nothing is sent into it: this returns when the sender is dropped.
-                let _ = until_taken.recv();
+                if let Some(previous) = previous {
+                    let _ = previous.recv();
+                }
             },
         )?;
         Ok(ScriptToEmbedderChan(embedder_callback))
@@ -1436,6 +1445,11 @@ impl ScriptToEmbedderChan {
         self.0.send(msg)
     }
 }
+
+/// The most messages of one content process that wait for the window before its gate waits
+/// (#719). Not one: what a page says must not fall behind what the constellation says of it, as a
+/// title behind the end of its load, and a page says several things in one go.
+pub const UNTAKEN_PER_GATE: usize = 16;
 
 /// What the load of a link says of the page that has it, for an embedder that opens the link in a
 /// `WebView` of its own: give it to `WebViewBuilder::opened_by_link` as it came. The default says
