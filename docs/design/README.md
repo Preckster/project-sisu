@@ -30,6 +30,7 @@ The main documents of this folder. A document says what is proposed or specified
 - [ux/permission-prompts.md](ux/permission-prompts.md) and [location.md](location.md): the question a site's request gets, its three answers and what each remembers; and where a site's position comes from, what finding it sends, and what it recommends (a place the person picks, with the system's service as a choice).
 - [ux/broken-site.md](ux/broken-site.md) and [ux/crash-reports.md](ux/crash-reports.md): the messages and pages for a site that does not work, and the report about it; and crash reports, with their own consent (not built).
 - [ux/tabs.md](ux/tabs.md), [bookmarks.md](ux/bookmarks.md), [history.md](ux/history.md), [downloads.md](ux/downloads.md) and [find-and-zoom.md](ux/find-and-zoom.md): what the browsers do and what ours does, with rules that a test can check, for each part of the window that is built.
+- [ux/motion.md](ux/motion.md): what moves in the window, for how long, and the rules it keeps to.
 - [ux/commands.md](ux/commands.md) and [ux/palette.md](ux/palette.md): the one table of the window's commands and keys, and its colours and sizes in one file with a script that checks their contrast.
 - [accessibility-route.md](accessibility-route.md) and [accessibility-page-content.md](accessibility-page-content.md): how a screen reader reaches the interface and the page on Windows, and what a page gives it today.
 - [decisions/](../decisions): the decision records, among them how the fork is laid out and how `dev` and `main` are used.

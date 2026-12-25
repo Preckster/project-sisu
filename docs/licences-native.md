@@ -58,11 +58,11 @@ The files in this section are the ones in the Windows download of a published bu
 | {fmt} | the copy in SpiderMonkey | `mozjs_sys` | MIT | `third_party/fmt/LICENSE` |
 | gemmology, xsimd | the copies in SpiderMonkey | `mozjs_sys` | MIT; BSD 3-clause | Headers that the engine's integer matrix functions (`js/src/intgemm`) are compiled with |
 | function2 | the copy in SpiderMonkey | `mozjs_sys` | Boost Software Licence 1.0 | Headers only; the licence asks for no notice with a binary, so none is on the page |
-| AWS-LC | 5.12.0 (as its header says) | `aws-lc-sys` 0.47.0, for `aws-lc-rs` and rustls | Apache 2.0 or ISC; ISC (BoringSSL); MIT (fiat-crypto); Apache 2.0 or ISC or MIT-0 (s2n-bignum); BSD 3-clause (jitterentropy, used under the BSD licence) | `aws-lc/LICENSE`, put in the page as it is. AWS-LC's own code is Apache 2.0 or ISC, so the OpenSSL and SSLeay advertising clauses do not apply to it. |
+| AWS-LC | 5.16.0 (as its header says) | `aws-lc-sys` 0.48.0, for `aws-lc-rs` and rustls | Apache 2.0 or ISC; ISC (BoringSSL); MIT (fiat-crypto); Apache 2.0 or ISC or MIT-0 (s2n-bignum); BSD 3-clause (jitterentropy, used under the BSD licence) | `aws-lc/LICENSE`, put in the page as it is. AWS-LC's own code is Apache 2.0 or ISC, so the OpenSSL and SSLeay advertising clauses do not apply to it. |
 | ANGLE (the shader translator) | as the DLLs above | `mozangle` 0.7.1 | BSD 3-clause | The DLLs of section 1.1 are built from the same sources |
 | zlib | the sources in `libz-sys` 1.1.33 (their header says 1.4) | `libz-sys` | zlib licence | On Windows the sources of the crate are compiled in; on Linux the system's library is used (section 2) |
 | Zstandard | 1.6.0 | `zstd-sys` 2.2.0 | BSD 3-clause (taken from the BSD or GPL 2.0 dual licence) | `zstd/LICENSE` |
-| SQLite | 3.51.1 | `libsqlite3-sys` 0.36.0 (feature `bundled`) | Public domain | The source files say so; the page repeats the sentence |
+| SQLite | 3.55.0 | `libsqlite3-sys` 0.41.0 (feature `bundled`) | Public domain | The source files say so; the page repeats the sentence |
 | OpenType Sanitiser (OTS) | 9.2.0 | `fontsan` 0.8.0 | BSD 3-clause (OTS authors; Servo Project Developers) | Takes WOFF2 decoding from the Rust crate `wuff` |
 
 What is **not** in the table, and why:

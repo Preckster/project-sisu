@@ -100,12 +100,16 @@ fn line<'a, M: Clone + 'a>(
             .padding([0.0, look::SIDE_PAD]);
         (inside, Length::Fixed(look::SUGGESTION_ROW))
     };
-    let face = button(inside)
-        .width(Fill)
-        .height(height)
-        .padding(0)
-        .style(paint.suggestion_row(marked, lit))
-        .on_press(press);
+    let face = crate::animate::button(
+        paint,
+        button(inside)
+            .width(Fill)
+            .height(height)
+            .padding(0)
+            .on_press(press),
+        paint.suggestion_row(marked, lit),
+        true,
+    );
     container(face).id(id).into()
 }
 
