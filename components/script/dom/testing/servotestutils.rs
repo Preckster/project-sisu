@@ -73,6 +73,10 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         println!("Current Rust stack:\n{:?}", rust_stack);
     }
 
+    fn KeptBlobCount(global: &GlobalScope) -> u32 {
+        global.kept_blob_count() as u32
+    }
+
     fn StateNoSandboxingFlags(_: &GlobalScope) {
         state_no_sandboxing_flags();
     }
