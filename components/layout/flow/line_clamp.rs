@@ -13,6 +13,7 @@
 //! <https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp>
 
 use app_units::Au;
+use style::Zero;
 
 /// What becomes of the next line box.
 #[derive(Clone, Copy, Debug, PartialEq)]
