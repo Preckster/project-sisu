@@ -12,7 +12,6 @@ use servo::{opts, should_panic_hook_suppress_termination};
 use crate::crash_handler::raise_signal_or_exit_with_error;
 
 pub(crate) fn panic_hook(info: &PanicHookInfo) {
-    warn!("Panic hook called.");
     let msg = match info.payload().downcast_ref::<&'static str>() {
         Some(s) => *s,
         None => match info.payload().downcast_ref::<String>() {
@@ -40,6 +39,11 @@ pub(crate) fn panic_hook(info: &PanicHookInfo) {
         let _ = crate::backtrace::print(&mut stderr);
     }
     drop(stderr);
+
+    // Nothing is logged before the panic is written (issue #1449). The logger of a content
+    // process sends over IPC, which panics on a thread whose thread-locals are being destroyed,
+    // and a panic inside the hook aborts before anything has said what the first one was.
+    warn!("Panic hook called.");
 
     // TODO: This shouldn't be using internal Servo options here. Perhaps this functionality should
     // move into libservo itself.
