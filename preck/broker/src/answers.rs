@@ -320,7 +320,10 @@ impl Outbox {
         };
         let held = waiting.load(Ordering::Relaxed);
         if held != 0 && held.saturating_add(bytes) > bound {
-            self.note_dropped();
+            self.note_dropped(format_args!(
+                "it has not read the {held} bytes that wait for it, and {bytes} more do not fit \
+                 in {bound}"
+            ));
             return false;
         }
         let descriptors = match (port_regions, &self.budget) {
@@ -332,8 +335,8 @@ impl Outbox {
                     .map_or(0, |site| budget.left_by(site));
                 match budget.take(&self.counters.descriptors, left, regions) {
                     Ok(descriptors) => Some(descriptors),
-                    Err(_) => {
-                        self.note_dropped();
+                    Err(reason) => {
+                        self.note_dropped(format_args!("{reason}"));
                         return false;
                     },
                 }
@@ -359,18 +362,18 @@ impl Outbox {
             // The queue has no end of its own (its bound is the bytes); a writer that is gone
             // drops the job, and the charge with it.
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                self.note_dropped();
+                self.note_dropped(format_args!("the thread that writes them is gone"));
                 false
             },
         }
     }
 
-    fn note_dropped(&self) {
+    fn note_dropped(&self, reason: std::fmt::Arguments<'_>) {
         if self.counters.dropped.fetch_add(1, Ordering::Relaxed) == 0 && self.log {
             eprintln!(
-                "preck-broker: content process {}: it has not read the {} bytes that wait for its \
-                 {}, and what comes after them is dropped",
-                self.label, self.unsent_bytes_bound, self.what
+                "preck-broker: content process {}: one of its {} is dropped, and what comes after \
+                 it: {reason}",
+                self.label, self.what
             );
         }
     }

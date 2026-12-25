@@ -318,6 +318,11 @@ struct MessagePortInfo {
 
     /// The event loop that last sent the port off: a port that is never finished ends with it.
     sent_off_by: Option<ScriptEventLoopId>,
+
+    /// While messages are kept for the port: the process that keeps it on its way, which they
+    /// are counted against. Held from the sending, since the event loop goes with its last
+    /// page and the port may stay on its way for longer.
+    keeper: Option<PortSender>,
 }
 
 #[cfg(feature = "webgpu")]
@@ -3421,6 +3426,7 @@ where
                         state: TransferState::Managed(router_id),
                         entangled_with: entry.get().entangled_with,
                         sent_off_by: None,
+                        keeper: None,
                     };
                     entry.insert(new_info);
                 },
@@ -3445,9 +3451,7 @@ where
                 );
                 continue;
             };
-            let sender = sender
-                .clone()
-                .counted_against(self.port_keeper(entry.sent_off_by));
+            let sender = sender.clone().counted_against(entry.keeper.clone());
             let new_info = match entry.state {
                 TransferState::CompletionFailed(mut current_buffer) => {
                     // The transfer failed,
@@ -3462,6 +3466,7 @@ where
                         state: TransferState::TransferInProgress(current_buffer),
                         entangled_with: entry.entangled_with,
                         sent_off_by: entry.sent_off_by,
+                        keeper: entry.keeper,
                     }
                 },
                 TransferState::CompletionRequested(target_router_id, mut current_buffer) => {
@@ -3503,6 +3508,7 @@ where
                         state: TransferState::CompletionInProgress(target_router_id),
                         entangled_with: entry.entangled_with,
                         sent_off_by: entry.sent_off_by,
+                        keeper: None,
                     }
                 },
                 _ => {
@@ -3552,6 +3558,7 @@ where
                         state: TransferState::CompletionInProgress(router_id),
                         entangled_with: entry.entangled_with,
                         sent_off_by: entry.sent_off_by,
+                        keeper: None,
                     }
                 },
                 TransferState::CompletionFailed(buffer) |
@@ -3572,6 +3579,7 @@ where
                         state: TransferState::CompletionRequested(router_id, buffer),
                         entangled_with: entry.entangled_with,
                         sent_off_by: entry.sent_off_by,
+                        keeper: entry.keeper,
                     }
                 },
                 _ => {
@@ -3607,13 +3615,8 @@ where
         task: PortMessageTask,
         source_pipeline_id: PipelineId,
     ) {
-        let sent_off_by = self
-            .message_ports
-            .get(&port_id)
-            .and_then(|info| info.sent_off_by);
-        let sender = self
-            .port_sender(source_pipeline_id)
-            .counted_against(self.port_keeper(sent_off_by));
+        let keeper = self.port_keeper(port_id);
+        let sender = self.port_sender(source_pipeline_id).counted_against(keeper);
         let Some(info) = self.message_ports.get_mut(&port_id) else {
             return warn!(
                 "Constellation asked to re-route msg to unknown messageport {:?}",
@@ -3643,9 +3646,14 @@ where
         port_id: MessagePortId,
         source_pipeline_id: PipelineId,
     ) {
-        let sent_off_by = self
-            .event_loop_of_sender(source_pipeline_id)
-            .map(|event_loop| event_loop.id());
+        let event_loop = self.event_loop_of_sender(source_pipeline_id);
+        let sent_off_by = event_loop.as_ref().map(|event_loop| event_loop.id());
+        #[cfg(feature = "multiprocess")]
+        let keeper = event_loop
+            .and_then(|event_loop| event_loop.process_record().cloned())
+            .map(PortSender::Process);
+        #[cfg(not(feature = "multiprocess"))]
+        let keeper = None;
         if let Some(info) = self.message_ports.get_mut(&port_id) {
             match info.state {
                 TransferState::Managed(_) => {
@@ -3662,6 +3670,7 @@ where
                 _ => return warn!("Unexpected messageport shipped received"),
             }
             info.sent_off_by = sent_off_by;
+            info.keeper = keeper;
             #[cfg(feature = "multiprocess")]
             if opts::get().multiprocess {
                 self.orphaned_ports
@@ -3675,23 +3684,9 @@ where
         }
     }
 
-    /// The process that keeps a port on its way: the one that `sent_off_by` runs, which last
-    /// sent it off, if that is known.
-    fn port_keeper(&self, sent_off_by: Option<ScriptEventLoopId>) -> Option<PortSender> {
-        #[cfg(feature = "multiprocess")]
-        {
-            let sent_off_by = sent_off_by?;
-            self.event_loops()
-                .iter()
-                .find(|event_loop| event_loop.id() == sent_off_by)
-                .and_then(|event_loop| event_loop.process_record().cloned())
-                .map(PortSender::Process)
-        }
-        #[cfg(not(feature = "multiprocess"))]
-        {
-            let _ = sent_off_by;
-            None
-        }
+    /// The process that keeps `port_id` on its way, if it is on its way and that is known.
+    fn port_keeper(&self, port_id: MessagePortId) -> Option<PortSender> {
+        self.message_ports.get(&port_id)?.keeper.clone()
     }
 
     /// Whose a message for a port is, from the page that it came with.
@@ -3785,6 +3780,7 @@ where
                     state: TransferState::Managed(router_id),
                     entangled_with: None,
                     sent_off_by: None,
+                    keeper: None,
                 };
                 entry.insert(info);
             },

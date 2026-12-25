@@ -26,6 +26,18 @@ pub(crate) enum PortSender {
     Gone,
 }
 
+impl std::fmt::Debug for PortSender {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            PortSender::Unbounded => "Unbounded",
+            #[cfg(feature = "multiprocess")]
+            PortSender::Process(_) => "Process",
+            #[cfg(feature = "multiprocess")]
+            PortSender::Gone => "Gone",
+        })
+    }
+}
+
 impl PortSender {
     /// Whose share of what may wait a message of this sender takes: that of `keeper`, the
     /// process that keeps the port on its way, if there is one. So a port that does not arrive
@@ -52,8 +64,9 @@ impl PortBacklog {
         }
     }
 
-    /// Put back before the others what a global was given and could not take, counted against
-    /// that global's process: it says what these are.
+    /// Put back before the others what a global was given and could not take. It is counted
+    /// again, as what is pushed is: against `sender`, which is the process that keeps the port on
+    /// its way, or the global's own if that is not known.
     pub(crate) fn put_back(&mut self, older: VecDeque<PortMessageTask>, sender: &PortSender) {
         let mut kept: VecDeque<_> = older
             .into_iter()

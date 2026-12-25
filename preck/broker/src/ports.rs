@@ -8,7 +8,7 @@
 //!
 //! The constellation keeps the messages for such a port until the port arrives, which a process
 //! that was taken over need never let happen. So each message that is kept is counted against the
-//! process that sent it: one of [`MOST_WAITING_PORT_MESSAGES`], its bytes of
+//! process that keeps the port on its way (the one that posted it, if that is not known): one of [`MOST_WAITING_PORT_MESSAGES`], its bytes of
 //! [`MOST_WAITING_PORT_BYTES`], and one descriptor of the [`crate::DescriptorBudget`] for each
 //! piece of shared memory in it (a picture). A message that does not fit is refused.
 //!
@@ -22,10 +22,11 @@ use crate::budget::HeldDescriptors;
 use crate::constellation::CHANNEL;
 use crate::record::ProcessRecord;
 
-/// How many messages of one process wait for ports at once.
+/// How many messages may be counted against one process at once while they wait for ports.
 pub const MOST_WAITING_PORT_MESSAGES: usize = 16 * 1024;
 
-/// How many bytes the waiting messages of one process hold at once, their shared memory included:
+/// How many bytes the waiting messages counted against one process hold at once, their shared
+/// memory included:
 /// 16 pictures of 3840 by 2160 pixels, or 2,048 tiles of 256 by 256.
 pub const MOST_WAITING_PORT_BYTES: usize = 512 * 1024 * 1024;
 
@@ -52,7 +53,7 @@ impl Drop for HeldPortMessage {
 }
 
 impl ProcessRecord {
-    /// Count one message of this process that is to wait for a port: `bytes` with its shared
+    /// Count against this process one message that is to wait for a port: `bytes` with its shared
     /// memory, of which there are `shared` pieces, a descriptor each. `None` if it does not fit:
     /// the refusal is recorded, and is not one of those that end a process (check 50).
     pub fn hold_port_message(&self, bytes: usize, shared: usize) -> Option<HeldPortMessage> {

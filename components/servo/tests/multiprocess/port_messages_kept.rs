@@ -22,11 +22,15 @@ use servo_config::opts;
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 use crate::spin_for_at_most;
 
-tests![test_a_port_that_another_site_keeps_on_its_way];
+tests![
+    test_a_port_that_another_site_keeps_on_its_way,
+    test_a_port_that_another_site_keeps_on_its_way_after_its_page_closed,
+];
 
 /// The page gives a port to a frame of another site, which sends it on to a worker that does not
 /// take it. The page posts more into it than one process may have waiting, then sends 100
-/// messages through a second port to a worker of its own.
+/// messages through a second port to a worker of its own. With `?closed` it removes the frame
+/// before it posts: the port stays on its way, and no page of the other site is left.
 const PAGE: &str = r#"<!doctype html><title>starting</title><body><script>
     const frame = document.createElement("iframe");
     frame.src = `http://127.0.0.1:${location.port}/frame.html`;
@@ -35,6 +39,10 @@ const PAGE: &str = r#"<!doctype html><title>starting</title><body><script>
     document.body.appendChild(frame);
     const routed = () => new Promise(resolve => setTimeout(resolve, 500));
     onmessage = async () => {
+        if (location.search == "?closed") {
+            frame.remove();
+            await routed();
+        }
         for (let i = 0; i < 16 * 1024 + 100; i++) kept.port1.postMessage({ i });
         await routed();
         const worker = new Worker("worker.js?own");
@@ -78,6 +86,14 @@ const WORKER: &str = r#"
     "#;
 
 fn test_a_port_that_another_site_keeps_on_its_way() {
+    keeps_on_its_way(None);
+}
+
+fn test_a_port_that_another_site_keeps_on_its_way_after_its_page_closed() {
+    keeps_on_its_way(Some("closed"));
+}
+
+fn keeps_on_its_way(query: Option<&str>) {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = true;
@@ -113,6 +129,7 @@ fn test_a_port_that_another_site_keeps_on_its_way() {
     });
     let mut page = url.url().into_url();
     page.set_host(Some("localhost")).unwrap();
+    page.set_query(query);
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .url(page)
