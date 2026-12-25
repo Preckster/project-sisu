@@ -155,6 +155,7 @@ fn an_index_is_a_child_frame_and_an_unforgeable_is_not_configurable() {
             PropertyDescriptor::builder()
                 .value(child)
                 .writable(true)
+                .enumerable(false)
                 .configurable(true)
                 .build(),
         );
@@ -197,6 +198,7 @@ fn an_index_is_a_child_frame_and_an_unforgeable_is_not_configurable() {
             PropertyDescriptor::builder()
                 .value(kept)
                 .writable(true)
+                .enumerable(false)
                 .configurable(true)
                 .build(),
         );
