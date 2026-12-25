@@ -61,9 +61,14 @@ pub fn variables(
         .collect()
 }
 
-/// Makes what the pages are drawn into on the card, and where that fails, or panics (surfman
-/// asserts on some failures of the driver), on the processor. The second value says whether it
-/// is the card's.
+/// Makes what the pages are drawn into on the card, and where that fails, on the processor. The
+/// second value says whether it is the card's.
+///
+/// A panic (surfman asserts on some failures of the driver) is caught and the processor is tried
+/// too, but that is not certain to work. surfman does not destroy a context while the thread
+/// panics, so the card's half-made one may stay alive (nothing draws into it). And a panic inside
+/// the making of the context itself poisons surfman's lock: the processor's attempt then panics
+/// as well, and the program ends, as it would without this.
 pub fn card_or_processor<T, E: std::fmt::Debug>(
     card: impl FnOnce() -> Result<T, E>,
     processor: impl FnOnce() -> Result<T, E>,

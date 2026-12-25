@@ -666,6 +666,8 @@ With `--card-for-pages` the engine draws on the system's graphics adapter (`Soft
 
 **What web content can then reach.** Without the option a page's drawing and its WebGL run in a software renderer (WARP on Windows; on Linux Mesa's, with the doubt named above). With it, both go to the card's driver: WebRender's shaders work on what the page is made of, and WebGL takes the page's own shaders and draw calls to the driver. The first process checks WebGL commands before they reach GL ([the process broker](design/process-broker.md), check 34, and its pages for issues #910, #1064 and #1142); what those checks leave to the driver is left to a real one. With it each site can also read the card's maker and model (the WebGL extension `WEBGL_debug_renderer_info`, offered to every page), which helps to recognise a person.
 
+**Where the card's driver runs.** In the first process, the one with the window and the profile (cookies, passwords, every site's data), also with `--multiprocess`, which moves only script and layout into content processes. So a fault of the driver that a page reaches is a fault of the whole browser: at the least every tab and the window end, and nothing stands between it and the profile. A card's driver is its maker's own large program, in part inside the system's kernel, and is updated apart from the browser.
+
 **Why it is not the default yet.** The engine does not survive a lost card. WebRender stays on the device it was made with, so after a driver update or reset the pages may stop being drawn, or the program may end; the window's own recovery covers only the window's device. None of that has been tried.
 
 ### What the copy costs
