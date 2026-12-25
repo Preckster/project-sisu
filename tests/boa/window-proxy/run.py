@@ -5,9 +5,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012,
-#1040, #1392 and #1449). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that
-both engines share. blobs.html runs on SpiderMonkey too, in
-components/servo/tests/multiprocess/blob_slices_collected.rs.
+#1040, #1243, #1392 and #1449). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about
+code that both engines share, and open.html, whose lines say what the Boa build is to do as SpiderMonkey does. blobs.html
+runs on SpiderMonkey too, in components/servo/tests/multiprocess/blob_slices_collected.rs.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
@@ -30,6 +30,7 @@ PAGES = [
     ("named.html", "W632", 42, []),
     ("prototypes.html", "W1011", 18, []),
     ("caches.html", "W1040", 7, []),
+    ("open.html", "W1243", 16, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
     ("incumbent.html", "W1449", 3, ["--pref", "dom_testbinding_enabled=true"]),
     ("rejections.html", "W1449", 1, []),

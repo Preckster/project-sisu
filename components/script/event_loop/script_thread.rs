@@ -322,6 +322,13 @@ impl Default for SharedRwLocks {
     }
 }
 
+/// Whether the settings object of a page takes the new state of a service worker of `worker`:
+/// it has one, and of that origin (step 3 of
+/// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>).
+pub fn takes_worker_state(document: Option<&ImmutableOrigin>, worker: &ImmutableOrigin) -> bool {
+    document == Some(worker)
+}
+
 #[derive(JSTraceable)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_in_rc)]
@@ -2189,15 +2196,26 @@ impl ScriptThread {
     /// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>
     fn handle_update_service_worker_state(
         &self,
+        webview_id: WebViewId,
         pipeline_id: PipelineId,
+        origin: ImmutableOrigin,
         state: ServiceWorkerState,
         worker_id: ServiceWorkerId,
     ) {
-        let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
-            log::warn!(
-                "Received update sw worker state for unknown pipeline: {:?}",
-                pipeline_id
-            );
+        let global = self.documents.borrow().find_global(pipeline_id);
+        let document_origin = global
+            .as_ref()
+            .map(|global| global.origin().immutable().clone());
+        let Some(global) = global.filter(|_| takes_worker_state(document_origin.as_ref(), &origin))
+        else {
+            // The constellation waits for each page that it told. A page that is still loading
+            // has no settings object, and one that a redirect took to another origin is not
+            // among them: there is no task to run, so answer at once.
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::ServiceWorkerStateUpdateDone(worker_id, pipeline_id),
+            ));
             return;
         };
 
@@ -2252,10 +2270,18 @@ impl ScriptThread {
             },
             ScriptThreadMessage::UpdateServiceWorkerState {
                 pipeline_id,
+                webview_id,
+                origin,
                 state,
                 worker_id,
             } => {
-                self.handle_update_service_worker_state(pipeline_id, state, worker_id);
+                self.handle_update_service_worker_state(
+                    webview_id,
+                    pipeline_id,
+                    origin,
+                    state,
+                    worker_id,
+                );
             },
             ScriptThreadMessage::StopDelayingLoadEventsMode(pipeline_id) => {
                 self.handle_stop_delaying_load_events_mode(pipeline_id)

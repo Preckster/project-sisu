@@ -28,8 +28,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
-    LaterScope, StreamOf, answer_size, forward_ipc_stream, proxy_ipc_sender, proxy_ipc_stream,
-    read_answers_through,
+    LaterScope, MeasuredAnswer, StreamOf, answer_size, forward_ipc_stream, measure_answer,
+    note_held_region, note_port_message, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;
@@ -144,6 +144,15 @@ fn serialize_generic_sender_variants<T: Serialize, S: Serializer>(
             let sender_clone_addr = Box::into_raw(Box::new(sender.clone())) as *mut _ as usize;
             s.serialize_newtype_variant("GenericSender", 1, "Crossbeam", &sender_clone_addr)
         },
+    }
+}
+
+impl<T: Serialize> GenericSender<T> {
+    /// A sender that leads nowhere, for when the channel that was wanted could not be made: a
+    /// send fails, and in several processes it cannot be given to another process.
+    pub fn dead() -> Self {
+        let (sender, _) = crossbeam_channel::unbounded();
+        GenericSender(GenericSenderVariants::Crossbeam(sender))
     }
 }
 
@@ -733,6 +742,58 @@ where
         new_generic_channel_ipc().ok()
     } else {
         Some(new_generic_channel_crossbeam())
+    }
+}
+
+#[cfg(test)]
+mod thread_storage_tests {
+    use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::{Arc, Mutex};
+
+    use super::use_ipc_thread_storage;
+
+    /// Sends over IPC when dropped, as the `Drop` of a DOM object may, and notes if it could.
+    struct SendsWhenDropped(Arc<Mutex<Option<bool>>>);
+
+    impl Drop for SendsWhenDropped {
+        fn drop(&mut self) {
+            let sent = catch_unwind(AssertUnwindSafe(|| {
+                let (sender, _receiver) = ipc_channel::ipc::channel::<()>().unwrap();
+                sender.send(()).unwrap();
+            }));
+            *self.0.lock().unwrap() = Some(sent.is_ok());
+        }
+    }
+
+    thread_local! {
+        /// Stands for a Boa heap: what it holds is dropped while the thread ends.
+        static HEAP: RefCell<Option<SendsWhenDropped>> = const { RefCell::new(None) };
+    }
+
+    /// Runs a thread that uses the heap and then sends a message, as a script thread does, and
+    /// says if the send from the heap's destructor worked.
+    fn send_at_thread_end(use_storage_first: bool) -> Option<bool> {
+        let result = Arc::new(Mutex::new(None));
+        let in_thread = result.clone();
+        std::thread::spawn(move || {
+            if use_storage_first {
+                use_ipc_thread_storage();
+            }
+            HEAP.with(|heap| *heap.borrow_mut() = Some(SendsWhenDropped(in_thread)));
+            let (sender, _receiver) = ipc_channel::ipc::channel::<()>().unwrap();
+            sender.send(()).unwrap();
+        })
+        .join()
+        .unwrap();
+        *result.lock().unwrap()
+    }
+
+    #[test]
+    fn a_drop_at_thread_end_can_send_after_use_ipc_thread_storage() {
+        assert_eq!(send_at_thread_end(true), Some(true));
+        // Without the call `ipc-channel`'s storage is destroyed before the heap.
+        assert_eq!(send_at_thread_end(false), Some(false));
     }
 }
 

@@ -21,7 +21,7 @@ impl App {
             // A new document ends what the engine said of the last one, for the line (NM5): on a
             // page of the web. The engine's blank page, which starts a document under the new
             // tab page, is not what an address given at the start was sent from.
-            if matches!(seen, Seen::NewDocument) {
+            if matches!(seen, Seen::NewDocument(_)) {
                 let on_start_page = self.tabs.active().content != Content::Web;
                 self.notice.document_started(on_start_page);
                 // What was asked of the old document is gone with it (rules PQ9 and PG6).
@@ -149,7 +149,8 @@ impl App {
             tab.content == Content::Web,
             pending,
             tab.page.url.as_deref(),
-            self.ours().is_some(),
+            // A page for a failure that stays while the next page loads does not hide the load.
+            self.ours().is_some() && !(loading && tab.page.failure.is_some()),
         );
         let loads = tab.page.loads;
         let before = self.load;

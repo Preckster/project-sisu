@@ -171,54 +171,75 @@ pub(super) trait TraversalHandler<'dom> {
     fn leave_display_contents(&mut self);
 }
 
-/// Whether a child of this element is in flow and inline-level: text that is not only white
-/// space, or a box that is not block-level. Looks through `display: contents`.
-pub(crate) fn has_inline_level_content(info: &NodeAndStyleInfo, context: &LayoutContext) -> bool {
-    // Floated and absolutely positioned boxes are block-level by their computed `display`.
-    let is_inline_level = |info: &NodeAndStyleInfo| {
-        !matches!(
-            Display::from(info.style.get_box().display),
-            Display::None |
-                Display::Contents |
-                Display::GeneratingBox(DisplayGeneratingBox::OutsideInside {
-                    outside: DisplayOutside::Block,
-                    ..
-                })
-        )
-    };
-    let has_inline_pseudo_element = |pseudo_element_type| {
+/// Whether a `-webkit-box` is laid out as a block: it has an inline-level box as a child and
+/// no block-level child beside which that would be an item; a floated child is one, an
+/// absolutely positioned child is not. Bare text is not such a box. Looks through
+/// `display: contents`.
+pub(crate) fn has_only_inline_level_boxes(
+    info: &NodeAndStyleInfo,
+    context: &LayoutContext,
+) -> bool {
+    let mut children = ChildBoxKinds::default();
+    children.add_children_of(info, context);
+    children.inline_level && !children.block_level_item
+}
+
+#[derive(Default)]
+struct ChildBoxKinds {
+    inline_level: bool,
+    block_level_item: bool,
+}
+
+impl ChildBoxKinds {
+    fn add(&mut self, info: &NodeAndStyleInfo) {
+        // Floated and absolutely positioned boxes are block-level by their computed `display`.
+        match Display::from(info.style.get_box().display) {
+            Display::None | Display::Contents => {},
+            Display::GeneratingBox(DisplayGeneratingBox::OutsideInside {
+                outside: DisplayOutside::Block,
+                ..
+            }) => {
+                self.block_level_item |= !info.style.get_box().position.is_absolutely_positioned();
+            },
+            Display::GeneratingBox(_) => self.inline_level = true,
+        }
+    }
+
+    fn add_pseudo_element(
+        &mut self,
+        info: &NodeAndStyleInfo,
+        context: &LayoutContext,
+        pseudo_element_type: PseudoElement,
+    ) {
         let Some(pseudo_info) = info.with_pseudo_element(context, pseudo_element_type) else {
-            return false;
+            return;
         };
         if pseudo_info.style.ineffective_content_property() {
-            return false;
+            return;
         }
-        match Display::from(pseudo_info.style.get_box().display) {
+        if Display::from(pseudo_info.style.get_box().display) == Display::Contents {
             // The generated text and images are then inline-level children themselves.
-            Display::Contents => !generate_pseudo_element_content(&pseudo_info, context).is_empty(),
-            _ => is_inline_level(&pseudo_info),
+            self.inline_level |= !generate_pseudo_element_content(&pseudo_info, context).is_empty();
+        } else {
+            self.add(&pseudo_info);
         }
-    };
+    }
 
-    has_inline_pseudo_element(PseudoElement::Before) ||
-        has_inline_pseudo_element(PseudoElement::After) ||
-        info.node.flat_tree_children().any(|child| {
-            if child.is_text_node() {
-                return !child
-                    .text_content()
-                    .chars()
-                    .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C'));
-            }
+    fn add_children_of(&mut self, info: &NodeAndStyleInfo, context: &LayoutContext) {
+        self.add_pseudo_element(info, context, PseudoElement::Before);
+        self.add_pseudo_element(info, context, PseudoElement::After);
+        for child in info.node.flat_tree_children() {
             if !child.is_element() {
-                return false;
+                continue;
             }
             let child_info = NodeAndStyleInfo::new(child, child.style(&context.style_context));
             if Display::from(child_info.style.get_box().display) == Display::Contents {
-                has_inline_level_content(&child_info, context)
+                self.add_children_of(&child_info, context);
             } else {
-                is_inline_level(&child_info)
+                self.add(&child_info);
             }
-        })
+        }
+    }
 }
 
 fn traverse_children_of<'dom>(

@@ -21,9 +21,14 @@
 //!    was shown (the server never read a request);
 //!    4a and 4b are the same from a server that resets connections during the handshake, once
 //!    and always (issue #506);
+//!    4c to 4e are a reload of a failed page, and Back to one from a failed page and from a
+//!    page that loaded (issue #1306);
 //! 5. the plain page again: the failure is gone;
 //! 6. a page with two links: one to a `mailto:` address, which is refused, so that the tab stays
 //!    where it is and the window can say so, and one to a page of the same server, which loads.
+//! 10. the window's page for a failure stays while an answer is held back (issue #1467): after
+//!     another address, with Stop, with a new document that has no body yet, and after Reload.
+//!     Back and Forward from it lead to a page, and it goes.
 //!
 //! Only one engine can be made in a process, so this is one test that goes through the steps in
 //! order.
@@ -31,7 +36,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,7 +47,7 @@ use dpi::PhysicalSize;
 use preck_shell::broken::failure::{self, Facts, Kind};
 use preck_shell::broken::memory::Memory;
 use preck_shell::engine::{Engine, PageButton};
-use preck_shell::notice::{Which, screen_for};
+use preck_shell::notice::{State, Which, screen_for};
 use preck_shell::page::{LoadFailureKind, PageState};
 use preck_shell::site::{Connection, Tls};
 use rustls::pki_types::pem::PemObject;
@@ -52,6 +57,19 @@ use url::Url;
 
 /// How long one step may take. The whole test has to finish within about a minute.
 const STEP: Duration = Duration::from_secs(30);
+
+/// While set, the server does not answer for `/slow` and `/flaky`, and keeps back the body of
+/// `/head`.
+static HOLD: AtomicBool = AtomicBool::new(false);
+/// Whether `/flaky` was asked for: its first answer is not HTTP.
+static FLAKY_ASKED: AtomicBool = AtomicBool::new(false);
+
+fn wait_while_held() {
+    let started = Instant::now();
+    while HOLD.load(Ordering::SeqCst) && started.elapsed() < STEP {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 
 /// The plain server: a page, a page with two links, and the page that one link leads to.
 fn serve(listener: TcpListener) {
@@ -73,7 +91,37 @@ fn answer(mut stream: TcpStream) {
             break;
         }
     }
+    if path == "/flaky" && !FLAKY_ASKED.swap(true, Ordering::SeqCst) {
+        let _ = stream.write_all(b"this is not HTTP\r\n\r\n");
+        return;
+    }
+    // A head that is long enough for the engine to make the document, and no body yet.
+    if path == "/head" {
+        let head = format!(
+            "<!doctype html><html><head><title>head first</title>{}",
+            "<meta name=part content=part>".repeat(1000)
+        );
+        let body = "</head><body><p>the body</p></body></html>";
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{head}",
+            head.len() + body.len()
+        );
+        let _ = stream.flush();
+        wait_while_held();
+        let _ = stream.write_all(body.as_bytes());
+        return;
+    }
+    if path == "/slow" || path == "/flaky" {
+        wait_while_held();
+    }
     let (status, body) = match path {
+        "/slow" | "/flaky" => (
+            "200 OK",
+            "<!doctype html><html><head><title>came late</title></head>\
+             <body><p>came late</p></body></html>",
+        ),
         // A page of which only the first part comes, long enough for the engine to show it.
         "/held" => {
             let part = format!(
@@ -396,7 +444,41 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
         Kind::Handshake
     );
 
-    // 5. The plain page again: the failure is gone, as soon as the load starts and after it.
+    // 4c. A reload of a failed page: at no turn until it is read again does the window take
+    // the engine's page for a page that has loaded.
+    let first = format!("http://127.0.0.1:{closed}/");
+    let loads = fails(&engine, &first, LoadFailureKind::Error).loads;
+    engine.reload();
+    until(&engine, "the failed page, reloaded", |page| {
+        assert!(
+            !page.loaded || page.failure.is_some() || page.reading_failure,
+            "the engine's page was taken for a page: {page:?}"
+        );
+        page.loads > loads && page.failure.is_some()
+    });
+
+    // 4d. Back from one failed page to another, which has the same title and load status.
+    let second = "http://nohost.invalid/";
+    fails(&engine, second, LoadFailureKind::Error);
+    engine.go_back();
+    until(&engine, "back to the first failed page", |page| {
+        page.failure
+            .as_ref()
+            .is_some_and(|failure| failure.address == first)
+    });
+
+    // 4e. Back from a page that loaded to a failed one.
+    fails(&engine, second, LoadFailureKind::Error);
+    engine.load(Url::parse(&plain).unwrap());
+    shows(&engine, "a page after a failed one", "a plain page", &plain);
+    engine.go_back();
+    until(&engine, "back to the failed page", |page| {
+        page.failure
+            .as_ref()
+            .is_some_and(|failure| failure.address == second)
+    });
+
+    // 5. The plain page again: the failure is gone.
     engine.load(Url::parse(&plain).unwrap());
     let page = until(&engine, "the plain page again", |page| {
         page.title.as_deref() == Some("a plain page") && page.loaded
@@ -476,6 +558,96 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
         assert!(!engine.is_loading(), "{:?}", engine.page());
         engine.go_forward();
         loading_the_held_page("forward to the held page");
+    }
+
+    // 10. Issue #1467: the window's page for a failure stays until the next page has something
+    // to show.
+    let slow = format!("http://127.0.0.1:{port}/slow");
+    let head = format!("http://127.0.0.1:{port}/head");
+    let refused_address = format!("http://127.0.0.1:{closed}/");
+    let read = fails(&engine, &refused_address, LoadFailureKind::Error).failure_read;
+
+    // Another address, with the answer held back, and Stop.
+    HOLD.store(true, Ordering::SeqCst);
+    engine.load(Url::parse(&slow).unwrap());
+    stays_covered(&engine, "another address is waited for");
+    assert!(engine.is_loading());
+    engine.stop();
+    stays_covered(&engine, "that load was stopped");
+
+    // A new document that has its address and no body yet has nothing to show.
+    engine.load(Url::parse(&head).unwrap());
+    until(
+        &engine,
+        "the address of the page with no body yet",
+        |page| {
+            assert!(covered(page), "{page:?}");
+            // A new document alone does not make it another failure (`PageNotice::asked`).
+            assert_eq!(page.failure_read, read, "{page:?}");
+            page.url.as_deref() == Some(head.as_str())
+        },
+    );
+    stays_covered(&engine, "the new document has no body yet");
+    assert_eq!(engine.page().failure_read, read);
+    HOLD.store(false, Ordering::SeqCst);
+    let page = shows(&engine, "the page whose body came", "head first", &head);
+    assert!(!covered(&page), "{page:?}");
+
+    // Reload, held back, stopped, and then answered.
+    let flaky = format!("http://127.0.0.1:{port}/flaky");
+    fails(&engine, &flaky, LoadFailureKind::Error);
+    HOLD.store(true, Ordering::SeqCst);
+    engine.reload();
+    stays_covered(&engine, "Reload is waited for");
+    engine.stop();
+    stays_covered(&engine, "Reload was stopped");
+    engine.reload();
+    stays_covered(&engine, "Reload is waited for again");
+    HOLD.store(false, Ordering::SeqCst);
+    let page = shows(&engine, "the page that came late", "came late", &flaky);
+    assert!(!covered(&page), "{page:?}");
+
+    // Back and Forward from the page for a failure lead to pages, and it goes.
+    fails(&engine, &refused_address, LoadFailureKind::Error);
+    engine.go_back();
+    let page = shows(&engine, "back from the failure", "came late", &flaky);
+    assert!(!covered(&page), "{page:?}");
+    engine.load(Url::parse(&plain).unwrap());
+    shows(&engine, "a page after it", "a plain page", &plain);
+    engine.go_back();
+    shows(&engine, "back once more", "came late", &flaky);
+    fails(&engine, &refused_address, LoadFailureKind::Error);
+    engine.go_back();
+    shows(&engine, "back to go forward", "came late", &flaky);
+    engine.load(Url::parse(&slow).unwrap());
+    shows(&engine, "the last page", "came late", &slow);
+
+    // Forward from the page for a failure too: a reload of the page before fails.
+    engine.go_back();
+    shows(&engine, "back before the last page", "came late", &flaky);
+    FLAKY_ASKED.store(false, Ordering::SeqCst);
+    engine.reload();
+    until(&engine, "a reload that fails", |page| {
+        page.failure.is_some()
+    });
+    engine.go_forward();
+    let page = shows(&engine, "forward from the failure", "came late", &slow);
+    assert!(!covered(&page), "{page:?}");
+}
+
+/// Whether the window shows a page of its own in the place of the engine's.
+fn covered(page: &PageState) -> bool {
+    State::default().screen(page).is_some()
+}
+
+/// Lets the engine work for a while, in which the window's page is to stay all the time.
+fn stays_covered(engine: &Engine, what: &str) {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(1) {
+        engine.spin();
+        let _ = engine.take_frame();
+        assert!(covered(&engine.page()), "{what}: {:?}", engine.page());
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
