@@ -23,8 +23,7 @@ use webrender_api::{
 #[derive(Default)]
 pub(crate) struct KnownFonts {
     added: FxHashSet<FontKey>,
-    /// The instances that WebRender has been given. It takes a deletion of a key that it does
-    /// not hold for one of its own keys of that number, which may be another page's.
+    /// The instances that WebRender has been given: only their deletions are passed on to it.
     instances: FxHashSet<FontInstanceKey>,
     /// The numbers of the keys that [`new_font_keys`] has given out for this window and that
     /// have not been deleted: the only ones that a new font or instance is added under.
