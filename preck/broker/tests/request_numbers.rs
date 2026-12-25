@@ -140,7 +140,8 @@ fn a_request_that_the_network_still_has_is_not_forgotten() {
     let CoreResourceMsg::Fetch(prefetch, _) = &prefetched else {
         panic!("a fetch");
     };
-    let mut builder = numbered(kept_alive);
+    // A `keepalive` request names its page.
+    let mut builder = numbered(kept_alive).pipeline_id(Some(page()));
     builder.keep_alive = true;
     let held_alive = pass(&record, fetch(builder));
     drop(pass(&record, fetch(numbered(over))));
