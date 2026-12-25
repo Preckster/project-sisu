@@ -918,6 +918,11 @@ pub enum ScriptToConstellationMessage {
         usize,
         GenericSender<Option<BrowsingContextId>>,
     ),
+    /// Say the origin and the internal ancestor origin objects list of the sender's document. The
+    /// constellation keeps them and answers [`Self::GetDocumentOrigin`] and
+    /// [`Self::GetDocumentOriginDetails`] from them, so that no script thread waits for another
+    /// one for them.
+    SetDocumentOriginDetails(OriginSnapshot, Vec<ImmutableOrigin>),
     /// Get the origin of the document corresponding to the given pipeline
     GetDocumentOrigin(PipelineId, GenericSender<Option<OriginSnapshot>>),
     /// If the document corresponding to the given pipeline is fully active
