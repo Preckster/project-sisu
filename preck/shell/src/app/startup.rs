@@ -122,6 +122,48 @@ impl App {
     /// new tab page with the cursor in the address field, at the size of this window, over the
     /// same profile and the same Servo.
     pub(super) fn another(&self) -> (App, Task<Message>) {
+        let opened = start_page::open(StartPage::NewTab);
+        let url = opened
+            .load
+            .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"));
+        let mut app = self.window_beside(url);
+        let tab = app.tabs.active_mut();
+        tab.content = Content::Start(StartPage::NewTab);
+        tab.address = opened.address;
+        let focus = app.set_focus(Focus::Address);
+        (app, focus)
+    }
+
+    /// A further window of last time, which holds the tabs `saved` (rule WN8). With `unloaded`
+    /// (after a restart that the window asked for, rule TB12) they stand beside a new tab and
+    /// none is loaded; otherwise one of them is shown and all are loaded, as in the first window.
+    pub(super) fn another_with(&self, saved: SavedTabs, unloaded: bool) -> (App, Task<Message>) {
+        if unloaded {
+            let (mut app, focus) = self.another();
+            app.restore_unloaded(saved);
+            app.keep_in_list();
+            return (app, focus);
+        }
+        let shown = saved.shown_at_start();
+        let Some(url) = saved
+            .tabs
+            .get(shown)
+            .and_then(|(address, _)| parse_address(address).ok())
+        else {
+            return self.another();
+        };
+        let mut app = self.window_beside(url.clone());
+        let tab = app.tabs.active_mut();
+        tab.content = Content::Web;
+        tab.address = url.to_string();
+        app.restore = Some((saved, shown));
+        app.restore_tabs();
+        (app, Task::none())
+    }
+
+    /// One more window of this window's size, over the same profile and the same Servo, whose
+    /// first page loads `url`. The caller says what its one tab is.
+    fn window_beside(&self, url: Url) -> App {
         let mut options = self.options.for_another_window();
         options.size = (
             self.window_width.round().max(1.0) as u32,
@@ -132,13 +174,6 @@ impl App {
         app.keyboard_cues = self.keyboard_cues;
         app.kept_said = None;
         app.restyle();
-        let opened = start_page::open(StartPage::NewTab);
-        let tab = app.tabs.active_mut();
-        tab.content = Content::Start(StartPage::NewTab);
-        tab.address = opened.address;
-        let url = opened
-            .load
-            .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"));
         let size = first_page_size(app.options.size, app.text_scale);
         match self
             .engine
@@ -158,8 +193,7 @@ impl App {
             // Only in the tests, which run without an engine.
             None => {},
         }
-        let focus = app.set_focus(Focus::Address);
-        (app, focus)
+        app
     }
 
     /// The window as it is before its engine starts, and what the engine is to be given of the
@@ -175,6 +209,7 @@ impl App {
         // Every window is of the profile that the program holds.
         options.profile.clone_from(&program.folder);
         program.open_window();
+        let row = program.open_tabs.borrow_mut().add();
         let context = program.context.clone();
         let loaded = program.loaded.clone();
         let text_scale = settings_window::text_scale(&loaded.borrow().profile, &context);
@@ -274,6 +309,8 @@ impl App {
             tab_scroll: 0.0,
             restore: None,
             after_restart: None,
+            row,
+            more_windows: Vec::new(),
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::over(program.zoom.another(), options.profile.as_deref()),
@@ -476,8 +513,15 @@ impl App {
             settings_window::opens_last_tabs(&self.loaded.borrow().profile, &self.context) &&
             let Some(store) = &self.loaded.borrow().store
         {
-            let mut last = store.last_tabs();
-            last.retain(|address| parse_address(address).is_ok());
+            let mut windows = store.last_tabs();
+            for tabs in &mut windows {
+                tabs.retain(|address| parse_address(address).is_ok());
+            }
+            windows.retain(|tabs| !tabs.is_empty());
+            // The first window is this one; the others are opened once this one is (rule WN8).
+            let mut windows = windows.into_iter();
+            let last = windows.next().unwrap_or_default();
+            self.more_windows = windows.map(|tabs| (tabs, false)).collect();
             let shown = last.shown_at_start();
             if let Some((address, _)) = last.tabs.get(shown) {
                 self.options.address = Some(address.clone());
