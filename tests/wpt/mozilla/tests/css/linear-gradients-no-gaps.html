@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A linear gradient along an axis has no gap between two stops</title>
+<link rel="help" href="https://drafts.csswg.org/css-images-3/#linear-gradients">
+<link rel="match" href="linear-gradients-no-gaps-ref.html">
+<style>
+section { position: absolute; left: 0; transform-origin: 0 0; }
+div { position: absolute; background: red; }
+</style>
+<body>
+<script>
+// All stops of a box have the same color, so red is a gap between two of them.
+// The second stop is on half a device pixel at a scale of 1, 1.25 or 1.5.
+const stops = [
+  [0.2, 26.5], [0.7, 29.5], [1.2, 58.5],
+  [0.2, 3.6], [0.2, 16.4], [0.2, 58.8],
+  [0.2, 59], [0.7, 59], [1.2, 59],
+];
+[1, 1.25, 1.5].forEach((scale, row) => {
+  const section = document.createElement("section");
+  section.style.top = `${row * 160}px`;
+  section.style.transform = `scale(${scale})`;
+  document.body.append(section);
+  stops.forEach(([first, second], index) => {
+    const across = 8 + index * 10;
+    const right = document.createElement("div");
+    right.style.cssText = `left: 8px; top: ${across}px; width: 100px; height: 10px`;
+    right.style.backgroundImage = `linear-gradient(to right, lime ${first}px, lime ${second}px)`;
+    const bottom = document.createElement("div");
+    bottom.style.cssText = `left: ${120 + across}px; top: 8px; width: 10px; height: 100px`;
+    bottom.style.backgroundImage = `linear-gradient(to bottom, lime ${first}px, lime ${second}px)`;
+    section.append(right, bottom);
+  });
+});
+</script>
+</body>

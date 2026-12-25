@@ -42,6 +42,8 @@ tests![
     test_endless_requests_of_a_closed_tab_end_in_one_process,
     test_endless_promise_jobs_of_a_closed_tab_end_in_one_process,
     test_endless_microtasks_of_a_closed_tab_end_in_one_process,
+    test_waiting_promise_jobs_of_a_closed_tab_are_dropped_in_one_process,
+    test_waiting_microtasks_of_a_closed_tab_are_dropped_in_one_process,
     test_an_endless_observer_of_a_closed_tab_ends_in_one_process,
     test_endless_mutations_of_a_closed_tab_end_in_one_process,
     test_an_endless_native_observer_of_a_closed_tab_ends_in_one_process,
@@ -104,14 +106,18 @@ if (asked.has('endless')) {
       }).observe(document.body, { childList: true });
       document.body.append('gone');
     }
-    if (how === 'mutations' || how === 'native') {
-      // Each call changes the page, so the next one is due at once. The native one runs no
-      // script, which could be interrupted.
-      const again = how === 'native'
-        ? document.body.replaceChildren.bind(document.body)
-        : () => document.body.replaceChildren('again');
-      new MutationObserver(again).observe(document.body, { childList: true });
+    if (how === 'mutations') {
+      // Each call changes the page, so the next one is due at once.
+      new MutationObserver(() => document.body.replaceChildren('again'))
+        .observe(document.body, { childList: true });
       document.body.append('gone');
+    }
+    if (how === 'native') {
+      // The same without script that could be interrupted. All arguments are bound: a native
+      // function that reads the records it is called with can be interrupted while it does.
+      const again = document.body.setAttribute.bind(document.body, 'data-again', '');
+      new MutationObserver(again).observe(document.body, { attributes: true });
+      again();
     }
     if (how === 'elements') {
       // Script that starts after an interrupt: the second element, then the loop below.
@@ -135,6 +141,19 @@ if (asked.has('endless')) {
     if (how === 'microtasks') {
       const task = () => queueMicrotask(task);
       task();
+    }
+    // What already waits behind a job that uses up the time: the interrupt ends only that one.
+    const stuck = () => {
+      for (;;) {}
+    };
+    const late = () => navigator.sendBeacon('/said/later');
+    if (how === 'waiting-jobs') {
+      Promise.resolve().then(stuck);
+      Promise.resolve().then(late);
+    }
+    if (how === 'waiting-microtasks') {
+      queueMicrotask(stuck);
+      queueMicrotask(late);
     }
   });
   for (const what of ['pagehide', 'unload']) {
@@ -454,6 +473,14 @@ fn test_endless_promise_jobs_of_a_closed_tab_end_in_one_process() {
 
 fn test_endless_microtasks_of_a_closed_tab_end_in_one_process() {
     close_a_tab_with_an_endless_handler(false, "microtasks");
+}
+
+fn test_waiting_promise_jobs_of_a_closed_tab_are_dropped_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "waiting-jobs");
+}
+
+fn test_waiting_microtasks_of_a_closed_tab_are_dropped_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "waiting-microtasks");
 }
 
 fn test_an_endless_observer_of_a_closed_tab_ends_in_one_process() {

@@ -168,6 +168,35 @@ impl ScrollingBox {
         }
     }
 
+    /// Whether this box may have an ongoing smooth scroll.
+    pub(crate) fn is_gliding(&self) -> bool {
+        match &self.target {
+            ScrollingBoxSource::Element(element) => {
+                element.owner_window().is_gliding(Some(element))
+            },
+            ScrollingBoxSource::Viewport(document) => document.window().is_gliding(None),
+        }
+    }
+
+    /// The way this box has yet to go after [`Self::scroll_to`] with the same arguments.
+    pub(crate) fn way_left(
+        &self,
+        cx: &mut JSContext,
+        position: LayoutVector2D,
+        behavior: ScrollBehavior,
+    ) -> LayoutVector2D {
+        match &self.target {
+            ScrollingBoxSource::Element(element) => {
+                element
+                    .owner_window()
+                    .way_left(cx, Some(element), position, behavior)
+            },
+            ScrollingBoxSource::Viewport(document) => {
+                document.window().way_left(cx, None, position, behavior)
+            },
+        }
+    }
+
     pub(crate) fn scroll_to(
         &self,
         cx: &mut JSContext,
@@ -253,7 +282,7 @@ impl ScrollingBox {
 
         let size = self.size(cx);
         let current_scroll_position = self.scroll_position(cx);
-        Vector2D::new(
+        let position: LayoutVector2D = Vector2D::new(
             Self::calculate_scroll_position_one_axis(
                 x_scroll_axis_state,
                 adjusted_element_top_left.x,
@@ -270,7 +299,13 @@ impl ScrollingBox {
                 current_scroll_position.y,
                 y_flipped,
             ),
-        )
+        );
+        if !self.is_gliding() {
+            return position;
+        }
+        // A box on its way can be at a part of a pixel, and the rounding above then moves the
+        // destination with it: asked again and again, it would arrive beside its target.
+        position.map(|value| to_pixel(Au::from_f32_px(value)))
     }
 
     /// Step 10 from <https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position>.
