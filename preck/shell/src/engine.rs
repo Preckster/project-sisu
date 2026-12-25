@@ -226,8 +226,9 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
-    /// The site's icon, and the site that it was given for.
-    icon: RefCell<Option<(SiteIcon, Site)>>,
+    /// The site's icon, and the site that it was given for. No site: the icon came before the
+    /// engine said the page's first address, which says it then.
+    icon: RefCell<Option<(SiteIcon, Option<Site>)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
     permissions: RefCell<Waiting<PipelineId, PermissionAsk>>,
@@ -492,10 +493,27 @@ fn site_of(url: &Url) -> Option<Site> {
 }
 
 /// The kept icon, if the page is still on the site that it was given for.
-fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
-    let site = url.and_then(site_of);
-    kept.filter(|(_, of)| site.as_ref() == Some(of))
+fn icon_on(kept: Option<&(SiteIcon, Option<Site>)>, url: Option<&Url>) -> Option<SiteIcon> {
+    let site = url.and_then(site_of)?;
+    kept.filter(|(_, of)| of.as_ref() == Some(&site))
         .map(|(icon, _)| icon.clone())
+}
+
+impl Shared {
+    /// Keeps the icon that the engine has now, for the site of the address it has said.
+    fn keep_icon(&self, icon: Option<SiteIcon>) {
+        let site = self.url.borrow().as_ref().and_then(site_of);
+        *self.icon.borrow_mut() = icon.map(|icon| (icon, site));
+    }
+
+    /// Keeps the page's address. The engine says it and the icon on two channels and reads
+    /// them in no fixed order, so the first page's icon may be here first (issue #1621).
+    fn keep_address(&self, url: Url) {
+        if let Some((_, site @ None)) = self.icon.borrow_mut().as_mut() {
+            *site = site_of(&url);
+        }
+        *self.url.borrow_mut() = Some(url);
+    }
 }
 
 /// The engine's picture as the window keeps it.
@@ -548,7 +566,7 @@ impl WebViewDelegate for Delegate {
         if self.0.url.borrow().as_ref() != Some(&url) {
             *self.0.crashed.borrow_mut() = None;
         }
-        *self.0.url.borrow_mut() = Some(url);
+        self.0.keep_address(url);
         self.0.changed();
     }
 
@@ -566,9 +584,8 @@ impl WebViewDelegate for Delegate {
     /// The engine has the icon of the tab's own page (never a frame's). It asks the page's own
     /// site for it, with or without this window.
     fn notify_favicon_changed(&self, webview: WebView) {
-        let icon = webview.favicon().and_then(|image| site_icon(&image));
-        let site = self.0.url.borrow().as_ref().and_then(site_of);
-        *self.0.icon.borrow_mut() = icon.zip(site);
+        self.0
+            .keep_icon(webview.favicon().and_then(|image| site_icon(&image)));
         self.0.changed();
     }
 
@@ -2294,7 +2311,7 @@ mod icon_tests {
         let url = |address: &str| Url::parse(address).expect("an address");
         let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
         let site = site_of(&url("https://example.org/one")).expect("a site");
-        let kept = (icon.clone(), site);
+        let kept = (icon.clone(), Some(site));
         let on = |address: &str| icon_on(Some(&kept), Some(&url(address)));
         assert_eq!(on("https://example.org:443/two"), Some(icon));
         for other in [
@@ -2305,5 +2322,22 @@ mod icon_tests {
             assert_eq!(on(other), None, "{other}");
         }
         assert_eq!(icon_on(Some(&kept), None), None);
+    }
+
+    #[test]
+    fn an_icon_that_comes_before_the_address_is_shown_once_the_address_is_there() {
+        let url = |address: &str| Url::parse(address).expect("an address");
+        let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
+        let shared = Shared::default();
+        let shown = || icon_on(shared.icon.borrow().as_ref(), shared.url.borrow().as_ref());
+
+        shared.keep_icon(Some(icon.clone()));
+        assert_eq!(shown(), None);
+        shared.keep_address(url("https://example.org/one"));
+        assert_eq!(shown(), Some(icon));
+
+        // It is that site's from then on, and of no site that comes later.
+        shared.keep_address(url("https://example.com/"));
+        assert_eq!(shown(), None);
     }
 }
