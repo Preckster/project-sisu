@@ -4,8 +4,15 @@
 
 use glow::{self as gl, Context as Gl, HasContext};
 use num_traits::AsPrimitive;
+use servo_canvas_traits::shader_translation::LARGEST_VARIABLE;
 use servo_canvas_traits::webgl::{GLLimits, MAX_CLIENT_WAIT_TIMEOUT_WEBGL, WebGLVersion};
 type GLenum = u32;
+
+/// The size of a uniform block that a page is told, for the one that the driver offers. A shader
+/// with a larger block is refused.
+fn uniform_block_size(offered: u64) -> u64 {
+    offered.min(LARGEST_VARIABLE as u64)
+}
 
 pub trait GLLimitsDetect {
     fn detect(gl: &Gl, webgl_version: WebGLVersion) -> Self;
@@ -90,7 +97,8 @@ impl GLLimitsDetect for GLLimits {
             max_vertex_output_components,
         );
         if webgl_version == WebGLVersion::WebGL2 {
-            max_uniform_block_size = gl.get_integer64(gl::MAX_UNIFORM_BLOCK_SIZE);
+            max_uniform_block_size =
+                uniform_block_size(gl.get_integer64(gl::MAX_UNIFORM_BLOCK_SIZE));
             max_uniform_buffer_bindings = gl.get_integer(gl::MAX_UNIFORM_BUFFER_BINDINGS);
             min_program_texel_offset = gl.get_signed_integer(gl::MIN_PROGRAM_TEXEL_OFFSET);
             max_program_texel_offset = gl.get_integer(gl::MAX_PROGRAM_TEXEL_OFFSET);
@@ -264,5 +272,22 @@ impl GLExt for &Gl {
 
     fn get_float(self, parameter: GLenum) -> f32 {
         self.try_get_float(parameter).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_34_a_page_is_told_no_larger_uniform_block_than_a_shader_may_have() {
+        for (offered, told) in [
+            (1 << 31, 1024 * 1024),
+            (1024 * 1024 + 1, 1024 * 1024),
+            (1024 * 1024, 1024 * 1024),
+            (65_536, 65_536),
+        ] {
+            assert_eq!(uniform_block_size(offered), told, "{offered}");
+        }
     }
 }

@@ -388,6 +388,35 @@ fn test_shaders_of_both_languages_are_drawn() {
     );
 }
 
+/// The page is told so, and goes on. How fast the computer is, is not known here, so the shaders
+/// get longer until one is refused.
+#[test]
+fn test_a_shader_that_takes_too_long_to_translate_is_refused() {
+    assert_draws(
+        r##"
+  let log = "";
+  for (const count of [2500, 3500, 5000, 7000, 10000, 14000, 19000]) {
+    let body = "";
+    for (let i = 0; i < count; i++) body += `float x${i}, y${i}; `;
+    const shader = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(shader, `void main() { ${body} gl_Position = vec4(1.0); }`);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      log = gl.getShaderInfoLog(shader);
+      break;
+    }
+  }
+  if (log != "ERROR: this shader takes too long to translate") wrong.push(`the log: ${log}`);
+
+  buffer(gl.ARRAY_BUFFER, corners);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  program("layout(location = 0) in vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }", white);
+  draws("afterwards", true, () => gl.drawArrays(gl.TRIANGLES, 0, 3));
+"##,
+    );
+}
+
 /// GLSL ES 3.00 has `invariant` in the vertex shader only. Desktop GL before 4.20, whose shader
 /// language the translation is in, links only if both shaders have it.
 #[test]
