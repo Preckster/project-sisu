@@ -2828,8 +2828,8 @@ fn goes_to_fragment(world: &World, page: PipelineId, address: &str) -> Result<()
 
 #[test]
 fn check_15_a_blank_page_that_document_open_gave_its_makers_address_may_say_it() {
-    // `ProcessRecord::note_blank_page`, `addresses_at` (#1410). No message says that
-    // `document.open()` was called: the first process knows who made the blank page.
+    // `ProcessRecord::note_blank_page`, `own_addresses`, `lent_addresses` (#1410). No message
+    // says that `document.open()` was called: the first process knows who made the blank page.
     let world = world();
     let none = SandboxingFlagSet::empty();
     let frame = blank_frame(&world, world.page, &own(), "about:blank", none);
