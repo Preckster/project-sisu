@@ -1108,6 +1108,15 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
 
+      # Issue #1251: the program exports none of zlib's names (etc/zlib-names-local.ver), so that the
+      # system's libraries keep to the system's zlib.
+      - name: The window exports no name of zlib (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test zlib_names
+
       # Issue #934: every page test of the window once more, with the pages in content processes
       # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
       - name: The page tests of preck-shell with pages in content processes (cargo test)
