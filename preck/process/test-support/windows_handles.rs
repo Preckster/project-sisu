@@ -33,7 +33,7 @@ const CLOSING: u32 = 4;
 const CLIENT_END: u32 = 0;
 
 /// The name that a [`Held`] has here if Windows gives none because it is the opened end of a
-/// pipe whose other end is closed. Nothing can be reached through it, and it cannot be
+/// pipe whose other end is closed. Nothing new can come through it, and it cannot be
 /// connected again.
 const A_DEAD_PIPE: &str = "(a pipe whose other end is closed)";
 

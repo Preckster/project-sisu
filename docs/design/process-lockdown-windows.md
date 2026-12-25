@@ -979,7 +979,7 @@ The price is that nothing in the program's import table shows what a content pro
 
 #### What it does not hold
 
-- **A handle that is already open.** The token does not stop its use. The handles of `servoshell`'s content processes are compared with a list (below), after one page, and the list does not tell one object with no name from another: a section with no name passes, also one that the first process holds too.
+- **A handle that is already open.** The token does not stop its use. The handles of `servoshell`'s content processes are compared with a list (below), after one page, and the list does not tell one object with no name from another: a section with no name passes, also one that the first process holds too. Nor does it tell one `rust-ipc-*` channel from another: a channel of `servoshell` that this process should not have would pass.
 - **It has not been audited** ([section 8](#8-the-audit)), and what may be said of it until then is unchanged.
 - **The messages.** A content process can open nothing and can still ask the first process for everything that the engine's channels carry. The first process does not yet check all of it (gap G7, item 11 of [process-split.md](process-split.md#6-the-steps-as-proposed-issues)).
 - **An engine that writes machine code** (SpiderMonkey's JIT) may make new machine code, so a fault in it can be turned into code of an attacker's choice inside the process.
@@ -991,7 +991,7 @@ The price is that nothing in the program's import table shows what a content pro
 #### How it is shown
 
 - `preck-headless smoke --sandbox` in the Windows check, also as a user who is no administrator: every content process at untrusted integrity, with the policies reported as on, without `user32.dll`; every page holds; six pages of text are drawn the same, to the byte, as without `--sandbox` (this takes the place of the comparison of 5.14, between `--sandbox` and the first shape).
-- `smoke --sandbox` also asks for every handle of each content process of `servoshell`, after it has drawn a page, and compares them with the written list of [5.13](#513-a-desktop-no-privileges-and-a-list-of-handles-944). Besides that list such a process may hold threads of its own, mutants and sections with no name, and `WaitCompletionPacket`s that cannot be copied. With `servoshell` it may share the engine's channels (the pipes named `rust-ipc-*`) and sections with no name. It may also hold, shared or not, the opened end of a pipe whose other end is closed: Windows gives no name for it, and nothing can be reached through it.
+- `smoke --sandbox` also asks for every handle of each content process of `servoshell`, after it has drawn a page, and compares them with the written list of [5.13](#513-a-desktop-no-privileges-and-a-list-of-handles-944). Besides that list such a process may hold threads of its own, mutants and sections with no name, and `WaitCompletionPacket`s that cannot be copied. With `servoshell` it may share the engine's channels (the pipes named `rust-ipc-*`) and sections with no name. It may also hold, shared or not, the opened end of a pipe whose other end is closed: Windows gives no name for it, and nothing new can come through it.
 - The Windows check runs the page tests of `preck-shell` with the pages in content processes twice: without the lockdown and under it.
 - The probe requires of its child under `--sandbox` what it requires of the shape, and that no value of `PRECK_WINDOWS_LOCKDOWN` changes what `--sandbox` asks for.
 

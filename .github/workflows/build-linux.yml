@@ -432,6 +432,7 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
+          set -o pipefail
           shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --multiprocess "$@"; }
           shell --check
           profile="$RUNNER_TEMP/preck-split-profile"
@@ -442,7 +443,7 @@ jobs:
           # says so on standard error, so a run whose option did nothing fails here.
           log="$RUNNER_TEMP/preck-split-sandbox.log"
           shell --sandbox --check 2>&1 | tee "$log"
-          grep -q '^preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
+          grep -q '^\[content [0-9]*\] preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
 
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md): a server of the program's own on the loopback address sends a page that
