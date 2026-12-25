@@ -97,6 +97,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
+    // For every process of the browser: pages can run in this one and in those it starts.
+    #[cfg(all(feature = "window", feature = "media-gstreamer", target_os = "linux"))]
+    // SAFETY: this is the start of the process, before anything makes a thread.
+    unsafe {
+        servo::choose_playback_pipeline()
+    };
+
     // Before anything else: a program that was started to run pages for another one opens no
     // window and no profile, and reads no other argument (`content_process.rs`).
     if let Some(code) = content_process::run_if_asked() {
