@@ -87,6 +87,11 @@ Options:
                        address, one of whose addresses is never answered; the load is stopped
                        with the button and with Escape. Cannot be combined with an address or
                        another check.
+  --check-windows      Run the page test of a second window: a small server on the loopback
+                       address sets a cookie for a page of the first window, \"New window\"
+                       opens a second, whose page reads the cookie, and the windows are
+                       closed one after the other. Cannot be combined with an address or
+                       another check.
   --check-typing       Open two pages of the program's own and type in the address field, one
                        character at a time, with a bookmark and open tabs to suggest. Nothing may
                        be sent while typing; the automated checks watch that with strace. Needs
@@ -236,6 +241,8 @@ pub struct Options {
     pub check_smooth: bool,
     /// Run the page test of stopping a load in the window (`check_stop.rs`).
     pub check_stop: bool,
+    /// Run the page test of a second window (`app/windows/check.rs`).
+    pub check_windows: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
     /// `--sandbox`: content processes run under the system's lockdown. Only with `multiprocess`.
@@ -287,6 +294,7 @@ impl Default for Options {
             check_place: false,
             check_smooth: false,
             check_stop: false,
+            check_windows: false,
             multiprocess: false,
             sandbox: false,
             software: false,
@@ -311,6 +319,7 @@ impl Options {
             self.check_place ||
             self.check_smooth ||
             self.check_stop ||
+            self.check_windows ||
             self.check_first_run
     }
 }
@@ -327,6 +336,35 @@ pub enum Command {
 }
 
 /// Reads the arguments that follow the program's name.
+impl Options {
+    /// The options of a window that "New window" opens (rule WN1): those of the program, without
+    /// what only its first window does: the address it was given, a check or a picture.
+    pub fn for_another_window(&self) -> Options {
+        Options {
+            address: None,
+            then_open: None,
+            welcome: false,
+            check: false,
+            check_start_pages: false,
+            check_tabs: false,
+            check_tabs_again: false,
+            check_tabs_restarted: false,
+            check_typing: false,
+            check_typing_enter: None,
+            screenshot: None,
+            after_notification: false,
+            stats: false,
+            check_downloads: false,
+            check_place: false,
+            check_smooth: false,
+            check_stop: false,
+            check_windows: false,
+            lose_card: false,
+            ..self.clone()
+        }
+    }
+}
+
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut options = Options::default();
     let mut args = args.into_iter();
@@ -351,6 +389,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-place" => options.check_place = true,
             "--check-smooth" => options.check_smooth = true,
             "--check-stop" => options.check_stop = true,
+            "--check-windows" => options.check_windows = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -511,6 +550,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .to_string(),
             );
         }
+    }
+    if options.check_windows &&
+        (options.address.is_some() || options.welcome || options.screenshot.is_some() || {
+            let mut alone = options.clone();
+            alone.check_windows = false;
+            alone.has_time_limit()
+        })
+    {
+        return Err("--check-windows runs alone, with no address".to_string());
     }
     if options.check_typing_enter.is_some() && !options.check_typing {
         return Err("--check-typing-enter is a part of --check-typing".to_string());

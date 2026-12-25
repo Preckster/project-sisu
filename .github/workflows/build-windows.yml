@@ -607,6 +607,16 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      # The page test of a second window (issue #600, docs/design/ux/windows.md).
+      - name: A second window is opened and closed (preck-shell --check-windows)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
+        timeout-minutes: 10
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'preck-shell-windows.log'
+          target\debug\preck-shell.exe --check-windows 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-windows failed' }
+          if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-windows did not finish' }
+
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
       # it into the folder it was given, the button appears, Enter on the button opens the panel

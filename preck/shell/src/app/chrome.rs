@@ -53,10 +53,10 @@ impl App {
             ChromeMessage::Drag => self.window_task(window::drag),
             ChromeMessage::ToggleMaximise => self.window_task(window::toggle_maximize),
             // On Windows the menu is opened as Alt+Space opens it; elsewhere by Iced.
-            ChromeMessage::Menu if cfg!(windows) => {
-                frame::open_menu();
+            ChromeMessage::Menu if cfg!(windows) => self.window_task(|id| {
+                frame::open_menu(id);
                 Task::none()
-            },
+            }),
             ChromeMessage::Menu => self.window_task(window::show_system_menu),
             ChromeMessage::RightPressOnControl => Task::none(),
             ChromeMessage::Resize(direction) => {
@@ -82,6 +82,12 @@ impl App {
         task: impl FnOnce(window::Id) -> Task<Message>,
     ) -> Task<Message> {
         self.access.window.map_or_else(Task::none, task)
+    }
+
+    /// Asks Iced for a screenshot of the window. To make one, Iced draws the whole window again,
+    /// with the latest picture of the page in it, and reads the result back.
+    pub(super) fn screenshot_task(&self) -> Task<Message> {
+        self.window_task(|id| window::screenshot(id).map(Message::Screenshot))
     }
 
     /// Does what one of the three buttons says.
@@ -115,7 +121,9 @@ impl App {
             let row = self.strip_now();
             let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
             let tabs_end = look::GAP + row.seen_width() + button;
-            frame::set_row(tabs_end, self.pixel_scale());
+            if let Some(id) = self.access.window {
+                frame::set_row(id, tabs_end, self.pixel_scale());
+            }
         }
     }
 

@@ -306,7 +306,7 @@ impl App {
             },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
-                screenshot_task()
+                self.screenshot_task()
             },
             Action::Finish(result) => {
                 // The tree the window describes itself with must have a node for each of its
@@ -374,7 +374,7 @@ impl App {
         }
         bench.started = Some(Instant::now());
         self.bench = Some(bench);
-        screenshot_task()
+        self.screenshot_task()
     }
 
     pub(super) fn page_event(&mut self, event: PageEvent) -> Task<Message> {
@@ -386,9 +386,7 @@ impl App {
                 self.apply_size();
                 if first {
                     // The window is open now, so it can be asked for its scale.
-                    return window::oldest()
-                        .and_then(window::scale_factor)
-                        .map(Message::Scale);
+                    return self.window_task(|id| window::scale_factor(id).map(Message::Scale));
                 }
             },
             PageEvent::Moved(point) => {

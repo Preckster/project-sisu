@@ -219,9 +219,11 @@ impl FirstRun {
     }
 
     fn publish(&self) {
-        if self.attached {
+        if self.attached &&
+            let Some(window) = self.window
+        {
             let tree = first_run::tree(&self.screen, first_run::https_only_is_built());
-            bridge::publish(vec![tree]);
+            bridge::publish(window, vec![tree]);
         }
     }
 
@@ -313,7 +315,7 @@ impl FirstRun {
             },
             Message::Opened(id) => {
                 self.window = Some(id);
-                window::run(id, |window| bridge::install(window)).map(Message::Attached)
+                window::run(id, move |window| bridge::install(id, window)).map(Message::Attached)
             },
             Message::Attached(result) => {
                 self.attached = result.unwrap_or_else(|error| {
@@ -414,7 +416,8 @@ impl FirstRun {
         let mut subscriptions = vec![
             event::listen_with(input_of),
             window::open_events().map(Message::Opened),
-            Subscription::run(bridge::events).map(Message::Platform),
+            // The screen is the only window of its program.
+            Subscription::run(bridge::events).map(|(_, event)| Message::Platform(event)),
             system::theme_changes().map(Message::Dark),
         ];
         #[cfg(windows)]
