@@ -2900,6 +2900,19 @@ fn only_so_many_bodies_are_kept_for_iframes() {
     assert!(world.record.carry_body(world.page, frame, &load));
 }
 
+/// A load without a body, as the parent is sent a `javascript:` URL, takes none of the places.
+#[test]
+fn a_load_without_a_body_takes_no_place() {
+    let world = world();
+    let frame = context(OWN_NAMESPACE, 9);
+    let without = load_of(own(), Some(world.page));
+    for _ in 0..65 {
+        assert!(world.record.carry_body(world.page, frame, &without));
+    }
+    let (load, _writers_end) = load_with_a_stream(world.page);
+    assert!(world.record.carry_body(world.page, frame, &load));
+}
+
 /// Issue #844: a new page takes back that a process was told to end. A page that is being closed
 /// makes none, or a process could keep itself. It is no refusal: an honest page may try while it
 /// unloads.

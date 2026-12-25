@@ -205,7 +205,7 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::{EventLoop, place_page};
-use crate::frame_request::{FrameLoad, route_frame_load};
+use crate::frame_request::{FrameLoad, load_for_parent, route_frame_load};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
@@ -3792,7 +3792,13 @@ where
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
                             record.router_group(),
-                            Some,
+                            |message| match message {
+                                Ok(message) => Some(message),
+                                Err(error) => {
+                                    warn!("A message of a content process cannot be read: {error}");
+                                    None
+                                },
+                            },
                         ),
                         namespace_request_sender: preck_broker::admit_relay(
                             record,
@@ -6308,6 +6314,7 @@ where
                 };
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
+                let load_data = load_for_parent(load_data);
                 if !parent_loop.carry_body(parent_pipeline_id, browsing_context_id, &load_data) {
                     warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
                     return None;
