@@ -15,6 +15,7 @@ use dpi::PhysicalSize;
 use embedder_traits::ViewportDetails;
 use paint_api::display_list::{AxesScrollSensitivity, ScrollType};
 use paint_api::rendering_context::{RenderingContext, SoftwareRenderingContext};
+use paint_api::scene_work::{MOST_SCENE_WORK, MOST_SHADOWS_TOGETHER};
 use servo_base::Epoch as PageEpoch;
 use servo_base::id::ScrollTreeNodeId;
 use webrender::Transaction;
@@ -949,6 +950,88 @@ fn check_18_the_deepest_list_is_drawn_and_a_deeper_one_is_refused() {
         }
     });
     assert_eq!(row, Ok(vec![]));
+}
+
+/// `count` times one text of `glyphs` glyphs with `shadows` shadows.
+fn shadowed(builder: &mut DisplayListBuilder, count: usize, shadows: usize, glyphs: usize) {
+    let glyphs = vec![GlyphInstance::default(); glyphs];
+    let font = FontInstanceKey(IdNamespace(1), 1);
+    for _ in 0..count {
+        for _ in 0..shadows {
+            builder.push_shadow(&root(), shadow(), true);
+        }
+        builder.push_text(&common(), bounds(), &glyphs, font, ColorF::BLACK, None);
+        builder.pop_all_shadows();
+    }
+}
+
+/// `count` stacking contexts, one after the other, inside of `MOST_NESTED` clips.
+fn clipped_contexts(builder: &mut DisplayListBuilder, count: usize) {
+    let mut chain = None;
+    for _ in 0..MOST_NESTED {
+        let clip = builder.define_clip_rect(root().spatial_id, bounds());
+        chain = Some(builder.define_clip_chain(chain, [clip]));
+    }
+    for _ in 0..count {
+        push_context(builder, root().spatial_id, chain, &[]);
+        builder.push_rect(&common(), bounds(), ColorF::BLACK);
+        builder.pop_stacking_context();
+    }
+}
+
+/// The largest scenes that the gate lets through, and those just above.
+#[test]
+fn check_18_a_list_whose_scene_is_too_large_is_refused() {
+    let one = |shadows, glyphs| check(move |builder| shadowed(builder, 1, shadows, glyphs));
+    assert_eq!(one(MOST_SHADOWS_TOGETHER, 1), Ok(vec![]));
+    assert_eq!(one(MOST_SHADOWS_TOGETHER + 1, 1), Err(TOO_LARGE));
+
+    // Each text counts 100 times its glyphs and what an item counts, 32.
+    let texts = MOST_SCENE_WORK / (100 * (968 + 32));
+    let many = |count| check(move |builder| shadowed(builder, count, 100, 968));
+    assert_eq!(many(texts), Ok(vec![]));
+    assert_eq!(many(texts + 1), Err(TOO_LARGE));
+    // Without a shadow the scene is as large as the list.
+    let plain = check(|builder| {
+        let glyphs = [GlyphInstance::default(); 1000];
+        let font = FontInstanceKey(IdNamespace(1), 1);
+        for _ in 0..=MOST_SCENE_WORK / glyphs.len() {
+            builder.push_text(&common(), bounds(), &glyphs, font, ColorF::BLACK, None);
+        }
+    });
+    assert_eq!(plain, Ok(vec![]));
+
+    let contexts = 2 * MOST_SCENE_WORK / MOST_NESTED;
+    let clipped = |count| check(move |builder| clipped_contexts(builder, count));
+    assert_eq!(clipped(contexts), Ok(vec![]));
+    assert_eq!(clipped(contexts + 1), Err(TOO_LARGE));
+}
+
+/// The largest scenes that the gate lets through are drawn, and in what time. By hand, like
+/// [`figures`].
+#[test]
+#[ignore = "prints figures"]
+fn figures_of_the_largest_scenes() {
+    let lists: [(&str, Step); 4] = [
+        ("one item", |builder| builder.push_rect(&common(), bounds(), ColorF::BLACK)),
+        ("many items", |builder| {
+            shadowed(builder, MOST_SCENE_WORK / (100 * 33), 100, 1)
+        }),
+        ("many glyphs", |builder| {
+            shadowed(builder, MOST_SCENE_WORK / (100 * 2032), 100, 2000)
+        }),
+        ("many clips", |builder| {
+            clipped_contexts(builder, MOST_SCENE_WORK / MOST_NESTED)
+        }),
+    ];
+    for (what, build) in lists {
+        let list = list(build);
+        let bytes = list.items_data().len();
+        assert_eq!(embedded_pages(&list, PAGE), Ok(vec![]));
+        let start = Instant::now();
+        draw(list);
+        println!("{what}, {bytes} bytes: drawn in {:?}", start.elapsed());
+    }
 }
 
 #[test]

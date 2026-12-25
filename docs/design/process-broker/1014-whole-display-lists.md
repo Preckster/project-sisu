@@ -24,6 +24,7 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 | Arrays | An array has as many entries as it says. A piece of text has at most `MAX_TEXT_RUN_LENGTH` glyphs, a gradient 2 to 720 colour stops |
 | Tiles | A pattern that covers anything has a tile with a size, which is no subnormal number |
 | Depth | Spatial nodes, clips and stacking contexts are nested at most 512 deep (`MOST_NESTED`), each counted apart. A stacking context counts with its filters, and one more for a blend mode or a 3D context |
+| Size of the scene | The work of building the scene has a bound (`MOST_SCENE_WORK`, #1502): see below |
 | Masks | Only a stacking context has the image of a mask among its clips: no other item, no embedded page, and no parent of a clip chain. A stacking context with a mask is no 3D context and not directly in one, and neither is an embedded page |
 | Scroll frames and animations | The numbers that painting keeps for a whole window are those of the list's own page |
 | What layout never makes | Refused: snapshots, filters of SVG and filters with data, transforms that are bound or computed, polygons, video in parts, debug markers, raster spaces other than the screen's, and flags for the parts of a browser's window |
@@ -40,6 +41,8 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 **Layout puts a flat stacking context between a 3D context and a mask or a frame.** Whether the page in a frame has a mask is not in the list that embeds it, so this holds for every frame.
 
 **Where 512 comes from.** WebRender was given pages in each other, on Linux, in a debug and a release build, with the stack that its threads have in the browser. Every kind of stacking context, filter, blend mode and spatial node was still drawn at 768, counted as above; at 896 the first kinds were not. The limit is two thirds of what was drawn. Windows and macOS were not measured.
+
+**The size of a scene (#1502).** `SceneWork` (`components/shared/paint/scene_work.rs`) counts what building a scene costs beyond one step for each item, before the scene is built. Layout and the gate count with the same code. Layout leaves out what is over the bound, writes that to the log, and paints the rest. So this holds with every page in one process too. The gate refuses a list that is over the bound all the same, and such a refusal does not [end the process](844-ending-a-process.md) either. The numbers are for one list; embedded pages each have their own.
 
 **What the gate leaves to painting: how large a transform may be.** Harmless transforms multiply, also across frames, so one list does not show the size that comes out. Painting has to keep it finite itself (#1381).
 

@@ -15,7 +15,9 @@ use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Ve
 use fonts::{FontMetrics, ShapedTextSlice, TypographicMode};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
+use log::{debug, warn};
 use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo, TouchAction};
+use paint_api::scene_work::SceneWork;
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
@@ -50,7 +52,7 @@ use webrender_api::units::{
 use webrender_api::{
     self as wr, BorderDetails, BorderRadius, BorderSide, BoxShadowClipMode, BuiltDisplayList,
     ClipChainId, ClipMode, ColorF, CommonItemProperties, ComplexClipRegion, ExternalScrollId,
-    GlyphInstance, MixBlendMode, NinePatchBorder, NinePatchBorderSource, NormalBorder,
+    GlyphInstance, MAX_TEXT_RUN_LENGTH, MixBlendMode, NinePatchBorder, NinePatchBorderSource, NormalBorder,
     PrimitiveFlags, PropertyBinding, PropertyBindingKey, RasterSpace, SpatialId,
     StackingContextFlags, TransformStyle, units,
 };
@@ -224,6 +226,17 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
+
+    /// How much work the display list is for WebRender so far.
+    scene_work: SceneWork,
+
+    /// How many shadows were left out, because they would have been too much work.
+    shadows_left_out: usize,
+}
+
+/// The number of a clip chain in its display list, or none for "no clip".
+fn number_of_chain(id: ClipChainId) -> Option<usize> {
+    (id != ClipChainId::INVALID).then_some(id.0 as usize)
 }
 
 struct InspectorHighlight {
@@ -327,6 +340,8 @@ impl DisplayListBuilder<'_> {
             shell_background_color,
             frame_focused,
             glyph_buffer: Vec::new(),
+            scene_work: SceneWork::default(),
+            shadows_left_out: 0,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -353,12 +368,44 @@ impl DisplayListBuilder<'_> {
 
         PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
         builder.paint_dom_inspector_highlight();
+        builder.log_what_is_left_out();
 
         webrender_display_list_builder.end().1
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
         self.webrender_display_list_builder
+    }
+
+    /// Everything that WebRender would build at too high a cost is left out: see [`SceneWork`].
+    fn log_what_is_left_out(&self) {
+        let (layers, shadows) = self.scene_work.figures();
+        debug!("Work of the scene: {layers} for stacking contexts, {shadows} for shadows");
+        let page = self.pipeline_id();
+        if self.shadows_left_out > 0 {
+            warn!(
+                "The scene of {page:?} is too large: {} shadows are left out",
+                self.shadows_left_out
+            );
+        }
+        if self.scene_work.is_full() {
+            warn!("The scene of {page:?} is too large: the rest of the page is left out");
+        }
+    }
+
+    fn define_clip_chain<const N: usize>(
+        &mut self,
+        parent: Option<ClipChainId>,
+        clips: [wr::ClipId; N],
+    ) -> ClipChainId {
+        self.scene_work
+            .define_clip_chain(parent.and_then(number_of_chain), N);
+        self.wr().define_clip_chain(parent, clips)
+    }
+
+    fn pop_stacking_context(&mut self) {
+        self.scene_work.pop_stacking_context();
+        self.wr().pop_stacking_context();
     }
 
     fn pipeline_id(&self) -> wr::PipelineId {
@@ -482,9 +529,7 @@ impl DisplayListBuilder<'_> {
             ClipChainId::INVALID => None,
             parent => Some(parent),
         };
-        let clip_chain_id = self
-            .wr()
-            .define_clip_chain(parent_clip_chain_id, [new_clip_id]);
+        let clip_chain_id = self.define_clip_chain(parent_clip_chain_id, [new_clip_id]);
         self.clip_map.push(clip_chain_id);
         clip_chain_id
     }
@@ -542,6 +587,8 @@ impl DisplayListBuilder<'_> {
         };
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
 
+        self.scene_work
+            .push_stacking_context(clip_chain_id.and_then(number_of_chain));
         self.wr().push_stacking_context(
             spatial_id,
             style.webrender_primitive_flags(),
@@ -571,6 +618,7 @@ impl DisplayListBuilder<'_> {
         }
 
         let spatial_id = self.spatial_id(scroll_tree_node_id);
+        self.scene_work.push_stacking_context(None);
         self.wr().push_stacking_context(
             spatial_id,
             PrimitiveFlags::default(),
@@ -681,6 +729,8 @@ impl DisplayListBuilder<'_> {
         });
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
 
+        self.scene_work
+            .push_stacking_context(clip_chain_id.and_then(number_of_chain));
         self.wr().push_stacking_context(
             spatial_id,
             PrimitiveFlags::default(),
@@ -925,6 +975,8 @@ impl DisplayListBuilder<'_> {
         // `ClipId::INVALID` during stacking context tree construction.
         let clip_chain_id = Some(self.clip_chain_id(reference_frame_info.captured_clip_id));
         let spatial_id = self.spatial_id(reference_frame_info.parent_spatial_node_id);
+        self.scene_work
+            .push_stacking_context(clip_chain_id.and_then(number_of_chain));
         self.wr().push_stacking_context(
             spatial_id,
             PrimitiveFlags::default(),
@@ -1016,6 +1068,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         stacking_context: &StackingContext,
     ) -> Self::StackingContextState {
         let was_directly_in_3d = self.directly_in_a_3d_rendering_context;
+        if self.scene_work.is_full() {
+            return (0, None, was_directly_in_3d);
+        }
         let (mut stacking_contexts_pushed, old_reference_frame) =
             self.visit_stacking_context_reference_frame_info(stacking_context);
         if self.push_webrender_stacking_context_for_transform_if_necessary(stacking_context) {
@@ -1038,7 +1093,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         let (stacking_contexts_pushed, old_reference_frame, was_directly_in_3d) =
             stacking_context_state;
         for _ in 0..stacking_contexts_pushed {
-            self.wr().pop_stacking_context();
+            self.pop_stacking_context();
         }
         self.directly_in_a_3d_rendering_context = was_directly_in_3d;
 
@@ -1049,6 +1104,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
 
     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
         fragment.base.visit_fragment(self);
+        if self.scene_work.is_full() {
+            return;
+        }
 
         if let Some(mut inspector_highlight) = self.inspector_highlight.take() &&
             fragment.base.tag == Some(inspector_highlight.tag)
@@ -1066,6 +1124,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
 
     fn visit_iframe(&mut self, state: &TraversalState, fragment: &Arc<IFrameFragment>) {
         fragment.base.visit_fragment(self);
+        if self.scene_work.is_full() {
+            return;
+        }
 
         let style = fragment.style.borrow();
         if style.get_inherited_box().visibility != Visibility::Visible {
@@ -1098,6 +1159,8 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         // The page in the frame may have a mask or a blend container.
         let pushed_flat_context =
             self.push_flat_webrender_stacking_context_if_necessary(state.spatial_id);
+        self.scene_work
+            .embed_page(number_of_chain(common.clip_chain_id));
         self.wr().push_iframe(
             rect,
             common.clip_rect,
@@ -1109,7 +1172,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             true,
         );
         if pushed_flat_context {
-            self.wr().pop_stacking_context();
+            self.pop_stacking_context();
         }
         // From <https://www.w3.org/TR/paint-timing/#mark-paint-timing>:
         // > A parent frame should not be aware of the paint events from its
@@ -1131,6 +1194,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         fragment: &Arc<ImageFragment>,
     ) {
         fragment.base.visit_fragment(self);
+        if self.scene_work.is_full() {
+            return;
+        }
 
         let style = fragment.style.borrow();
         if style.get_inherited_box().visibility != Visibility::Visible {
@@ -1230,6 +1296,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         fragment: &Arc<TextFragment>,
     ) {
         fragment.base.visit_fragment(self);
+        if self.scene_work.is_full() {
+            return;
+        }
 
         let style = fragment.style();
         if style.get_inherited_box().visibility != Visibility::Visible {
@@ -1317,6 +1386,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
     }
 
     fn visit_box_for_outline(&mut self, state: &TraversalState, fragment: &Arc<BoxFragment>) {
+        if self.scene_work.is_full() {
+            return;
+        }
         let fragment = fragment.with_style();
         if fragment.style().get_inherited_box().visibility != Visibility::Visible {
             return;
@@ -1329,6 +1401,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         state: &TraversalState,
         fragment: &BoxFragmentWithStyle<'_>,
     ) {
+        if self.scene_work.is_full() {
+            return;
+        }
         if fragment.style().get_inherited_box().visibility != Visibility::Visible {
             return;
         };
@@ -1374,6 +1449,12 @@ impl InspectorHighlight {
                 .translate(traversal_state.origin.to_vector()),
         );
     }
+}
+
+/// The most lines that these decorations are drawn with. A double one is two.
+fn most_lines(decorations: &[FragmentTextDecoration]) -> usize {
+    let kinds = |decoration: &FragmentTextDecoration| decoration.line.bits().count_ones() as usize;
+    decorations.iter().map(|decoration| 2 * kinds(decoration)).sum()
 }
 
 impl Fragment {
@@ -1481,8 +1562,19 @@ impl Fragment {
 
         // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
         // back).
-        let shadows = &parent_style.get_inherited_text().text_shadow;
-        for shadow in shadows.0.iter().rev() {
+        let shadows = &parent_style.get_inherited_text().text_shadow.0;
+        // Each shadow is a copy of all that is drawn until they are popped. If there is no room for
+        // all of them, those at the front are kept.
+        let glyphs = builder.glyph_buffer.len();
+        let lines = most_lines(&state.text_decorations);
+        let shadows_painted = builder.scene_work.take_shadows(
+            shadows.len(),
+            number_of_chain(common.clip_chain_id),
+            lines + glyphs.div_ceil(MAX_TEXT_RUN_LENGTH),
+            glyphs,
+        );
+        builder.shadows_left_out += shadows.len() - shadows_painted;
+        for shadow in shadows.iter().take(shadows_painted).rev() {
             builder.wr().push_shadow(
                 &wr::SpaceAndClipInfo {
                     spatial_id: common.spatial_id,
@@ -1573,7 +1665,7 @@ impl Fragment {
             TextDecorationLine::LINE_THROUGH,
         );
 
-        if !shadows.0.is_empty() {
+        if shadows_painted > 0 {
             builder.wr().pop_all_shadows();
         }
     }
@@ -1943,6 +2035,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                                      flags: StackingContextFlags|
          -> bool {
             let spatial_id = builder.spatial_id(state.spatial_id);
+            builder.scene_work.push_stacking_context(None);
             builder.wr().push_stacking_context(
                 spatial_id,
                 PrimitiveFlags::default(),
@@ -1971,6 +2064,9 @@ impl<'a> BuilderForBoxFragment<'a> {
         let node = self.fragment.base.tag.map(|tag| tag.node);
         // Reverse because the property is top layer first, we want to paint bottom layer first.
         for (index, image) in b.background_image.0.iter().enumerate().rev() {
+            if builder.scene_work.is_full() {
+                break;
+            }
             let Ok(resolved_image) = builder.image_resolver.resolve_image(node, image) else {
                 continue;
             };
@@ -2030,7 +2126,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     }
 
                     if needs_blending {
-                        builder.wr().pop_stacking_context();
+                        builder.pop_stacking_context();
                     }
 
                     builder
@@ -2093,7 +2189,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                         }
 
                         if needs_blending {
-                            builder.wr().pop_stacking_context();
+                            builder.pop_stacking_context();
                         }
 
                         if builder
@@ -2135,10 +2231,10 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
 
         if need_blend_container {
-            builder.wr().pop_stacking_context();
+            builder.pop_stacking_context();
         }
         if pushed_flat_context {
-            builder.wr().pop_stacking_context();
+            builder.pop_stacking_context();
         }
     }
 

@@ -422,7 +422,7 @@ impl DisplayListBuilder<'_> {
         let Some((image, image_rect)) = self.create_mask_image(&layers) else {
             // No layer lets anything through, so nothing of the element is visible.
             let nothing = self.wr().define_clip_rect(spatial_id, LayoutRect::zero());
-            return Some(self.wr().define_clip_chain(parent_clip_chain_id, [nothing]));
+            return Some(self.define_clip_chain(parent_clip_chain_id, [nothing]));
         };
 
         let image_clip = self.wr().define_clip_image_mask(
@@ -457,7 +457,7 @@ impl DisplayListBuilder<'_> {
             )
         };
 
-        Some(self.wr().define_clip_chain(
+        Some(self.define_clip_chain(
             parent_clip_chain_id,
             [image_clip, image_rect_clip, box_clip],
         ))
