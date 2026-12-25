@@ -917,7 +917,7 @@ pub fn check_image_descriptor(
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 /// Serializable image updates that must be performed by WebRender.
 pub enum ImageUpdate {
     /// Register a new image.
@@ -989,7 +989,7 @@ impl Debug for ImageUpdate {
 /// Between processes every [`GenericSharedMemory`] takes a file descriptor, and the receiving
 /// process holds it until the message is handled. A message cannot have more than 64 of them,
 /// and a process often not more than 1024, so many small images must not take one each.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ImageBundle {
     /// The images with the number of their bytes, in the order in which these are in `bytes`.
     images: Vec<(ImageKey, ImageDescriptor, usize)>,
@@ -1026,7 +1026,7 @@ impl ImageBundle {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 /// Serialized `ImageData`.
 pub enum SerializableImageData {
     /// A simple series of bytes, provided by the embedding and owned by WebRender.

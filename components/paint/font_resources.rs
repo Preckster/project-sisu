@@ -6,7 +6,9 @@
 
 //! How a font is handed to WebRender (#805), and which fonts it has been handed (#968).
 
+use std::cell::RefCell;
 use std::hash::{BuildHasher, RandomState};
+use std::rc::Rc;
 
 use log::warn;
 use paint_api::{UNUSED_KEY_NUMBER, unused_font_instance_key, unused_font_key};
@@ -20,7 +22,7 @@ use webrender_api::{
 
 /// The fonts of one painter's WebRender instance. WebRender `assert!`s, in the thread that
 /// sends the transaction, that the font of a new instance is one that it knows.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct KnownFonts {
     /// Each with what added it, for a new WebRender after a lost device (#1416).
     added: FxHashMap<FontKey, AddFont>,
@@ -33,12 +35,14 @@ pub(crate) struct KnownFonts {
     /// addition under the same key. So a number is let go of when its key is deleted, and is
     /// never given again ([`KeyNumbers`]).
     open: FxHashSet<u32>,
-    numbers: KeyNumbers,
+    /// One count for all the painters of an id, which each have a record of their own.
+    numbers: Rc<RefCell<KeyNumbers>>,
     /// The keys of content processes that have ended, while pages of theirs are still here.
     ended: Vec<EndedProcess>,
 }
 
 /// What a content process that has ended leaves of one window.
+#[derive(Clone)]
 struct EndedProcess {
     pipelines: Vec<PipelineId>,
     fonts: Vec<FontKey>,
@@ -79,6 +83,7 @@ impl KeyNumbers {
 }
 
 /// What a font instance was added with.
+#[derive(Clone)]
 struct Instance {
     font: FontKey,
     size: f32,
@@ -121,11 +126,21 @@ impl KnownFonts {
     }
 
     fn new_key_number(&mut self) -> u32 {
-        let number = self.numbers.next();
+        let number = self.numbers.borrow_mut().next();
         if number != UNUSED_KEY_NUMBER {
             self.open.insert(number);
         }
         number
+    }
+
+    /// Takes keys that another painter of the same id has given out as this one's too.
+    pub(crate) fn also_given(&mut self, fonts: &[FontKey], instances: &[FontInstanceKey]) {
+        let numbers = fonts.iter().map(|key| key.1);
+        self.open.extend(
+            numbers
+                .chain(instances.iter().map(|key| key.1))
+                .filter(|number| *number != UNUSED_KEY_NUMBER),
+        );
     }
 
     /// How many numbers of keys the record of the window holds.
@@ -286,6 +301,7 @@ pub(crate) fn transaction_adding_font(font: AddFont) -> Transaction {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
@@ -313,6 +329,17 @@ mod tests {
         let mut fonts = KnownFonts::default();
         fonts.open.extend(numbers);
         fonts
+    }
+
+    /// The painters of one id, one for each rendering context that a page of it has moved to,
+    /// give out numbers from one count: none of them gives a number twice.
+    #[test]
+    fn test_a_further_painter_of_an_id_gives_out_no_number_again() {
+        let mut first = KnownFonts::default();
+        let before = first.new_key_number();
+        let mut second = first.clone();
+        let numbers = [before, second.new_key_number(), first.new_key_number()];
+        assert_eq!(numbers.len(), HashSet::from(numbers).len());
     }
 
     struct FrameReady(Sender<()>);

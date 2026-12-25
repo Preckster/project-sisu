@@ -6,7 +6,7 @@ use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
@@ -83,6 +83,20 @@ struct WebRenderInstance {
     renderer: webrender::Renderer,
     api: RenderApi,
     document: DocumentId,
+}
+
+/// The number of the next WebRender, which its reports carry. No two have the same, so that a
+/// report is taken for the right one of the painters of an id.
+fn next_generation() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A `WebView` between two painters.
+pub(crate) struct TakenWebView {
+    pub(crate) renderer: WebViewRenderer,
+    display_lists: Vec<(WebRenderPipelineId, WebRenderEpoch, BuiltDisplayList)>,
+    embedded_pages: EmbeddedPages,
 }
 
 /// Makes the WebRender of the painter `painter_id`, the `generation`th after its first.
@@ -298,7 +312,7 @@ pub(crate) struct Painter {
 
     /// The number of the last image key. It goes on over a renewal of WebRender, so that no
     /// key is given out twice; WebRender's own count would start again.
-    last_image_key: Cell<u32>,
+    last_image_key: Rc<Cell<u32>>,
 
     /// The images and display lists that WebRender holds, for a new one (#1416).
     record: ResourceRecord,
@@ -315,6 +329,34 @@ impl Drop for Painter {
 
 impl Painter {
     pub(crate) fn new(rendering_context: Rc<dyn RenderingContext>, paint: &Paint) -> Self {
+        Self::with_id(rendering_context, paint, PainterId::next())
+    }
+
+    /// A further painter of the same [`PainterId`] as this one, on another rendering context,
+    /// for a `WebView` that moves there ([`crate::Paint::move_webview`]). The id is in the
+    /// `WebView`'s own id and in every font and image key of its pages, which stay as they are,
+    /// so this painter is given the fonts and images of this one. What is added or removed
+    /// later is given to both. Display lists go with their `WebView`.
+    pub(crate) fn sibling(
+        &self,
+        rendering_context: Rc<dyn RenderingContext>,
+        paint: &Paint,
+    ) -> Self {
+        let mut sibling = Self::with_id(rendering_context, paint, self.painter_id);
+        sibling.fonts = self.fonts.clone();
+        sibling.record = self.record.without_display_lists();
+        sibling.last_image_key = self.last_image_key.clone();
+        sibling.animation_image_cache = self.animation_image_cache.clone();
+        sibling.frame_delayer = self.frame_delayer.sibling();
+        sibling.replay_resources();
+        sibling
+    }
+
+    fn with_id(
+        rendering_context: Rc<dyn RenderingContext>,
+        paint: &Paint,
+        painter_id: PainterId,
+    ) -> Self {
         let webrender_gl = rendering_context.gleam_gl_api();
 
         // Make sure the gl context is made current.
@@ -334,14 +376,20 @@ impl Painter {
             embedder_to_constellation_sender.clone(),
         ));
 
-        let painter_id = PainterId::next();
+        let generation = next_generation();
         let drawing = DrawingWatch::new(paint.event_loop_waker.clone_box());
         let WebRenderInstance {
             renderer: webrender_renderer,
             api: webrender_api,
             document: webrender_document,
-        } = create_webrender(paint, &rendering_context, painter_id, 0, drawing.clone())
-            .expect("Unable to initialize WebRender.");
+        } = create_webrender(
+            paint,
+            &rendering_context,
+            painter_id,
+            generation,
+            drawing.clone(),
+        )
+        .expect("Unable to initialize WebRender.");
 
         let gl_renderer = webrender_gl.get_string(gleam::gl::RENDERER);
         let gl_version = webrender_gl.get_string(gleam::gl::VERSION);
@@ -372,8 +420,8 @@ impl Painter {
             drawing,
             device_lost: Cell::default(),
             renewal_due: Cell::default(),
-            webrender_generation: 0,
-            last_image_key: Cell::default(),
+            webrender_generation: generation,
+            last_image_key: Rc::default(),
             record: Default::default(),
             drawing_end_noticed: false,
             animation_image_cache: FxHashMap::default(),
@@ -496,26 +544,32 @@ impl Painter {
 
     /// After a loss of the device: makes the context and WebRender anew, and gives WebRender
     /// all that the old one held. If that cannot be done, drawing stays ended.
-    pub(crate) fn renew(&mut self, paint: &Paint) {
+    pub(crate) fn may_renew(&self, paint: &Paint) -> bool {
         // WebGL contexts, and video that is drawn with GL, would be left on the old device.
         if self
             .record
             .has_gl_images(&paint.webrender_external_image_id_manager())
         {
             warn!("{}: not renewed, a page draws with GL", self.painter_id);
-            return;
+            return false;
         }
+        true
+    }
 
+    /// The first half of a renewal. The rendering context is renewed after this, and then
+    /// [`Self::rebuild_webrender`] is called.
+    pub(crate) fn take_down_for_renewal(&mut self) {
+        // What was due is being done.
+        self.renewal_due.set(false);
         self.take_down_webrender();
-        if let Err(error) = self.rendering_context.renew() {
-            warn!("{}: no new graphics device: {error:?}", self.painter_id);
-            return;
-        }
+    }
+
+    pub(crate) fn rebuild_webrender(&mut self, paint: &Paint) {
         if !paint.replace_surfman_details(self.painter_id, &self.rendering_context) {
             warn!("{}: WebGL will be unavailable", self.painter_id);
         }
 
-        let generation = self.webrender_generation + 1;
+        let generation = next_generation();
         let drawing = DrawingWatch::new(paint.event_loop_waker.clone_box());
         let instance = match create_webrender(
             paint,
@@ -546,11 +600,16 @@ impl Painter {
         }
         self.clear_background();
 
+        self.replay_resources();
+        self.send_root_pipeline_display_list();
+    }
+
+    /// Gives WebRender the fonts, images and display lists that this painter holds.
+    fn replay_resources(&mut self) {
         for transaction in self.fonts.replay() {
             self.send_transaction(transaction);
         }
         self.send_transaction(self.record.replay());
-        self.send_root_pipeline_display_list();
     }
 
     /// Returns whether the device is lost, which is not a GL error to assert on.
@@ -1830,23 +1889,92 @@ impl Painter {
     }
 
     pub(crate) fn remove_webview(&mut self, webview_id: WebViewId) {
+        if self.take_webview(webview_id).is_none() {
+            warn!("Tried removing unknown WebView: {webview_id:?}");
+        }
+    }
+
+    /// Takes a `WebView` out of this painter, with what this painter holds of its pages alone.
+    /// Screenshots of it that were asked for fail.
+    pub(crate) fn take_webview(&mut self, webview_id: WebViewId) -> Option<TakenWebView> {
         self.screenshot_taker
             .fail_requests_for_removed_webview(webview_id);
-        let Some(webview_renderer) = self.webview_renderers.remove(&webview_id) else {
-            warn!("Tried removing unknown WebView: {webview_id:?}");
-            return;
-        };
+        let renderer = self.webview_renderers.remove(&webview_id)?;
 
+        let mut display_lists = Vec::new();
+        let mut embedded_pages = EmbeddedPages::default();
         let mut transaction = Transaction::new();
-        for pipeline_id in webview_renderer.pipelines.keys() {
-            self.embedded_pages.remove(pipeline_id.into());
-            self.record.remove_display_list(pipeline_id.into());
+        for pipeline_id in renderer.pipelines.keys() {
+            self.embedded_pages
+                .move_page(pipeline_id.into(), &mut embedded_pages);
+            if let Some((epoch, list)) = self.record.take_display_list(pipeline_id.into()) {
+                display_lists.push((pipeline_id.into(), epoch, list));
+            }
             transaction.remove_pipeline(pipeline_id.into());
         }
         self.send_transaction(transaction);
 
         self.send_root_pipeline_display_list();
         self.remove_fonts_of_ended_processes();
+        Some(TakenWebView {
+            renderer,
+            display_lists,
+            embedded_pages,
+        })
+    }
+
+    /// Stops the wait for canvas images of pages that have left this painter, which may end,
+    /// and has their scripts told so. The painter that they are in draws them when they ask.
+    pub(crate) fn stop_waiting_for(&mut self, pipelines: &FxHashSet<PipelineId>) {
+        let waiting = self.frame_delayer.stop_waiting_for(pipelines);
+        if !waiting.is_empty() {
+            self.send_to_constellation(
+                EmbedderToConstellationMessage::NoLongerWaitingOnAsynchronousImageUpdates(waiting),
+            );
+        }
+    }
+
+    /// Puts in a `WebView` that another painter of the same id has given up. Its pages are
+    /// drawn from the display lists that came with it, at the size of this painter's context.
+    pub(crate) fn put_webview(&mut self, taken: TakenWebView) {
+        let TakenWebView {
+            mut renderer,
+            display_lists,
+            mut embedded_pages,
+        } = taken;
+        let property_binding_key = self.generate_property_binding_key();
+        renderer.move_to(
+            self.refresh_driver.clone(),
+            self.webrender_document,
+            self.drawing.clone(),
+            property_binding_key,
+        );
+        let size = self.rendering_context.size();
+        let rect = Rect::from(Size2D::new(size.width as f32, size.height as f32)).to_box2d();
+        renderer.set_rect(rect);
+        renderer.webview.notify_viewport_updated();
+
+        let mut transaction = Transaction::new();
+        transaction.set_document_view(rect.to_i32());
+        for (pipeline_id, epoch, list) in display_lists {
+            embedded_pages.move_page(pipeline_id, &mut self.embedded_pages);
+            self.record
+                .set_display_list(pipeline_id, epoch, list.clone());
+            transaction.set_display_list(epoch, (pipeline_id, list));
+        }
+        self.send_transaction(transaction);
+
+        if self
+            .animation_refresh_driver_observer
+            .notify_animation_state_changed(&renderer)
+        {
+            self.refresh_driver
+                .add_observer(self.animation_refresh_driver_observer.clone());
+        }
+        self.webview_renderers.insert(renderer.id, renderer);
+        self.web_content_animator.schedule_timer_if_necessary();
+        self.send_root_pipeline_display_list();
+        self.set_needs_repaint(RepaintReason::Resize);
     }
 
     pub(crate) fn is_empty(&mut self) -> bool {
@@ -1897,16 +2025,8 @@ impl Painter {
         webview_renderer.set_screen_size(new_size);
     }
 
-    pub(crate) fn resize_rendering_context(&mut self, new_size: PhysicalSize<u32>) {
-        if self.rendering_context.size() == new_size {
-            return;
-        }
-
-        if let Err(error) = self.rendering_context.make_current() {
-            error!("Failed to make the rendering context current: {error:?}");
-        }
-        self.rendering_context.resize(new_size);
-
+    /// Follows the rendering context, which has been resized to `new_size`.
+    pub(crate) fn rendering_context_resized(&mut self, new_size: PhysicalSize<u32>) {
         let new_size = Size2D::new(new_size.width as f32, new_size.height as f32);
         let new_viewport_rect = Rect::from(new_size).to_box2d();
         for webview_renderer in self.webview_renderers.values_mut() {
@@ -2187,6 +2307,23 @@ impl FrameDelayer {
             longest_wait: multiprocess.then_some(CANVAS_IMAGE_WAIT),
             ..Default::default()
         }
+    }
+
+    /// The delayer of a further painter of the same id: the same images are in its WebRender,
+    /// and it waits for nothing yet.
+    fn sibling(&self) -> Self {
+        Self {
+            image_epochs: self.image_epochs.clone(),
+            longest_wait: self.longest_wait,
+            ..Default::default()
+        }
+    }
+
+    /// Returns those of `pipelines` that waited, and forgets them.
+    fn stop_waiting_for(&mut self, pipelines: &FxHashSet<PipelineId>) -> Vec<PipelineId> {
+        self.waiting_pipelines
+            .extract_if(|pipeline| pipelines.contains(pipeline))
+            .collect()
     }
 
     pub(crate) fn delete_image(&mut self, image_key: ImageKey) {

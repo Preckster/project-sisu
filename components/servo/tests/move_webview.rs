@@ -1,0 +1,259 @@
+/* Copyright (c) Preck.Dev
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Tests for a page that moves to another rendering context, as to another window (issue #602).
+mod common;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use dpi::PhysicalSize;
+use http_body_util::combinators::BoxBody;
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request as HyperRequest, Response as HyperResponse};
+use image::RgbaImage;
+use net::test_util::{make_body, make_server};
+use paint_api::rendering_context::{RenderingContext, SoftwareRenderingContext};
+use servo::{
+    DeviceIntRect, DeviceIntSize, InputEvent, JSValue, Key, KeyState, KeyboardEvent, WebView,
+    WebViewBuilder,
+};
+
+use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
+
+/// A canvas and a picture in colour, a line of text and a field.
+const PAGE: &str = "<!DOCTYPE html><meta charset=utf-8>\
+<style>body { margin: 0; background: white; font: 40px serif }\
+  canvas, img, div, input { position: absolute; left: 0 }\
+  canvas { top: 0 } img { top: 0; left: 120px; width: 100px; height: 100px }\
+  div { top: 120px } input { top: 240px; font: 20px serif }</style>\
+<canvas width=100 height=100></canvas><img><div>Text that stays</div><input>\
+<script>\
+  window.kept = 'the same document';\
+  const canvas = document.querySelector('canvas');\
+  const context = canvas.getContext('2d');\
+  context.fillStyle = 'rgb(0, 128, 0)';\
+  context.fillRect(0, 0, 100, 100);\
+  const source = document.createElement('canvas');\
+  source.width = source.height = 8;\
+  const other = source.getContext('2d');\
+  other.fillStyle = 'rgb(200, 0, 0)';\
+  other.fillRect(0, 0, 8, 8);\
+  document.querySelector('img').src = source.toDataURL();\
+</script>";
+
+fn software_context(width: u32, height: u32) -> Rc<dyn RenderingContext> {
+    let context = SoftwareRenderingContext::new(PhysicalSize::new(width, height))
+        .expect("a rendering context");
+    Rc::new(context)
+}
+
+fn run(test: &ServoTest, webview: &WebView, script: &str) -> JSValue {
+    evaluate_javascript(test, webview.clone(), script).expect("the script to run")
+}
+
+fn text(value: &str) -> JSValue {
+    JSValue::String(value.to_owned())
+}
+
+/// The picture of the page, once all that the page has asked for is in it.
+fn picture(test: &ServoTest, webview: &WebView) -> RgbaImage {
+    let taken = Rc::new(RefCell::new(None));
+    let told = taken.clone();
+    webview.take_screenshot(None, move |result| *told.borrow_mut() = Some(result));
+    test.spin_for(
+        || "the picture of the page".to_owned(),
+        || taken.borrow().is_none(),
+    );
+    taken
+        .take()
+        .expect("a picture")
+        .expect("the picture to be taken")
+}
+
+/// What is in the rendering context after the page has been painted.
+fn painted(test: &ServoTest, webview: &WebView) -> RgbaImage {
+    picture(test, webview);
+    let context = webview.rendering_context();
+    context.make_current().expect("the context to be current");
+    webview.paint();
+    let size = context.size();
+    let image = context
+        .read_to_image(DeviceIntRect::from_size(DeviceIntSize::new(
+            size.width as i32,
+            size.height as i32,
+        )))
+        .expect("pixels");
+    context.present();
+    image
+}
+
+/// How many pixels of the line of text are dark.
+fn dark_in_the_text(image: &RgbaImage) -> usize {
+    (120..200)
+        .flat_map(|y| (0..300).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            image.get_pixel(x, y).0[..3]
+                .iter()
+                .all(|channel| *channel < 90)
+        })
+        .count()
+}
+
+fn colour_at(image: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
+    image.get_pixel(x, y).0
+}
+
+fn type_into_the_field(test: &ServoTest, webview: &WebView, typed: &str, then_holds: &str) {
+    run(test, webview, "document.querySelector('input').focus()");
+    for character in typed.chars() {
+        for state in [KeyState::Down, KeyState::Up] {
+            webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+                state,
+                Key::Character(character.to_string()),
+            )));
+        }
+    }
+    test.spin_for(
+        || format!("the field to hold {then_holds:?}"),
+        || run(test, webview, "document.querySelector('input').value") != text(then_holds),
+    );
+}
+
+/// Writes a line of text in a size that no text had before, which takes new font keys.
+fn new_text(test: &ServoTest, webview: &WebView, size: u32) -> RgbaImage {
+    run(
+        test,
+        webview,
+        &format!(
+            "{{ const line = document.querySelector('div'); line.textContent = 'MMMM';\
+             line.style.fontSize = '{size}px' }}"
+        ),
+    );
+    painted(test, webview)
+}
+
+/// A page moves between rendering contexts: it keeps what was typed into it, it is asked of its
+/// server once, and it is drawn as before, with what changes afterwards.
+#[test]
+fn test_a_page_moves_to_another_rendering_context_without_loading_again() {
+    let test = ServoTest::new();
+    test.set_deadline(Duration::from_secs(90));
+    let first_context = test.rendering_context.clone();
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            if request.uri().path() == "/" {
+                counted.fetch_add(1, Ordering::SeqCst);
+                response.headers_mut().insert(
+                    hyper::header::CONTENT_TYPE,
+                    "text/html".parse().expect("a header"),
+                );
+                *response.body_mut() = make_body(PAGE.as_bytes().to_vec());
+            }
+        },
+    );
+
+    let new_webview = || {
+        let webview = WebViewBuilder::new(test.servo(), first_context.clone())
+            .delegate(Rc::new(WebViewDelegateImpl::default()))
+            .url(url.url().into_url())
+            .build();
+        webview.set_focused(true);
+        webview
+    };
+    // A tab that stays, and the one that moves.
+    let stays = new_webview();
+    picture(&test, &stays);
+    stays.hide();
+    let moves = new_webview();
+    moves.show();
+    type_into_the_field(&test, &moves, "kept", "kept");
+    run(&test, &moves, "document.querySelector('input').blur()");
+    let before = painted(&test, &moves);
+    assert_eq!(colour_at(&before, 50, 50), [0, 128, 0, 255]);
+    assert_eq!(colour_at(&before, 170, 50), [200, 0, 0, 255]);
+    assert!(dark_in_the_text(&before) > 100);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+    // To a second window of the same size.
+    let second_context = software_context(500, 500);
+    moves.move_to_rendering_context(second_context.clone());
+    assert!(Rc::ptr_eq(&moves.rendering_context(), &second_context));
+    let after = painted(&test, &moves);
+    assert!(
+        before == after,
+        "the moved page is not drawn as it was before"
+    );
+    assert_eq!(
+        run(&test, &moves, "document.querySelector('input').value"),
+        text("kept")
+    );
+    assert_eq!(run(&test, &moves, "window.kept"), text("the same document"));
+    type_into_the_field(&test, &moves, "!", "kept!");
+
+    // What changes is drawn: a canvas, and text with fonts that are asked for now.
+    run(
+        &test,
+        &moves,
+        "context.fillStyle = 'rgb(0, 0, 255)'; context.fillRect(0, 0, 100, 100)",
+    );
+    assert_eq!(colour_at(&painted(&test, &moves), 50, 50), [0, 0, 255, 255]);
+    assert!(dark_in_the_text(&new_text(&test, &moves, 50)) > 100);
+
+    // The page takes the size of the window that it is in.
+    moves.resize(PhysicalSize::new(400, 450));
+    test.spin_for(
+        || "the page to be 400 pixels wide".to_owned(),
+        || run(&test, &moves, "innerWidth") != JSValue::Number(400.0),
+    );
+    assert_eq!(painted(&test, &moves).dimensions(), (400, 450));
+
+    // The tab that stayed is drawn in the first window as ever.
+    stays.show();
+    let stayed = painted(&test, &stays);
+    assert_eq!(stayed.dimensions(), (500, 500));
+    assert_eq!(colour_at(&stayed, 50, 50), [0, 128, 0, 255]);
+
+    // The first window closes. The moved page still gets fonts.
+    drop(stays);
+    assert!(dark_in_the_text(&new_text(&test, &moves, 55)) > 100);
+
+    // To a third window, and animation frames are still asked for there.
+    let third_context = software_context(500, 500);
+    moves.move_to_rendering_context(third_context);
+    assert_eq!(run(&test, &moves, "innerWidth"), JSValue::Number(500.0));
+    let moved_again = painted(&test, &moves);
+    assert_eq!(colour_at(&moved_again, 50, 50), [0, 0, 255, 255]);
+    assert_eq!(colour_at(&moved_again, 170, 50), [200, 0, 0, 255]);
+    assert!(dark_in_the_text(&new_text(&test, &moves, 60)) > 100);
+    run(
+        &test,
+        &moves,
+        "window.frames_seen = 0; requestAnimationFrame(() => frames_seen++)",
+    );
+    test.spin_for(
+        || "an animation frame".to_owned(),
+        || run(&test, &moves, "frames_seen") != JSValue::Number(1.0),
+    );
+
+    assert_eq!(
+        run(&test, &moves, "document.querySelector('input').value"),
+        text("kept!")
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        2,
+        "a move loads no page again"
+    );
+    let _ = server.close();
+}

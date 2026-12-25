@@ -219,6 +219,7 @@ impl WebView {
                 weak_handle: webview.weak_handle(),
                 id,
             }),
+            &webview.rendering_context(),
             viewport_details,
         );
 
@@ -344,6 +345,21 @@ impl WebView {
     /// Get the [`RenderingContext`] associated with this [`WebView`].
     pub fn rendering_context(&self) -> Rc<dyn RenderingContext> {
         self.inner().rendering_context.clone()
+    }
+
+    /// Moves this `WebView` to another [`RenderingContext`], as to another window. The page is
+    /// not loaded again: it keeps all that it holds, and is told only of a viewport of another
+    /// size, if the context's size differs. From now on it is drawn into `rendering_context`.
+    ///
+    /// The embedder sets the scale factor and the screen size of the new place, if they differ,
+    /// and asks for a picture as after a resize.
+    pub fn move_to_rendering_context(&self, rendering_context: Rc<dyn RenderingContext>) {
+        let id = self.id();
+        self.servo()
+            .paint_mut()
+            .move_webview(id, rendering_context.clone());
+        self.inner_mut().rendering_context = rendering_context;
+        self.servo().run_pending_paint_callbacks();
     }
 
     /// Get the load status for the page that is currently loading or loaded in this [`WebView`].
