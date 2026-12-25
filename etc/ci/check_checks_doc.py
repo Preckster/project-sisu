@@ -24,12 +24,12 @@ do not conflict. This script keeps the tables honest. It exits with 1, saying wh
 A command is compared as the workflow writes it, less `--locked` and anything after a lone `--` (so less
 `-- --nocapture`).
 
-The page also has a list of the steps of `.github/workflows/style.yml`, under the heading "The steps of the
+docs/checks/style-steps.md has a list of the steps of `.github/workflows/style.yml`, under the heading "The steps of the
 Style check", one item for each step: `- `name of the step`: what it does`. The list counts and numbers
 nothing, so that two pull requests that each add a step do not conflict over a number. It exits with 1 when
 a step has no item, an item names no step, a name is there twice, or a step has no `name:`.
 
-The workflows and the list under the heading "The required checks" must agree too, since the rulesets require
+The workflows and the list under the heading "The required checks" of docs/checks/branch-protection.md must agree too, since the rulesets require
 the checks by name. It exits with 1 when a name in the list is no job's name, or when a part of a build workflow
 (etc/ci/builds_needed.py, `PARTS`) is not a job of its own: id and name as there, run only when its group is wanted,
 the one list of steps, and awaited by the deleting of stores and the download. A build workflow has no `matrix.`,
@@ -49,7 +49,8 @@ DOC = os.path.join("docs", "checks.md")
 # The folder of the pages that hold the tables of tests, one page for each crate.
 TESTS = os.path.join("docs", "checks", "tests")
 STYLE_WORKFLOW = os.path.join(".github", "workflows", "style.yml")
-STYLE_HEADING = "#### The steps of the Style check"
+STYLE_DOC = os.path.join("docs", "checks", "style-steps.md")
+STYLE_HEADING = "## The steps of the Style check"
 # An item of the list of the Style check's steps: the name of the step in backticks, then a colon.
 ITEM = re.compile(r"^- `([^`]+)`:")
 # The first line of a step of style.yml, and the name that it should give.
@@ -59,7 +60,8 @@ WORKFLOWS = {
     "Windows": os.path.join(".github", "workflows", "build-windows.yml"),
 }
 # The list of the checks that the rulesets require, one name in each item, and the workflows that make them.
-REQUIRED_HEADING = "### The required checks"
+REQUIRED_DOC = os.path.join("docs", "checks", "branch-protection.md")
+REQUIRED_HEADING = "## The required checks"
 ITEM_NAME = re.compile(r"^- `([^`]+)`")
 PARTS_SCRIPT = os.path.join("etc", "ci", "builds_needed.py")
 CHECK_WORKFLOWS = tuple(
@@ -71,7 +73,6 @@ ROW = re.compile(r"^\| `(cargo test[^`]*)` \| ([^|]*) \|")
 # A line of a workflow that starts a `cargo test` command, in a one-line `run:` or in a block.
 STEP = re.compile(r"^\s*(?:run:\s+)?(cargo test\b.*)$")
 
-
 def normalise(command: str) -> str:
     words = []
     for word in command.split():
@@ -81,7 +82,6 @@ def normalise(command: str) -> str:
             words.append(word)
     return " ".join(words)
 
-
 def workflow_commands(text: str) -> list[str]:
     commands = []
     for line in text.split("\n"):
@@ -89,7 +89,6 @@ def workflow_commands(text: str) -> list[str]:
         if match:
             commands.append(normalise(match.group(1)))
     return commands
-
 
 def document_rows(text: str) -> list[tuple[str, set[str]]]:
     """The rows of a page's table, in the order of the page: each command, and the systems it runs on."""
@@ -101,7 +100,6 @@ def document_rows(text: str) -> list[tuple[str, set[str]]]:
             rows.append((match.group(1), systems))
     return rows
 
-
 def order_problems(commands: list[str], where: str) -> list[str]:
     problems = []
     for command in sorted(set(commands)):
@@ -111,7 +109,6 @@ def order_problems(commands: list[str], where: str) -> list[str]:
         if before > after:
             problems.append(f"{where}: `{after}` must come before `{before}` (alphabetical order of the command).")
     return problems
-
 
 def style_steps(path: str) -> list[str | None]:
     """The name of each step of the workflow, or None for a step that does not begin with its name."""
@@ -131,7 +128,6 @@ def style_steps(path: str) -> list[str | None]:
                 names.append(name or None)
     return names
 
-
 def document_steps(path: str) -> list[str]:
     """The names in the items of the page's list of the Style check's steps."""
     names = []
@@ -147,42 +143,38 @@ def document_steps(path: str) -> list[str]:
                 names.append(match.group(1))
     return names
 
-
 def style_problems(root: str) -> list[str]:
     steps = style_steps(os.path.join(root, STYLE_WORKFLOW))
-    items = document_steps(os.path.join(root, DOC))
+    items = document_steps(os.path.join(root, STYLE_DOC))
     problems = []
     if not steps:
         problems.append(f"{STYLE_WORKFLOW}: no step found.")
     if None in steps:
         problems.append(f"{STYLE_WORKFLOW}: a step does not begin with `- name:`.")
     named = [name for name in steps if name is not None]
-    for where, names in ((STYLE_WORKFLOW, named), (DOC, items)):
+    for where, names in ((STYLE_WORKFLOW, named), (STYLE_DOC, items)):
         for name in sorted(set(names)):
             if names.count(name) > 1:
                 problems.append(f"{where}: the step `{name}` appears more than once.")
     for name in sorted(set(named) - set(items)):
-        problems.append(f"{DOC}: no item under `{STYLE_HEADING}` for the step `{name}` of {STYLE_WORKFLOW}.")
+        problems.append(f"{STYLE_DOC}: no item under `{STYLE_HEADING}` for the step `{name}` of {STYLE_WORKFLOW}.")
     for name in sorted(set(items) - set(named)):
-        problems.append(f"{DOC}: the item `{name}` names no step of {STYLE_WORKFLOW}.")
+        problems.append(f"{STYLE_DOC}: the item `{name}` names no step of {STYLE_WORKFLOW}.")
     return problems
-
 
 def job_blocks(text: str) -> dict[str, str]:
     """Each job of a workflow: its id and its lines, up to the next job."""
     pieces = re.split(r"^  ([\w-]+):[ \t]*(?:#.*)?$", text.split("\njobs:\n", 1)[-1], flags=re.M)
     return dict(zip(pieces[1::2], pieces[2::2]))
 
-
 def job_line(body: str, key: str) -> str:
     """The value of a line of the job itself, or nothing."""
     found = re.search(rf"^    {key}:[ \t]*(.*?)[ \t]*$", body, re.M)
     return found.group(1) if found else ""
 
-
 def required_names(files: dict[str, str]) -> list[str]:
     """The items of the list under `REQUIRED_HEADING`."""
-    lines = files[DOC].split("\n")
+    lines = files[REQUIRED_DOC].split("\n")
     if REQUIRED_HEADING not in lines:
         return []
     names = []
@@ -194,9 +186,8 @@ def required_names(files: dict[str, str]) -> list[str]:
             names.append(match.group(1))
     return names
 
-
 def required_problems(files: dict[str, str]) -> list[str]:
-    """`files` holds the text of the page, of `PARTS_SCRIPT` and of the workflows of `CHECK_WORKFLOWS`."""
+    """`files` holds the text of `REQUIRED_DOC`, of `PARTS_SCRIPT` and of the workflows of `CHECK_WORKFLOWS`."""
     script: dict = {"__name__": "builds_needed"}
     exec(compile(files[PARTS_SCRIPT], PARTS_SCRIPT, "exec"), script)
     problems = []
@@ -239,20 +230,18 @@ def required_problems(files: dict[str, str]) -> list[str]:
             wanted += [job_line(body, "name") for body in job_blocks(files[path]).values()]
     listed = required_names(files)
     for name in sorted(set(wanted) - set(listed)):
-        problems.append(f"{DOC}: `{name}` is missing in the list under `{REQUIRED_HEADING}`.")
+        problems.append(f"{REQUIRED_DOC}: `{name}` is missing in the list under `{REQUIRED_HEADING}`.")
     for name in sorted(set(listed) - set(wanted)):
-        problems.append(f"{DOC}: the list under `{REQUIRED_HEADING}` names `{name}`, which is no job's name.")
+        problems.append(f"{REQUIRED_DOC}: the list under `{REQUIRED_HEADING}` names `{name}`, which is no job's name.")
     return problems
-
 
 def read_files(root: str) -> dict[str, str]:
     files: dict[str, str] = {}
     pages = sorted(os.path.join(TESTS, name) for name in os.listdir(os.path.join(root, TESTS)) if name.endswith(".md"))
-    for path in (DOC, *pages, PARTS_SCRIPT, *CHECK_WORKFLOWS):
+    for path in (DOC, REQUIRED_DOC, *pages, PARTS_SCRIPT, *CHECK_WORKFLOWS):
         with open(os.path.join(root, path), encoding="utf-8") as file:
             files[path] = file.read()
     return files
-
 
 def self_test(root: str) -> list[str]:
     """Break the rules of the required checks and of the tables in memory; returns what was not found."""
@@ -272,8 +261,8 @@ def self_test(root: str) -> list[str]:
         ("a part the deleting of stores does not await", linux, "[build, unit, engines,", "[build, unit,"),
         ("a part the deleting does not await", windows, "boa, windows-publish]", "windows-publish]"),
         ("a part the download does not await", windows, "needs: [build, window, unit, boa]\n", "needs: [build]\n"),
-        ("a name the list lacks", DOC, "\n- `Sign-off`", "\n"),
-        ("a name of no job", DOC, "\n- `Sign-off`", "\n- `Signoff`\n- `Sign-off`"),
+        ("a name the list lacks", REQUIRED_DOC, "\n- `Sign-off`", "\n"),
+        ("a name of no job", REQUIRED_DOC, "\n- `Sign-off`", "\n- `Signoff`\n- `Sign-off`"),
         ("a job with another name", CHECK_WORKFLOWS[-1], "name: Style\n    ", "name: Styles\n    "),
     ):
         broken = dict(good)
@@ -301,11 +290,9 @@ def self_test(root: str) -> list[str]:
             missed.append(what)
     return missed
 
-
 def table_rows(files: dict[str, str]) -> dict[str, list[tuple[str, set[str]]]]:
     """The rows of each crate's page."""
     return {path: document_rows(text) for path, text in files.items() if os.path.dirname(path) == TESTS}
-
 
 def table_problems(files: dict[str, str]) -> list[str]:
     """`files` holds the text of the page, of the crates' pages and of the two build workflows."""
@@ -349,11 +336,9 @@ def table_problems(files: dict[str, str]) -> list[str]:
             )
     return problems
 
-
 def check(root: str) -> list[str]:
     files = read_files(root)
     return table_problems(files) + style_problems(root) + required_problems(files)
-
 
 def main() -> int:
     arguments = [argument for argument in sys.argv[1:] if argument != "--self-test"]
@@ -374,7 +359,6 @@ def main() -> int:
     count = sum(len(page) for page in table_rows(read_files(root)).values())
     print(f"{DOC} and the workflows agree: {count} `cargo test` commands, one row each, and every step of Style.")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
