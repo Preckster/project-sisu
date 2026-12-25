@@ -10,9 +10,10 @@ use log::warn;
 use paint_api::{UNUSED_KEY_NUMBER, unused_font_instance_key, unused_font_key};
 use rustc_hash::FxHashSet;
 use servo_base::id::PainterId;
-use webrender::{AddFont, RenderApi, ResourceUpdate, Transaction};
+use webrender::{AddFont, ResourceUpdate, Transaction};
 use webrender_api::{
     FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
+    IdNamespace,
 };
 
 /// The fonts of one painter's WebRender instance. WebRender `assert!`s, in the thread that
@@ -28,6 +29,8 @@ pub(crate) struct KnownFonts {
     instances: FxHashSet<FontInstanceKey>,
     /// Not used a second time either, for the same reason as a font's key.
     deleted_instances: FxHashSet<FontInstanceKey>,
+    /// The numbers of the keys that [`new_font_keys`] has given out for this window.
+    given: FxHashSet<u32>,
 }
 
 impl KnownFonts {
@@ -114,23 +117,39 @@ impl KnownFonts {
     }
 }
 
-/// New keys for fonts and font instances of the window of `painter_id`, from its WebRender
-/// API, or, if the window is gone (`api` is `None`), keys that nothing is drawn with.
+/// A number for a key that no font or instance of the window has had. It is drawn at random:
+/// WebRender's own numbers are one count, so a process could tell from the keys that it was
+/// given how many the other processes of its window had asked for (#1357).
+fn new_key_number(given: &mut FxHashSet<u32>) -> u32 {
+    loop {
+        let number = rand::random::<u32>();
+        if number != UNUSED_KEY_NUMBER && given.insert(number) {
+            return number;
+        }
+    }
+}
+
+/// New keys for fonts and font instances of the window of `painter_id`, whose namespace and
+/// fonts are `window`, or, if the window is gone (`window` is `None`), keys that nothing is
+/// drawn with.
 pub(crate) fn new_font_keys(
-    api: Option<&RenderApi>,
+    mut window: Option<(IdNamespace, &mut KnownFonts)>,
     painter_id: PainterId,
     number_of_font_keys: usize,
     number_of_font_instance_keys: usize,
 ) -> (Vec<FontKey>, Vec<FontInstanceKey>) {
     let font_keys = (0..number_of_font_keys)
-        .map(|_| api.map_or_else(|| unused_font_key(painter_id), RenderApi::generate_font_key))
+        .map(|_| match window.as_mut() {
+            Some((namespace, fonts)) => FontKey::new(*namespace, new_key_number(&mut fonts.given)),
+            None => unused_font_key(painter_id),
+        })
         .collect();
     let font_instance_keys = (0..number_of_font_instance_keys)
-        .map(|_| {
-            api.map_or_else(
-                || unused_font_instance_key(painter_id),
-                RenderApi::generate_font_instance_key,
-            )
+        .map(|_| match window.as_mut() {
+            Some((namespace, fonts)) => {
+                FontInstanceKey::new(*namespace, new_key_number(&mut fonts.given))
+            },
+            None => unused_font_instance_key(painter_id),
         })
         .collect();
     (font_keys, font_instance_keys)
@@ -708,6 +727,27 @@ mod tests {
         assert!(add_instance(instance, font));
     }
 
+    /// The numbers of the keys of a window say nothing about how many were given before
+    /// (#1357): they are not WebRender's count.
+    #[test]
+    fn the_keys_of_a_window_are_not_numbered_in_order() {
+        let namespace = IdNamespace(7);
+        let mut known = KnownFonts::default();
+        let painter = PainterId::from(namespace);
+        let (fonts, instances) = new_font_keys(Some((namespace, &mut known)), painter, 40, 40);
+        let numbers: Vec<u32> = fonts
+            .iter()
+            .map(|key| key.1)
+            .chain(instances.iter().map(|key| key.1))
+            .collect();
+        assert!(fonts.iter().all(|key| key.0 == namespace));
+        assert!(instances.iter().all(|key| key.0 == namespace));
+        assert_eq!(numbers.iter().collect::<FxHashSet<_>>().len(), 80);
+        // 80 numbers drawn at random are in order once in 80! times.
+        assert!(!numbers.is_sorted(), "{numbers:?}");
+        assert!(!numbers.contains(&UNUSED_KEY_NUMBER));
+    }
+
     #[test]
     fn the_keys_for_a_window_that_is_gone_are_keys_of_no_font() {
         let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
@@ -732,13 +772,13 @@ mod tests {
         let api = sender.create_api_by_client(namespace);
         let painter = PainterId::from(namespace);
 
-        let (fonts, instances) = new_font_keys(Some(&api), painter, 2, 2);
+        let mut known = KnownFonts::default();
+        let window = Some((api.get_namespace_id(), &mut known));
+        let (fonts, instances) = new_font_keys(window, painter, 2, 2);
         let (gone_fonts, gone_instances) = new_font_keys(None, painter, 2, 1);
 
         assert_eq!(gone_fonts, [FontKey::new(namespace, u32::MAX); 2]);
         assert_eq!(gone_instances, [FontInstanceKey::new(namespace, u32::MAX)]);
-        // The first key of a window without a document has the number 0.
-        assert_eq!(fonts[0], FontKey::new(namespace, 0));
         assert!(fonts.iter().all(|key| !gone_fonts.contains(key)));
         assert!(instances.iter().all(|key| !gone_instances.contains(key)));
 
