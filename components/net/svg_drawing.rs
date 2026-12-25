@@ -1899,7 +1899,7 @@ mod tests {
             shapes(2) - shapes(1)
         };
         let plain = gradient(2, "sRGB");
-        assert!(plain >= 11 * 10_000_000, "{plain}");
+        assert!(plain >= 13 * 10_000_000, "{plain}");
         let (few, many) = (gradient(2, "linearRGB"), gradient(100, "linearRGB"));
         assert!(few >= enough(26), "{few}");
         assert!(many >= enough(1_231), "{many}");
