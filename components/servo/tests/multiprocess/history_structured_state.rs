@@ -7,9 +7,12 @@
 //! A `history.state` that holds more than plain data comes back whole (issue #1454): after a
 //! traversal, and in a page that history loads again because it was let go.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use http::header::{CONTENT_TYPE, HeaderValue};
+use http::StatusCode;
+use http::header::{CONTENT_TYPE, HOST, HeaderValue, LOCATION};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
@@ -25,10 +28,16 @@ tests![
     test_structured_history_state_in_several_processes,
     test_structured_history_state_of_a_page_let_go_in_one_process,
     test_structured_history_state_of_a_page_let_go_in_several_processes,
+    test_no_history_state_after_a_redirect_to_another_origin_in_one_process,
+    test_no_history_state_after_a_redirect_to_another_origin_in_several_processes,
 ];
 
 const PAGE: &str = r#"<!DOCTYPE html><script>
 window.atLoad = history.state === null ? 'null' : 'state';
+onmessage = ({data}) => {
+    const value = String(eval(data.script));
+    parent.postMessage({id: data.id, value}, '*');
+};
 
 async function make() {
     const image = new ImageData(new Uint8ClampedArray([1, 2, 3, 255, 4, 5, 6, 255]), 2, 1);
@@ -102,28 +111,68 @@ fn wait_for(servo_test: &ServoTest, webview: &WebView, script: &str, wanted: &st
     panic!("{script}: wanted {wanted:?}, got {last:?}");
 }
 
-/// The window whose history is moved: the tab's, or that of the frame in it.
+/// A page on one host with a frame on another, which it cannot script: it asks by message.
+const BRIDGE: &str = r#"<!DOCTYPE html><script>
+let asked = 0, answer = {id: 0, value: ''}, waiting = {key: 0, from: 0};
+onmessage = ({data}) => { if (data.id > answer.id) answer = data; };
+function ask(script) {
+    frames[0].postMessage({id: ++asked, script}, '*');
+}
+// The value of an answer to a question of this wait, so that no earlier one counts.
+function poll(script, key) {
+    if (waiting.key !== key) waiting = {key, from: asked};
+    ask(script);
+    return answer.id > waiting.from ? answer.value : '';
+}
+const frame = document.createElement('iframe');
+frame.src = 'http://localhost:' + location.port + '/frame';
+onload = () => window.ready = 'yes';
+document.addEventListener('DOMContentLoaded', () => document.body.append(frame));
+</script><body></body>"#;
+
+/// The window whose history is moved: the tab's, that of the frame in it, or that of a frame
+/// which only a message reaches.
 struct Case<'a> {
     servo_test: &'a ServoTest,
     webview: WebView,
     window: &'static str,
+    waits: AtomicUsize,
 }
+
+const BRIDGED: &str = "bridged";
 
 impl Case<'_> {
     fn run(&self, script: &str) {
+        let script = if self.window == BRIDGED {
+            format!(
+                "ask({})",
+                format_args!("{:?}", format!("{{ const w = window; {script}; }}"))
+            )
+        } else {
+            format!("{{ const w = {}; {script}; }}", self.window)
+        };
         evaluate_javascript(
             self.servo_test,
             self.webview.clone(),
-            format!("{{ const w = {}; {script}; }} null", self.window),
+            format!("{script}; null"),
         )
         .expect("the script runs");
     }
 
     fn wait(&self, script: &str, wanted: &str) {
-        let script = format!(
-            "(() => {{ const w = {}; return {script}; }})()",
-            self.window
-        );
+        let script = if self.window == BRIDGED {
+            let inner = format!("(() => {{ const w = window; return {script}; }})()");
+            format!(
+                "poll({}, {})",
+                format_args!("{inner:?}"),
+                self.waits.fetch_add(1, Ordering::Relaxed) + 1
+            )
+        } else {
+            format!(
+                "(() => {{ const w = {}; return {script}; }})()",
+                self.window
+            )
+        };
         wait_for(self.servo_test, &self.webview, &script, wanted);
     }
 
@@ -133,6 +182,14 @@ impl Case<'_> {
             "typeof w.compare === 'function' ? w.location.pathname : 'loading'",
             path,
         );
+    }
+
+    /// Go to `/other` on another host, so that no page of this one is left, and with none of
+    /// its pages the process that had them.
+    fn leave(&self) {
+        self.run("w.location.href = 'http://127.0.0.1:' + w.location.port + '/other'");
+        self.wait("w.location.hostname", "127.0.0.1");
+        self.wait_for_path("/other");
     }
 
     fn push(&self, path: &str) {
@@ -194,8 +251,7 @@ impl Case<'_> {
 fn let_go(case: &Case) {
     case.push("/pushed");
     case.run("w.history.pushState('second', '', '/second')");
-    case.run("w.location.href = '/other'");
-    case.wait_for_path("/other");
+    case.leave();
 
     // Back to the entry that the page was left on: it is loaded again, and has its state before
     // its first script runs.
@@ -207,9 +263,18 @@ fn let_go(case: &Case) {
     case.wait_for_path("/pushed");
     case.state_is_whole();
 
+    // A reload of the page that was loaded again loses none of those entries.
+    case.run("w.history.forward()");
+    case.wait_for_path("/second");
+    case.run("w.notReloaded = true; w.location.reload()");
+    case.wait("String(w.notReloaded)", "undefined");
+    case.wait_for_path("/second");
+    case.run("w.history.back()");
+    case.wait_for_path("/pushed");
+    case.state_is_whole();
+
     // And straight to such an entry from elsewhere.
-    case.run("w.location.href = '/other'");
-    case.wait_for_path("/other");
+    case.leave();
     case.run("w.history.back()");
     case.wait_for_path("/pushed");
     case.wait("w.atLoad", "state");
@@ -223,14 +288,37 @@ fn let_go(case: &Case) {
         "w.location.pathname + ' ' + w.history.state",
         "/pushed again",
     );
-    case.run("w.location.href = '/other'");
-    case.wait_for_path("/other");
+    case.leave();
     case.run("w.history.back()");
     case.wait_for_path("/pushed");
     case.wait("w.atLoad + ' ' + w.history.state", "state again");
 }
 
-fn test_structured_history_state(multiprocess: bool, history_length: i64, steps: fn(&Case)) {
+/// The server redirects the page that history loads again to another origin, which is given no
+/// state of the page before it, neither at its load nor at a traversal.
+fn redirected(case: &Case) {
+    case.push("/pushed");
+    case.run("w.history.pushState('second', '', '/second')");
+    case.leave();
+    case.run("w.fetch('/redirect-from-now-on').then(() => w.said = 'set')");
+    case.wait("String(w.said)", "set");
+    case.run("w.history.back()");
+    case.wait("w.location.hostname", "127.0.0.1");
+    case.wait_for_path("/elsewhere");
+    case.wait("w.atLoad + ' ' + w.history.state", "null null");
+    case.run("w.history.back()");
+    case.wait(
+        "w.location.pathname + ' ' + w.history.state",
+        "/pushed null",
+    );
+}
+
+fn test_structured_history_state(
+    multiprocess: bool,
+    history_length: i64,
+    leaves_the_host: bool,
+    steps: fn(&Case),
+) {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = multiprocess;
@@ -241,11 +329,32 @@ fn test_structured_history_state(multiprocess: bool, history_length: i64, steps:
         preferences.session_history_max_length = history_length;
         builder.opts(opts).preferences(preferences)
     });
+    let redirects = Arc::new(AtomicBool::new(false));
+    let server_redirects = redirects.clone();
     let (_server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let host = request.headers()[HOST].to_str().unwrap();
             let body = match request.uri().path() {
                 "/with-frame" => "<!DOCTYPE html><iframe src='/frame'></iframe>",
+                "/bridge" => BRIDGE,
+                "/redirect-from-now-on" => {
+                    server_redirects.store(true, Ordering::SeqCst);
+                    ""
+                },
+                "/second"
+                    if host.starts_with("localhost") && server_redirects.load(Ordering::SeqCst) =>
+                {
+                    let target = format!(
+                        "http://{}/elsewhere",
+                        host.replace("localhost", "127.0.0.1")
+                    );
+                    *response.status_mut() = StatusCode::FOUND;
+                    response
+                        .headers_mut()
+                        .insert(LOCATION, HeaderValue::from_str(&target).unwrap());
+                    ""
+                },
                 _ => PAGE,
             };
             response
@@ -256,15 +365,23 @@ fn test_structured_history_state(multiprocess: bool, history_length: i64, steps:
     );
     let url = url.url().into_url();
 
-    for (path, window) in [
-        ("page", "window"),
+    // A frame that leaves its host must be in a page of another one, or the process of its
+    // first host lives on in that page.
+    let with_frame = if leaves_the_host {
+        let mut bridge = url.join("bridge").unwrap();
+        bridge.set_host(Some("127.0.0.1")).unwrap();
+        (bridge, BRIDGED)
+    } else {
         (
-            "with-frame",
+            url.join("with-frame").unwrap(),
             "document.querySelector('iframe').contentWindow",
-        ),
-    ] {
+        )
+    };
+
+    for (address, window) in [(url.join("page").unwrap(), "window"), with_frame] {
+        redirects.store(false, Ordering::SeqCst);
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(url.join(path).unwrap())
+            .url(address)
             .build();
         spin_for_at_most(&servo_test, Duration::from_secs(15), || {
             webview.load_status() != LoadStatus::Complete
@@ -273,7 +390,11 @@ fn test_structured_history_state(multiprocess: bool, history_length: i64, steps:
             servo_test: &servo_test,
             webview,
             window,
+            waits: Default::default(),
         };
+        if window == BRIDGED {
+            wait_for(&servo_test, &case.webview, "String(window.ready)", "yes");
+        }
         case.wait_for_path(if window == "window" {
             "/page"
         } else {
@@ -284,17 +405,25 @@ fn test_structured_history_state(multiprocess: bool, history_length: i64, steps:
 }
 
 fn test_structured_history_state_in_one_process() {
-    test_structured_history_state(false, 20, traversals);
+    test_structured_history_state(false, 20, false, traversals);
 }
 
 fn test_structured_history_state_in_several_processes() {
-    test_structured_history_state(true, 20, traversals);
+    test_structured_history_state(true, 20, false, traversals);
 }
 
 fn test_structured_history_state_of_a_page_let_go_in_one_process() {
-    test_structured_history_state(false, 0, let_go);
+    test_structured_history_state(false, 0, true, let_go);
 }
 
 fn test_structured_history_state_of_a_page_let_go_in_several_processes() {
-    test_structured_history_state(true, 0, let_go);
+    test_structured_history_state(true, 0, true, let_go);
+}
+
+fn test_no_history_state_after_a_redirect_to_another_origin_in_one_process() {
+    test_structured_history_state(false, 0, true, redirected);
+}
+
+fn test_no_history_state_after_a_redirect_to_another_origin_in_several_processes() {
+    test_structured_history_state(true, 0, true, redirected);
 }

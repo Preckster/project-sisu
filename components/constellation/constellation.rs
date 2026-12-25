@@ -2455,6 +2455,12 @@ where
             ScriptToConstellationMessage::SetFinalUrl(final_url) => {
                 // The script may have finished loading after we already started shutting down.
                 if let Some(ref mut pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
+                    // The state of the entry that history loads is not for the document of
+                    // another address that a redirect leads to.
+                    if !final_url.is_equal_excluding_fragments(&pipeline.load_data.url) {
+                        pipeline.history_state_id = None;
+                    }
+                    pipeline.document_url = Some(final_url.clone());
                     pipeline.set_url(final_url);
                 } else {
                     warn!("constellation got set final url message for dead pipeline");
@@ -7455,7 +7461,14 @@ where
         }
         let data = history_state_id.and_then(|id| {
             let pipeline = self.pipelines.get(&pipeline_id)?;
-            if !pipeline.inherited_history_states.contains(&id) {
+            // The entry may be of another origin than the document that took its page's
+            // place, for instance after a redirect.
+            if !pipeline.inherited_history_states.contains(&id) ||
+                !pipeline
+                    .document_url
+                    .as_ref()
+                    .is_some_and(|document| document.may_have_history_state_of(&url))
+            {
                 return None;
             }
             self.history_state_data(pipeline.event_loop.is_private(), id)
@@ -8557,6 +8570,21 @@ where
                         replace_reloader.clone(),
                         NeedsToReload::No(change.new_pipeline_id),
                     );
+
+                    // A reload of a page that history loaded again: the entries still name the
+                    // states of the document before that one.
+                    if let NeedsToReload::No(replaced) = replace_reloader &&
+                        self.pipelines
+                            .get(&change.new_pipeline_id)
+                            .is_some_and(|pipeline| pipeline.load_data.reload_navigation) &&
+                        let Some(states) = self
+                            .pipelines
+                            .get(&replaced)
+                            .map(|pipeline| pipeline.inherited_history_states.clone()) &&
+                        let Some(pipeline) = self.pipelines.get_mut(&change.new_pipeline_id)
+                    {
+                        pipeline.inherited_history_states = states;
+                    }
 
                     match replace_reloader {
                         NeedsToReload::No(pipeline_id) => (Some(vec![pipeline_id]), None),

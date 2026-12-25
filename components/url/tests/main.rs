@@ -89,3 +89,21 @@ fn test_file_urls_are_potentially_trustworthy() {
 
     assert!(url.origin().is_potentially_trustworthy())
 }
+
+#[test]
+fn test_history_state_only_for_the_same_origin() {
+    let may = |document: &str, entry: &str| {
+        ServoUrl::from_str(document)
+            .unwrap()
+            .may_have_history_state_of(&ServoUrl::from_str(entry).unwrap())
+    };
+    assert!(may("https://a.test/x", "https://a.test/y?z#w"));
+    assert!(may("file:///x", "file:///y"));
+    assert!(may("about:blank", "about:blank#w"));
+    assert!(may("data:text/html,a", "data:text/html,a#w"));
+    assert!(!may("https://b.test/x", "https://a.test/x"));
+    assert!(!may("http://a.test/x", "https://a.test/x"));
+    assert!(!may("https://a.test:1/x", "https://a.test/x"));
+    assert!(!may("file:///x", "https://a.test/x"));
+    assert!(!may("data:text/html,b", "data:text/html,a"));
+}

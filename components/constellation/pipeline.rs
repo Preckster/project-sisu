@@ -84,6 +84,10 @@ pub struct Pipeline {
     /// to a hash URL. Written by [`Pipeline::set_url`] alone, which tells the first process too.
     url: ServoUrl,
 
+    /// The address that the document of this pipeline was made with, after redirects. `None`
+    /// until its script thread has said it. A traversal does not change it, unlike `url`.
+    pub document_url: Option<ServoUrl>,
+
     /// Whether this is an iframe of another page.
     is_frame: bool,
 
@@ -236,6 +240,7 @@ impl Pipeline {
             event_loop,
             paint_proxy,
             url: load_data.url.clone(),
+            document_url: None,
             is_frame,
             tab_page,
             children: vec![],

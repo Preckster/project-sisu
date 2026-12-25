@@ -9,12 +9,12 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::jsapi::Heap;
 use js::jsval::{JSVal, NullValue, UndefinedValue};
-use js::rust::wrappers2::JS_ClearPendingException;
 use js::rust::{HandleValue, MutableHandleValue};
 use net_traits::CoreResourceMsg;
 use profile_traits::generic_channel;
 use rustc_hash::FxHashSet;
 use script_bindings::cell::DomRefCell;
+use script_bindings::js::JS_ClearPendingException;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use script_traits::RestoredHistoryState;
 use servo_base::generic_channel::GenericSend;
@@ -121,7 +121,8 @@ impl History {
 
         // Step 11
         self.state_id.set(state_id);
-        let serialized_data = match state_id {
+        // A document that took the place of the entry's page, of another origin, gets nothing.
+        let serialized_data = match state_id.filter(|_| self.may_have_state_of(&url)) {
             Some(_) if sent_data.is_some() => sent_data,
             Some(state_id) => {
                 let (tx, rx) =
@@ -131,7 +132,8 @@ impl History {
                     .as_global_scope()
                     .resource_threads()
                     .send(CoreResourceMsg::GetHistoryState(state_id, tx));
-                rx.recv().unwrap()
+                // The first process drops the request of a process that may not read it.
+                rx.recv().ok().flatten()
             },
             None => None,
         };
@@ -163,6 +165,17 @@ impl History {
         }
     }
 
+    /// Whether this window's document may have the state of an entry of the address `url`.
+    fn may_have_state_of(&self, url: &ServoUrl) -> bool {
+        // The origin covers a document that inherited it (`about:blank`); the address that the
+        // document was made with covers one whose origin is opaque (a sandboxed one).
+        *self.window.Document().origin().immutable() == url.origin() ||
+            self.window
+                .as_global_scope()
+                .creation_url()
+                .may_have_history_state_of(url)
+    }
+
     /// Give a document that history loaded again the state of its entry. No event tells of it.
     pub(crate) fn restore_loaded_state(&self, cx: &mut JSContext, state: RestoredHistoryState) {
         self.state_id.set(Some(state.id));
@@ -186,7 +199,6 @@ impl History {
 
     /// Set `history.state` from `data`. It is `null` if there is no data or it cannot be read.
     /// <https://html.spec.whatwg.org/multipage/#restore-the-history-object-state>
-    #[expect(unsafe_code)]
     fn restore_state(&self, cx: &mut JSContext, data: Option<StructuredSerializedData>) {
         let Some(data) = data else {
             self.state.set(NullValue());
@@ -198,8 +210,7 @@ impl History {
         {
             warn!("Error reading structuredclone data");
             // The standard has an exception of this step caught and ignored.
-            // SAFETY: `cx` is the context that the failed read ran on.
-            unsafe { JS_ClearPendingException(cx) };
+            JS_ClearPendingException(cx);
             state.set(NullValue());
         }
         self.state.set(state.get());

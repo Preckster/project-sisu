@@ -124,6 +124,24 @@ impl ServoUrl {
         self.0[..Position::AfterQuery] == other.0[..Position::AfterQuery]
     }
 
+    /// Whether a document at this address may be given the state of a history entry of the
+    /// address `entry`: only if they are same-origin. A file is so with the files of its host,
+    /// and an address of another opaque origin with one that differs in query and fragment only.
+    pub fn may_have_history_state_of(&self, entry: &ServoUrl) -> bool {
+        if self.scheme() != entry.scheme() && self.scheme() != "blob" && entry.scheme() != "blob" {
+            return false;
+        }
+        if self.scheme() == "file" {
+            return self.host_str() == entry.host_str();
+        }
+        let origin = self.origin();
+        if origin.is_tuple() {
+            origin == entry.origin()
+        } else {
+            self.path() == entry.path()
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
