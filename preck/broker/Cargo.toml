@@ -75,6 +75,8 @@ webxr-api = { workspace = true }
 [dev-dependencies]
 app_units = { workspace = true }
 cookie = { workspace = true }
+# With webrender, for the tests that draw what the gate lets through.
+dpi = { workspace = true }
 hyper_serde = { workspace = true }
 # The tests that fill what a process may have raise the limit on descriptors as the engine does.
 libc = { workspace = true }
@@ -85,6 +87,7 @@ servo-default-resources = { workspace = true }
 storage = { workspace = true }
 stylo = { workspace = true }
 stylo_atoms = { workspace = true }
+webrender = { workspace = true }
 
 # The flood tests count the handles of the test program on Windows.
 [target.'cfg(windows)'.dev-dependencies]

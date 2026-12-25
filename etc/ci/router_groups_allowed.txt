@@ -43,6 +43,6 @@ components/storage/connection.rs | GenericCallback::new | 1 | the backend's end 
 components/storage/indexeddb/engines/sqlite.rs | GenericCallback::new | 1 | a test of one process
 components/webdriver_server/lib.rs | route_preserving_errors | 1 | the load status of WebDriver, which the constellation writes
 preck/broker/src/embedder.rs | GenericCallback::new | 1 | the window's answer to a question, written by this process
-preck/broker/src/resource.rs | GenericCallback::new | 1 | the network's answers on their way to a process, written by the network
+preck/broker/src/resource.rs | GenericCallback::new | 3 | the network's answers to a fetch, a prefetch and a WebSocket of a process, written by the network
 preck/broker/src/webxr.rs | GenericCallback::new | 2 | the registry's answers to the first process
 preck/media/src/server.rs | GenericCallback::new | 1 | the events of the media process's own players, in the media process
