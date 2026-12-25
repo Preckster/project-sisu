@@ -671,10 +671,14 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
         let answered = Arc::clone(&answered);
         thread::spawn(move || {
             while let Ok(message) = from_process.recv() {
+                let message_is_marker = matches!(message, EmbedderMsg::TakenByTheWindow(_));
                 if let EmbedderMsg::GetSelectedBluetoothDevice(_, _, reply) = message {
                     let _ = reply.send(Some("x".repeat(ANSWER)));
                 }
-                answered.fetch_add(1, Ordering::SeqCst);
+                // The gate's marker is no message of the process (#719).
+                if !message_is_marker {
+                    answered.fetch_add(1, Ordering::SeqCst);
+                }
             }
         });
     }

@@ -295,7 +295,6 @@ struct EmbedderMessageSelector<'a> {
         &'a Receiver<EmbedderMsg>,
         &'a Receiver<NetToEmbedderMsg>,
         &'a Receiver<ConstellationToEmbedderMsg>,
-        &'a Receiver<EmbedderMsg>,
     ),
 }
 
@@ -304,7 +303,6 @@ impl<'a> EmbedderMessageSelector<'a> {
         embedder_receiver: &'a Receiver<EmbedderMsg>,
         net_embedder_receiver: &'a Receiver<NetToEmbedderMsg>,
         constellation_embedder_receiver: &'a Receiver<ConstellationToEmbedderMsg>,
-        content_embedder_receiver: &'a Receiver<EmbedderMsg>,
     ) -> Self {
         let mut select = crossbeam_channel::Select::new();
         // The order of `.recv()` calls **must** match the order of fields in `receivers`.
@@ -315,15 +313,12 @@ impl<'a> EmbedderMessageSelector<'a> {
         debug_assert_eq!(net_embedder_index, 1);
         let constellation_embedder_index = select.recv(constellation_embedder_receiver);
         debug_assert_eq!(constellation_embedder_index, 2);
-        let content_embedder_index = select.recv(content_embedder_receiver);
-        debug_assert_eq!(content_embedder_index, 3);
         Self {
             select,
             receivers: (
                 embedder_receiver,
                 net_embedder_receiver,
                 constellation_embedder_receiver,
-                content_embedder_receiver,
             ),
         }
     }
@@ -345,9 +340,6 @@ impl<'a> EmbedderMessageSelector<'a> {
         } else if index == 2 {
             let message = operation.recv(self.receivers.2).ok()?;
             Some(Message::FromConstellation(message))
-        } else if index == 3 {
-            let message = operation.recv(self.receivers.3).ok()?;
-            Some(Message::FromUnknown(message))
         } else {
             log::error!("No select operation registered for {index:?}");
             None
@@ -365,8 +357,6 @@ struct ServoInner {
     paint: Rc<RefCell<Paint>>,
     constellation_proxy: ConstellationProxy,
     embedder_receiver: Receiver<EmbedderMsg>,
-    /// What content processes say to the embedder, with several processes (#719).
-    content_embedder_receiver: Receiver<EmbedderMsg>,
     net_embedder_receiver: Receiver<NetToEmbedderMsg>,
     constellation_embedder_receiver: Receiver<ConstellationToEmbedderMsg>,
     network_manager: Rc<RefCell<NetworkManager>>,
@@ -473,7 +463,6 @@ impl ServoInner {
             &self.embedder_receiver,
             &self.net_embedder_receiver,
             &self.constellation_embedder_receiver,
-            &self.content_embedder_receiver,
         );
         // Only handle incoming embedder messages if `Paint` hasn't already started shutting down.
         while let Some(message) = selector.try_recv_one_message() {
@@ -690,6 +679,8 @@ impl ServoInner {
 
     fn handle_embedder_message(&self, message: EmbedderMsg) {
         match message {
+            // Dropping the sender lets the gate of a content process read on (#719).
+            EmbedderMsg::TakenByTheWindow(_) => {},
             EmbedderMsg::Status(webview_id, status_text) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_status_text(status_text);
@@ -1256,9 +1247,6 @@ impl Servo {
             create_generic_embedder_channel::<NetToEmbedderMsg>(event_loop_waker.clone());
         let (constellation_embedder_proxy, constellation_embedder_receiver) =
             create_generic_embedder_channel::<ConstellationToEmbedderMsg>(event_loop_waker.clone());
-        // One message: the gate of a content process waits until the window has taken the one
-        // before (#719). The gate wakes the event loop after each send.
-        let (content_embedder_sender, content_embedder_receiver) = crossbeam_channel::bounded(1);
         let time_profiler_chan = profile_time::Profiler::create(
             &opts.time_profiling,
             opts.time_profiler_trace_path.clone(),
@@ -1356,7 +1344,6 @@ impl Servo {
             embedder_to_constellation_receiver,
             &paint.borrow(),
             embedder_proxy,
-            content_embedder_sender,
             constellation_embedder_proxy,
             paint_proxy,
             time_profiler_chan,
@@ -1412,7 +1399,6 @@ impl Servo {
             ))),
             constellation_proxy,
             embedder_receiver,
-            content_embedder_receiver,
             net_embedder_receiver,
             constellation_embedder_receiver,
             shutdown_state,
@@ -1631,7 +1617,6 @@ fn create_constellation(
     embedder_to_constellation_receiver: Receiver<EmbedderToConstellationMessage>,
     paint: &Paint,
     embedder_proxy: EmbedderProxy,
-    content_embedder_sender: Sender<EmbedderMsg>,
     constellation_to_embedder_proxy: GenericEmbedderProxy<ConstellationToEmbedderMsg>,
     paint_proxy: PaintProxy,
     time_profiler_chan: time::ProfilerChan,
@@ -1667,7 +1652,6 @@ fn create_constellation(
     let initial_state = InitialConstellationState {
         paint_proxy,
         embedder_proxy,
-        content_embedder_sender,
         constellation_to_embedder_proxy,
         #[cfg(feature = "devtools")]
         devtools_sender,

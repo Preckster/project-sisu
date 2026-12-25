@@ -17,16 +17,22 @@ process's own `send` blocks. Nothing is ended and no message is lost.
 | Reader | How it waits |
 |---|---|
 | The constellation: messages of script, pipeline numbers, media processes, hang alerts | `GenericReceiver::route_bounded(1)` |
-| Client storage, cache storage | `GenericReceiver::route_bounded(1)` |
-| The window (embedder) | a channel of its own for content processes, which holds one message |
+| The window (embedder) | the gate waits until the window has taken its message, before it reads the next |
+
+The window keeps one queue for the constellation's and the processes' messages, so their order
+holds: a new document is announced before the page's first message. The gate puts a marker behind
+its message and waits until the window takes the marker or the queue is gone.
 
 For each process there then waits, on these paths, the message in the hand of each of its gates.
 The readers above are shared: a process that floods one can slow the others' messages, and they
-go on as the reader does. Each of these readers never sends into its own channel, and none waits
-for a content process.
+go on as the reader does. The constellation never sends into its own channels, and neither reader
+waits for a content process.
 
 **Not covered yet** (#719 stays open):
 
+- a total across processes, and a budget of bytes or messages for each process;
+- client storage and cache storage: the constellation sends into the same channels and must not
+  wait behind a process;
 - painting's queues;
 - the service worker managers' channels to the constellation;
 - the size of a single message;
@@ -34,4 +40,6 @@ for a content process.
 
 **Test:** `preck/broker/tests/waiting_memory.rs`: a sender into a gate whose reader takes nothing
 gets at most a few messages of 1 MiB ahead (before, all 512 did), in data and in shared memory,
-and all of them arrive once the reader goes on.
+and all of them arrive once the reader goes on. For the window, through `admit_with`: the same
+with a window that reads nothing; a document announced first is read first; and the gate goes on
+when the queue is dropped.

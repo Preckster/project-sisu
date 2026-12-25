@@ -503,8 +503,7 @@ where
     ) -> CacheStorageThread<E> {
         CacheStorageThread {
             _sender,
-            // As the client storage thread: a sender waits while this thread is behind (#719).
-            receiver: receiver.route_bounded(1),
+            receiver: receiver.route_preserving_errors(),
             events,
             engine,
         }

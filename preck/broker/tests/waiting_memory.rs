@@ -8,20 +8,29 @@
 //!
 //! The content process is a pretended one: it writes into a gate as fast as it can. What the
 //! gate passes on goes to a reader of the first process that has fallen behind, read with
-//! `GenericReceiver::route_bounded` as the constellation and the storage threads read.
+//! `GenericReceiver::route_bounded` as the constellation reads, or the window's queue.
 
 #![cfg(target_os = "linux")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use preck_broker::{ProcessRecord, gate};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
+use net_traits::ResourceThreads;
+use preck_broker::{ProcessRecord, admit_with, gate};
 use servo_base::generic_channel::{GenericSharedMemory, channel};
+use servo_base::id::{
+    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
+};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
+use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
+use webrender_api::IdNamespace;
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
@@ -89,4 +98,157 @@ fn what_one_process_sends_in_messages_does_not_fill_the_first_processs_memory() 
 #[test]
 fn what_one_process_sends_in_shared_memory_does_not_fill_the_first_processs_memory() {
     flood("shared memory", || GenericSharedMemory::from_byte(1, EACH));
+}
+
+#[derive(Clone)]
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {}
+}
+
+/// A content process's way to the embedder, made by `admit_with`, and the window's queue, which
+/// nothing reads until the test does. The other value is the process's window.
+struct Window {
+    record: Arc<ProcessRecord>,
+    to_window: Sender<EmbedderMsg>,
+    queue: Receiver<EmbedderMsg>,
+    process: ScriptToEmbedderChan,
+    webview: WebViewId,
+    page: PipelineId,
+}
+
+fn window() -> Window {
+    several_processes();
+    PipelineNamespace::install(PipelineNamespaceId(77));
+    let record = ProcessRecord::quiet("window");
+    record.set_own_namespace(PipelineNamespaceId(77));
+    let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let page = PipelineId {
+        namespace_id: PipelineNamespaceId(77),
+        index: Index::new(1).expect("an index"),
+    };
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    record.hold_url(&url);
+    record.hold_pipeline(page, webview, &url);
+    let (to_window, queue) = unbounded();
+    let admitted = admit_with(
+        Arc::clone(&record),
+        &ResourceThreads::new(channel().expect("a channel").0),
+        &StorageThreads::new(
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+            channel().expect("a channel").0,
+        ),
+        to_window.clone(),
+        Box::new(NoWaker),
+    );
+    Window {
+        record,
+        to_window,
+        queue,
+        process: admitted.script_to_embedder_sender,
+        webview,
+        page,
+    }
+}
+
+/// Send `MESSAGES` status texts of 1 MiB, each starting with its number, and count those that
+/// have left.
+fn flood_the_window(
+    process: ScriptToEmbedderChan,
+    webview: WebViewId,
+) -> (Arc<AtomicUsize>, thread::JoinHandle<()>) {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&sent);
+    let sender = thread::spawn(move || {
+        for number in 0..MESSAGES {
+            let text = format!("{number:04}{}", "x".repeat(EACH));
+            if process
+                .send(EmbedderMsg::Status(webview, Some(text)))
+                .is_err()
+            {
+                break;
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    (sent, sender)
+}
+
+/// The next message of the window, without the gates' markers, which are dropped as the window
+/// drops them.
+fn next(queue: &Receiver<EmbedderMsg>) -> EmbedderMsg {
+    loop {
+        match queue
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the next message")
+        {
+            EmbedderMsg::TakenByTheWindow(_) => {},
+            message => return message,
+        }
+    }
+}
+
+#[test]
+fn what_one_process_says_to_a_window_that_is_behind_does_not_pile_up() {
+    let window = window();
+    let (sent, sender) = flood_the_window(window.process.clone(), window.webview);
+    thread::sleep(Duration::from_secs(3));
+    let ahead = sent.load(Ordering::SeqCst);
+    assert!(
+        ahead <= MOST_AHEAD,
+        "{ahead} messages of 1 MiB left the sender while the window read nothing"
+    );
+    assert!(
+        window.queue.len() <= 2,
+        "one message and its marker wait, not {}",
+        window.queue.len()
+    );
+    for number in 0..MESSAGES {
+        let EmbedderMsg::Status(_, Some(text)) = next(&window.queue) else {
+            panic!("a status text");
+        };
+        assert_eq!(text[..4], format!("{number:04}"));
+    }
+    sender.join().expect("the sender");
+    assert_eq!(window.record.refused(), 0);
+}
+
+#[test]
+fn a_document_that_is_announced_first_is_heard_before_what_its_page_says() {
+    let window = window();
+    window
+        .to_window
+        .send(EmbedderMsg::NotifyNewDocument(window.webview, window.page))
+        .expect("the window's queue");
+    window
+        .process
+        .send(EmbedderMsg::Status(window.webview, None))
+        .expect("the gate takes it");
+    assert!(matches!(
+        next(&window.queue),
+        EmbedderMsg::NotifyNewDocument(..)
+    ));
+    assert!(matches!(next(&window.queue), EmbedderMsg::Status(..)));
+}
+
+#[test]
+fn a_gate_that_waits_for_the_window_goes_on_when_the_windows_queue_is_dropped() {
+    let window = window();
+    let (sent, sender) = flood_the_window(window.process.clone(), window.webview);
+    thread::sleep(Duration::from_secs(1));
+    assert!(sent.load(Ordering::SeqCst) <= MOST_AHEAD);
+    drop(window.queue);
+    let until = Instant::now() + Duration::from_secs(60);
+    while !sender.is_finished() {
+        assert!(Instant::now() < until, "the gate still waits");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), MESSAGES);
 }

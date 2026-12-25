@@ -9,9 +9,9 @@
 //! is written and read only on the user's own acts, a position or a notification follows only the
 //! user's "allow", and a document that is named as the one that asks is one of the process's own.
 //!
-//! The channel to the embedder is a callback, not a sender, so it has no gate of its own; the
+//! The channel to the embedder is a callback, not a sender, so its gate is not made by `gate`: the
 //! rule runs in the callback (`ScriptToEmbedderChan::new_checked` in `servo-embedder-traits`),
-//! on the router thread of the first process, which is where the gate's thread is for the others.
+//! on a thread of the process's own, which passes on one message at a time (#719).
 //!
 //! [`check`] has **no wildcard arm**: a new variant of `EmbedderMsg` does not compile until
 //! someone has said what is checked of it
@@ -726,6 +726,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // `LoadFinished`. Which document is the tab's page is the constellation's to say too.
         EmbedderMsg::NotifyLoadStatusChanged(..) |
         EmbedderMsg::NotifyNewDocument(..) |
+        EmbedderMsg::TakenByTheWindow(..) |
         EmbedderMsg::OnDevtoolsStarted(..) |
         EmbedderMsg::ClipboardReadRefused(..) |
         EmbedderMsg::RequestDevtoolsConnection(_) |

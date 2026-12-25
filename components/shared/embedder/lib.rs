@@ -626,6 +626,11 @@ pub enum EmbedderMsg {
     InputEventsHandled(WebViewId, Vec<InputEventOutcome>),
     /// Send the embedder an accessibility tree update.
     AccessibilityTreeUpdate(WebViewId, TreeUpdate, Epoch),
+    /// Not a message. The gate of a content process puts it behind each message that it passes
+    /// on, and reads no further until the window has taken it, or the queue is gone: either
+    /// drops the sender (#719). It is never serialized, so no process can send one.
+    #[serde(skip)]
+    TakenByTheWindow(Sender<()>),
 }
 
 impl Debug for EmbedderMsg {
@@ -1381,7 +1386,9 @@ impl ScriptToEmbedderChan {
     /// for every process), and returns it if it may go on to the embedder. A rule that returns
     /// `None` has dealt with the message itself (docs/design/process-broker.md). The thread reads
     /// inside `scope`: the senders in a message are replaced by ones that the embedder answers
-    /// into without waiting for the process (F31).
+    /// into without waiting for the process (F31). The thread passes on one message at a time:
+    /// it reads the next when the embedder has taken the one before, so that what the process
+    /// sends does not pile up in the first process (#719).
     pub fn new_checked(
         embedder_chan: Sender<EmbedderMsg>,
         waker: Box<dyn EventLoopWaker>,
@@ -1403,7 +1410,16 @@ impl ScriptToEmbedderChan {
                     return;
                 };
                 let _ = embedder_chan.send(msg);
+                // Without a thread of its own, this runs on the sender's thread and must not wait.
+                if !servo_base::generic_channel::use_ipc() {
+                    waker.wake();
+                    return;
+                }
+                let (taken, until_taken) = crossbeam_channel::bounded(0);
+                let _ = embedder_chan.send(EmbedderMsg::TakenByTheWindow(taken));
                 waker.wake();
+                // Nothing is sent into it: this returns when the sender is dropped.
+                let _ = until_taken.recv();
             },
         )?;
         Ok(ScriptToEmbedderChan(embedder_callback))

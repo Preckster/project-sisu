@@ -518,9 +518,6 @@ pub struct Constellation<STF, SWF> {
     /// Messages from the `Constellation` to the embedder are sent using the `constellation_to_embedder_proxy`
     pub(crate) embedder_proxy: EmbedderProxy,
 
-    /// [`InitialConstellationState::content_embedder_sender`].
-    pub(crate) content_embedder_sender: Sender<EmbedderMsg>,
-
     /// A channel through which messages can be sent to the embedder.
     pub(crate) constellation_to_embedder_proxy: GenericEmbedderProxy<ConstellationToEmbedderMsg>,
 
@@ -768,10 +765,6 @@ pub struct InitialConstellationState {
     /// Messages from the `Constellation` to the embedder are sent using the `constellation_to_embedder_proxy`
     pub embedder_proxy: EmbedderProxy,
 
-    /// Where the messages of content processes to the embedder go, with several processes. It
-    /// holds one message, so that the gate of a process waits while the window is behind (#719).
-    pub content_embedder_sender: Sender<EmbedderMsg>,
-
     /// A channel through which messages can be sent to the embedder.
     pub constellation_to_embedder_proxy: GenericEmbedderProxy<ConstellationToEmbedderMsg>,
 
@@ -989,7 +982,6 @@ where
                     embedder_to_constellation_receiver,
                     layout_factory,
                     embedder_proxy: state.embedder_proxy,
-                    content_embedder_sender: state.content_embedder_sender,
                     constellation_to_embedder_proxy: state.constellation_to_embedder_proxy,
                     paint_proxy: state.paint_proxy,
                     webviews: Default::default(),

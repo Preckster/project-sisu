@@ -163,9 +163,7 @@ where
         let (event_sender, events) = crossbeam_channel::unbounded();
         ClientStorageThread {
             sender,
-            // Content processes send into it through their gates: a sender waits while this
-            // thread is behind, so that nothing piles up in the first process (#719).
-            receiver: receiver.route_bounded(1),
+            receiver: receiver.route_preserving_errors(),
             engine,
             acceptor: Acceptor::new(event_sender),
             client_storage_connections: HashMap::new(),
