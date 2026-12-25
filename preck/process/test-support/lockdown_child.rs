@@ -27,7 +27,8 @@ mod linux {
     };
 
     use crate::lockdown_probe::{
-        FORBID_VARIABLE, Look, RULE_VARIABLE, Reach, THREAD_VARIABLE, Tries, WITHOUT_FILTER,
+        FORBID_VARIABLE, Look, NO_LANDLOCK, RULE_VARIABLE, Reach, THREAD_VARIABLE, Tries,
+        WITHOUT_FILTER,
     };
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
@@ -404,6 +405,25 @@ mod linux {
         report
     }
 
+    /// Make the call by which Landlock is asked for answer `EPERM` from here on.
+    fn refuse_landlock() {
+        #[cfg(target_arch = "x86_64")]
+        let architecture = seccompiler::TargetArch::x86_64;
+        #[cfg(target_arch = "aarch64")]
+        let architecture = seccompiler::TargetArch::aarch64;
+        let filter = seccompiler::SeccompFilter::new(
+            [(libc::SYS_landlock_create_ruleset, Vec::new())]
+                .into_iter()
+                .collect(),
+            seccompiler::SeccompAction::Allow,
+            seccompiler::SeccompAction::Errno(libc::EPERM as u32),
+            architecture,
+        )
+        .expect("a filter");
+        let program: seccompiler::BpfProgram = filter.try_into().expect("a program");
+        seccompiler::apply_filter(&program).expect("the filter is applied");
+    }
+
     /// The kernel rules of the lockdown, without the system call filter.
     struct WithoutFilter(PathRule);
 
@@ -746,6 +766,14 @@ mod linux {
         }
 
         let rule = std::env::var(RULE_VARIABLE).unwrap_or_default();
+        let rule = match rule.strip_prefix(NO_LANDLOCK) {
+            Some(rule) => {
+                // This thread is the one that locks itself down.
+                refuse_landlock();
+                rule.to_owned()
+            },
+            None => rule,
+        };
         let (without_filter, rule) = match rule.strip_prefix(WITHOUT_FILTER) {
             Some(rule) => (true, rule),
             None => (false, rule.as_str()),

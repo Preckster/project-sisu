@@ -30,7 +30,9 @@ use std::sync::Arc;
 use ipc_channel::ipc;
 use preck_process::{ChildKind, Confinement, Launcher, Lockdown};
 
-use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Reach, Tries, WITHOUT_FILTER};
+use crate::lockdown_probe::{
+    FORBID_VARIABLE, Look, NO_LANDLOCK, RULE_VARIABLE, Reach, Tries, WITHOUT_FILTER,
+};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-lockdown-child");
 
@@ -1053,6 +1055,57 @@ fn be_the_first_process(secret: &str) {
         assert_eq!(held_by, ["a mount namespace", "Landlock"]);
     }
     println!("the first process has looked, under {held_by:?}");
+}
+
+/// The start line says whether Landlock holds signals and abstract sockets (issue #939).
+#[test]
+fn the_start_line_of_a_content_process_says_whether_signals_are_held() {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            1u32,
+        )
+    };
+    let need_both = std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_some();
+    if need_both {
+        assert!(version >= 6, "Landlock version {version}");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let mut namespace_works = false;
+    for rule in rules() {
+        let run = start(directory.path(), "/etc/passwd", false, false, rule, None);
+        namespace_works |= run.log.contains("held by a mount namespace");
+        let words = if version >= 6 {
+            "signals and abstract sockets are held by Landlock"
+        } else {
+            "signals and abstract sockets are NOT held by Landlock"
+        };
+        assert!(run.log.contains(words), "{rule:?}\n{}", run.log);
+    }
+    if need_both {
+        assert!(namespace_works, "this machine is to have a mount namespace");
+    }
+    // Without Landlock only a mount namespace starts the process.
+    if namespace_works {
+        let run = start(
+            directory.path(),
+            "/etc/passwd",
+            false,
+            false,
+            NO_LANDLOCK,
+            None,
+        );
+        assert!(
+            run.log.contains(
+                "signals and abstract sockets are NOT held by Landlock (there is no Landlock)"
+            ),
+            "{}",
+            run.log
+        );
+    }
 }
 
 /// The acceptance criterion of issue #939: with the system call filter left out, a signal to the

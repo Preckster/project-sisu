@@ -304,7 +304,7 @@ impl Lockdown for MediaLockdown {
     fn enter(&self, kind: ChildKind) -> io::Result<()> {
         only_media(kind)?;
         let told = MediaLockdown::from_environment()?;
-        let held = told.hold_listed_paths()?;
+        let (held, scopes) = told.hold_listed_paths()?;
         limit(libc::RLIMIT_AS, told.max_address_space)?;
         linux::limit_threads(held, told.max_threads)?;
         // Unlike in a content process, a kernel that has no such ban stops the start.
@@ -323,9 +323,10 @@ impl Lockdown for MediaLockdown {
         }
         let line = format!(
             "preck-lockdown: media process {}: the listed files can be read ({}), nothing can be \
-             written; other system calls are refused with EPERM and logged\n",
+             written; {}; other system calls are refused with EPERM and logged\n",
             std::process::id(),
-            held.name()
+            held.name(),
+            scopes.words()
         );
         let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
         Ok(())
@@ -359,6 +360,39 @@ impl Held {
     }
 }
 
+/// Whether Landlock keeps the process's signals and abstract sockets inside its lockdown, and why
+/// not where it does not. The start line of the lockdown says it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Scopes {
+    Held,
+    LandlockTooOld,
+    NoLandlock,
+}
+
+impl Scopes {
+    /// `version` is the kernel's version of Landlock, `None` where it has none to give.
+    fn of(version: Option<c_long>) -> Scopes {
+        match version.map(landlock_scopes) {
+            None => Scopes::NoLandlock,
+            Some(0) => Scopes::LandlockTooOld,
+            Some(_) => Scopes::Held,
+        }
+    }
+
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Scopes::Held => "signals and abstract sockets are held by Landlock",
+            Scopes::LandlockTooOld => {
+                "signals and abstract sockets are NOT held by Landlock (the kernel's is older \
+                 than version 6, Linux 6.12)"
+            },
+            Scopes::NoLandlock => {
+                "signals and abstract sockets are NOT held by Landlock (there is no Landlock)"
+            },
+        }
+    }
+}
+
 /// The first half of the lockdown, without the system call filter: for the tests only, to show
 /// that the kernel rule over paths holds by itself.
 #[doc(hidden)]
@@ -382,7 +416,7 @@ pub(crate) fn hold_paths(
     list: &[PathBuf],
     path_rule: PathRule,
     own_threads: bool,
-) -> io::Result<Held> {
+) -> io::Result<(Held, Scopes)> {
     // A namespace and Landlock hold the thread that asks, and those it starts afterwards.
     let threads = fs::read_dir("/proc/self/task")?.count();
     if threads != 1 {
@@ -404,27 +438,27 @@ pub(crate) fn hold_paths(
     let Some(refused) = refused else {
         enter_namespace(list, own_threads.as_deref())
             .map_err(|error| context(error, "the mount namespace could not be made"))?;
-        // After the namespace: a process that Landlock holds can mount nothing.
-        scope_with_landlock().map_err(|error| {
+        // After the namespace, so that its mounts are made before anything of Landlock is on.
+        let scopes = scope_with_landlock().map_err(|error| {
             context(
                 error,
                 "Landlock could not hold signals and abstract sockets",
             )
         })?;
-        return Ok(Held::MountNamespace);
+        return Ok((Held::MountNamespace, scopes));
     };
-    restrict_with_landlock(list, own_threads.as_deref()).map_err(|error| {
+    let scopes = restrict_with_landlock(list, own_threads.as_deref()).map_err(|error| {
         context(
             error,
             &format!("there is no mount namespace ({refused}), and Landlock does not work"),
         )
     })?;
     std::env::set_current_dir("/")?;
-    Ok(Held::Landlock)
+    Ok((Held::Landlock, scopes))
 }
 
 impl MediaLockdown {
-    fn hold_listed_paths(&self) -> io::Result<Held> {
+    fn hold_listed_paths(&self) -> io::Result<(Held, Scopes)> {
         let list = self.checked_list()?;
         hold_paths(ChildKind::Media, &list, self.path_rule, false)
     }
@@ -887,15 +921,16 @@ fn restrict_to(ruleset: &OwnedFd) -> io::Result<()> {
 
 /// Only the scopes, with no rule over files: for a process whose paths a mount namespace holds.
 /// Where the kernel has no Landlock, or one that is too old, nothing is done.
-fn scope_with_landlock() -> io::Result<()> {
-    let scoped = landlock_version().map_or(0, landlock_scopes);
-    if scoped == 0 {
-        return Ok(());
+fn scope_with_landlock() -> io::Result<Scopes> {
+    let version = landlock_version().ok();
+    let scoped = version.map_or(0, landlock_scopes);
+    if scoped != 0 {
+        restrict_to(&new_landlock_ruleset(0, scoped)?)?;
     }
-    restrict_to(&new_landlock_ruleset(0, scoped)?)
+    Ok(Scopes::of(version))
 }
 
-fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<()> {
+fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<Scopes> {
     let version = landlock_version()?;
     let handled = landlock_rights(version);
     let descriptor = new_landlock_ruleset(handled, landlock_scopes(version))?;
@@ -928,7 +963,8 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
             )
         } as c_int)?;
     }
-    restrict_to(&descriptor)
+    restrict_to(&descriptor)?;
+    Ok(Scopes::of(Some(version)))
 }
 
 fn build_filters() -> io::Result<Vec<BpfProgram>> {
@@ -954,7 +990,7 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        Layout, MediaLockdown, check_listed_path, landlock_rights, landlock_scopes, lay_out,
+        Layout, MediaLockdown, Scopes, check_listed_path, landlock_rights, landlock_scopes, lay_out,
     };
     use crate::{ChildKind, Lockdown};
 
@@ -1013,6 +1049,23 @@ mod tests {
         }
         assert_eq!(landlock_scopes(6), 3);
         assert_eq!(landlock_scopes(9), 3);
+    }
+
+    #[test]
+    fn the_start_line_says_whether_signals_and_abstract_sockets_are_held() {
+        assert_eq!(
+            Scopes::of(Some(6)).words(),
+            "signals and abstract sockets are held by Landlock"
+        );
+        assert_eq!(
+            Scopes::of(Some(5)).words(),
+            "signals and abstract sockets are NOT held by Landlock (the kernel's is older than \
+             version 6, Linux 6.12)"
+        );
+        assert_eq!(
+            Scopes::of(None).words(),
+            "signals and abstract sockets are NOT held by Landlock (there is no Landlock)"
+        );
     }
 
     #[test]

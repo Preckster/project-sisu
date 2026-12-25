@@ -412,7 +412,8 @@ impl Lockdown for LinuxLockdown {
 
         // Before the root directory is held, so that what is opened through it is under the
         // same rule.
-        let held = media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
+        let (held, scopes) =
+            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
         media_lockdown::limit(libc::RLIMIT_AS, MOST_ADDRESS_SPACE)?;
         limit_threads(held, MOST_THREADS)?;
 
@@ -445,11 +446,12 @@ impl Lockdown for LinuxLockdown {
         // and in the test `the_child_says_that_it_is_locked_down`.
         let line = format!(
             "preck-lockdown: {} {}: open, socket and exec are refused with EPERM and logged (a few files \
-             that describe the machine may be read, held by {}); new \
+             that describe the machine may be read, held by {}); {}; new \
              machine code is {machine_code}\n",
             kind.label(),
             std::process::id(),
-            held.name()
+            held.name(),
+            scopes.words()
         );
         let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
         Ok(())

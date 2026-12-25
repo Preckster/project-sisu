@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// The variable by which the launcher says whether the child bans new machine code: `1` or `0`.
 pub const FORBID_VARIABLE: &str = "PRECK_PROCESS_TEST_FORBID_MACHINE_CODE";
 
+/// Before a value of [`RULE_VARIABLE`]: the child is refused Landlock, as on a kernel without it.
+pub const NO_LANDLOCK: &str = "no-landlock-";
+
 /// Set to have the child start a thread before it enters the lockdown.
 pub const THREAD_VARIABLE: &str = "PRECK_PROCESS_TEST_SECOND_THREAD";
 
