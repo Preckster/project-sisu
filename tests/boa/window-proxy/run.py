@@ -27,6 +27,7 @@ PAGES = [
     ("prototypes.html", "W1011", 18),
     ("caches.html", "W1040", 7),
     ("incumbent.html", "W1449", 4),
+    ("rejections.html", "W1449", 1),
 ]
 TIMEOUT = 240
 

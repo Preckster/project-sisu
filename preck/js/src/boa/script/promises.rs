@@ -563,6 +563,8 @@ pub mod rust {
     /// (`SetPromiseRejectionTrackerCallback`), and Boa's hook cannot call into `script`, so the host reads what
     /// was told, at the end of each microtask checkpoint.
     pub mod rejections {
+        use boa_engine::object::JsObject;
+
         use crate::boa::context::JSContext;
         use crate::boa::gc::Heap;
         use crate::boa::jobs::{self, Operation};
@@ -578,22 +580,41 @@ pub mod rust {
         /// The promises that the engine told the host about since the last call, in order, each rooted by its
         /// slot: one that was rejected with no handler (`Unhandled`), and one that got a handler after it was
         /// rejected (`Handled`).
+        ///
+        /// The last part is the global object of the realm that the engine told it in, rooted like the promise, or
+        /// `None` if that is not the global of a DOM object (a realm of no window or worker).
         #[must_use]
-        pub fn take(
-            cx: &mut JSContext,
-        ) -> Vec<(Box<Heap<*mut JSObject>>, PromiseRejectionHandlingState)> {
+        pub fn take(cx: &mut JSContext) -> Vec<Rejected> {
             jobs::take_tracked_promises(cx)
                 .into_iter()
-                .map(|(operation, promise)| {
+                .map(|(operation, promise, global)| {
                     (
                         Heap::boxed(object_to_raw(&promise)),
                         match operation {
                             Operation::Reject => PromiseRejectionHandlingState::Unhandled,
                             Operation::Handle => PromiseRejectionHandlingState::Handled,
                         },
+                        dom_global(&global).then(|| Heap::boxed(object_to_raw(&global))),
                     )
                 })
                 .collect()
+        }
+
+        /// A promise, what happened to it, and the global that [`take`] describes.
+        pub type Rejected = (
+            Box<Heap<*mut JSObject>>,
+            PromiseRejectionHandlingState,
+            Option<Box<Heap<*mut JSObject>>>,
+        );
+
+        #[cfg(target_pointer_width = "64")]
+        fn dom_global(global: &JsObject) -> bool {
+            crate::boa::dom::wrapper_world(global).is_some()
+        }
+
+        #[cfg(not(target_pointer_width = "64"))]
+        fn dom_global(_global: &JsObject) -> bool {
+            false
         }
     }
 }

@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A promise rejected with no handler, told while no realm is entered (issue #1449)</title>
+<!-- `document.fonts.ready` is resolved from the event loop, and the microtask checkpoint after it is made with
+     no realm entered. A getter named `then` runs in that resolution and leaves a rejected promise behind. -->
+<script>
+addEventListener("unhandledrejection", (event) => {
+    event.preventDefault();
+    console.log("W1449 " + (event.reason === "page" ? "PASS" : "FAIL") + " the page hears of its rejection");
+    console.log("W1449 DONE");
+});
+let sent = false;
+Object.defineProperty(FontFaceSet.prototype, "then", {
+    configurable: true,
+    get() {
+        if (!sent) {
+            sent = true;
+            Promise.reject("page");
+        }
+        return undefined;
+    },
+});
+document.fonts.ready;
+</script>
