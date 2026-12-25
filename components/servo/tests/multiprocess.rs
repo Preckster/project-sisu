@@ -83,6 +83,7 @@ mod multiprocess {
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
+    pub(crate) mod redirect_to_another_site;
     pub(crate) mod reload_after_crash;
     pub(crate) mod reload_on_crash_news;
     pub(crate) mod sandboxing_flags;
