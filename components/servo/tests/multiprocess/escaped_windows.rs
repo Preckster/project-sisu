@@ -159,7 +159,7 @@ fn open_windows_from_sandboxed_frames(states_none: bool) {
             .filter_map(|popup| popup.page_title())
             .collect()
     };
-    let timed_out = spin_for_at_most(&servo_test, Duration::from_secs(60), || {
+    let timed_out = spin_for_at_most(&servo_test, Duration::from_secs(30), || {
         let titles = titles();
         !expected.iter().all(|title| titles.contains(title))
     });
