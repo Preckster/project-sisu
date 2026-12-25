@@ -36,6 +36,7 @@ tests![
     test_media_process_that_does_not_answer,
     test_media_process_of_the_other_page,
     test_media_process_that_ends_by_itself,
+    test_media_process_ends_once,
 ];
 
 /// Send a signal to a process.
@@ -283,6 +284,44 @@ fn test_media_process_sound() {
     );
     assert!(both.iter().all(|sample| sample.abs() <= 1.0));
     assert_eq!(delegate.crashes.get(), 0);
+    server.close();
+}
+
+/// Issue #1455: a clip that ended is not reported as ended again, also when its page is busy
+/// while it ends and the player looks for a lost end.
+fn test_media_process_ends_once() {
+    let MediaPage {
+        servo_test,
+        webview,
+        server,
+        ..
+    } = media_page();
+    // The page is busy from shortly before the end of the clip until well after it.
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "play(); window.ends = 0; window.busy = false;
+         video.addEventListener('ended', () => {
+             window.ends += 1;
+             setTimeout(() => { window.settled = true; }, 1000);
+         });
+         video.addEventListener('timeupdate', () => {
+             if (!busy && !video.ended && video.currentTime > 4.5) {
+                 busy = true;
+                 const until = performance.now() + 2500;
+                 while (performance.now() < until) {}
+             }
+         });",
+    );
+    assert!(
+        comes_true(&servo_test, &webview, "window.settled === true"),
+        "The clip should play to its end"
+    );
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), "`${busy} ${ends}`"),
+        Ok(JSValue::String("true 1".into())),
+        "The page should have been busy, and have been told of one end"
+    );
     server.close();
 }
 
