@@ -461,6 +461,11 @@ impl Painter {
     /// Stops the threads of WebRender and frees what its renderer holds, without touching the
     /// objects of any other context.
     fn take_down_webrender(&mut self) {
+        // Already done, by a renewal that could not finish.
+        let Some(renderer) = self.webrender_renderer.take() else {
+            return;
+        };
+
         // A context that is lost cannot be made current, and another one may be: that of
         // another window, or this one's new one. With none current, nothing is deleted.
         let may_delete = match self.rendering_context.make_current() {
@@ -479,15 +484,13 @@ impl Painter {
             });
         }
 
-        if let Some(renderer) = self.webrender_renderer.take() {
-            if may_delete {
-                // It may panic on a lost device.
-                let _ = catch_drawing_panic(|| renderer.deinit());
-            } else {
-                // Dropping it without `deinit` asserts, and `deinit` could delete another
-                // context's objects.
-                std::mem::forget(renderer);
-            }
+        if may_delete {
+            // It may panic on a lost device.
+            let _ = catch_drawing_panic(|| renderer.deinit());
+        } else {
+            // Dropping it without `deinit` asserts, and `deinit` could delete another
+            // context's objects.
+            std::mem::forget(renderer);
         }
     }
 
