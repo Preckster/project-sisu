@@ -431,3 +431,27 @@ fn a_message_that_cannot_be_read_ends_the_media_process() {
     element.wait_for_error();
     assert_eq!(media.backend.refusals().count(), 1);
 }
+
+/// Each piece says whether more wait behind it: the media process holds `NeedData` back then.
+#[test]
+fn a_push_says_whether_more_bytes_wait() {
+    let media = Media::new();
+    let (element, player) = media.element();
+    element
+        .player
+        .lock()
+        .unwrap()
+        .push_data(vec![1; (MAX_PUSHES_IN_FLIGHT + 2) * MAX_PUSH])
+        .unwrap();
+    let more = || match media.receive() {
+        ToMedia::PushData { more, .. } => more,
+        other => panic!("not a push: {other:?}"),
+    };
+    for _ in 0..MAX_PUSHES_IN_FLIGHT {
+        assert!(more());
+    }
+    media.send(FromMedia::Taken { player });
+    assert!(more());
+    media.send(FromMedia::Taken { player });
+    assert!(!more());
+}

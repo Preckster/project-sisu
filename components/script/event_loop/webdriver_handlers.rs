@@ -9,6 +9,7 @@ use std::ptr::NonNull;
 use embedder_traits::{
     CustomHandlersAutomationMode, JSValue, JavaScriptEvaluationError,
     JavaScriptEvaluationResultSerializationError, WebDriverFrameId, WebDriverJSResult,
+    files_of_send_keys,
 };
 use euclid::default::{Point2D, Rect, Size2D};
 use js::context::JSContext;
@@ -1196,16 +1197,7 @@ fn handle_send_keys_file(
     // on the newline (\n) character.
     //
     // Be sure to also remove empty strings, as "" always splits to a single string.
-    let files: Vec<DOMString> = text
-        .split("\n")
-        .filter_map(|string| {
-            if string.is_empty() {
-                None
-            } else {
-                Some(string.into())
-            }
-        })
-        .collect();
+    let files: Vec<DOMString> = files_of_send_keys(text).map(Into::into).collect();
 
     // Step 2. If files is of 0 length, return ErrorStatus::InvalidArgument.
     if files.is_empty() {

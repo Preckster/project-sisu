@@ -8,7 +8,7 @@
 
 """Measures servoshell in one process, in several, and in several with the lockdown (issue #942).
 
-Usage: measure.py OUT_DIR PART... [--rounds N] [--modes one,split,lockdown]
+Usage: measure.py OUT_DIR PART... [--rounds N] [--modes one,split,lockdown] [--sites POSITION,...]
 
 PRECK_SERVOSHELL names the program (default target/release/servoshell). The parts are:
 
@@ -19,7 +19,7 @@ PRECK_SERVOSHELL names the program (default target/release/servoshell). The part
     time     from the start of the program to the first page, for a new tab, and for a link to
              another site and to the same site
     input    turning the wheel and typing on three heavy sites
-    sites    the target sites, one visit in each mode for each round
+    sites    the target sites, or those of --sites, one visit in each mode for each round
 
 The modes take turns inside each round, so that a slow moment of the machine meets all of them. The
 server listens on 127.0.0.1 to 127.0.0.21, which are 21 sites to the browser (Linux and Windows only).
@@ -66,6 +66,8 @@ ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 # The forty sites of docs/measurements/site-looks.md, without its four adult sites.
 NOT_VISITED = {3, 4, 8, 9, 11, 19, 20, 30, 39}
 VISITED = [position for position in range(1, 46) if position not in NOT_VISITED]
+# Those that the part `sites` visits; --sites names others.
+visited = VISITED
 # Twenty that open and can be read there.
 TAB_SITES = [7, 1, 5, 10, 12, 15, 16, 17, 18, 22, 23, 27, 28, 32, 33, 34, 36, 38, 41, 43]
 HEAVY = {
@@ -735,7 +737,7 @@ def measure_sites(results: Results, pages: Pages, rounds: int) -> None:
         results.add(mode, "visit", site=position, **values)
 
     for round_ in range(rounds):
-        for position in VISITED:
+        for position in visited:
             for mode in results.order():
                 results.attempt(mode, f"visit {round_ + 1} to {position}", lambda: visit(mode, position))
 
@@ -750,8 +752,9 @@ PARTS = {
 
 
 def main() -> None:
+    global visited
     args = sys.argv[1:]
-    options = {"--rounds": "", "--modes": ",".join(MODES)}
+    options = {"--rounds": "", "--modes": ",".join(MODES), "--sites": ""}
     for flag in options:
         if flag in args:
             index = args.index(flag)
@@ -760,6 +763,10 @@ def main() -> None:
     modes = options["--modes"].split(",")
     if len(args) < 2 or not set(args[1:]) <= set(PARTS) or not set(modes) <= set(MODES):
         sys.exit(__doc__)
+    if options["--sites"]:
+        visited = [int(position) for position in options["--sites"].split(",")]
+        if not set(visited) <= set(target_sites()):
+            sys.exit(__doc__)
     out = Path(args[0])
     out.mkdir(parents=True, exist_ok=True)
     pages = Pages(21)
