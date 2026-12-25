@@ -224,7 +224,7 @@ fn check_63_an_owed_answer_does_not_keep_its_message() {
     threads
         .send(IndexedDBThreadMsg::Sync(SyncOperation::Commit(
             callback,
-            origin.clone(),
+            origin,
             "n".repeat(1024 * 1024),
             9,
         )))
