@@ -315,6 +315,122 @@ fn test_a_draw_reads_only_vertices_that_are_in_the_buffer() {
     );
 }
 
+/// A draw that transform feedback has no room for gives `INVALID_OPERATION`, and draws and
+/// writes nothing. Also with the object that is bound when the page has bound none.
+#[test]
+fn test_a_draw_writes_only_what_fits_into_the_buffers_of_transform_feedback() {
+    assert_draws(
+        r#"
+  const p = program("layout(location = 0) in vec2 p; out vec2 o;" +
+    "void main() { o = p; gl_Position = vec4(p, 0.0, 1.0); }", white);
+  gl.transformFeedbackVaryings(p, ["o"], gl.INTERLEAVED_ATTRIBS);
+  gl.linkProgram(p);
+  gl.useProgram(p);
+  buffer(gl.ARRAY_BUFFER, corners);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2]));
+  const target = gl.TRANSFORM_FEEDBACK_BUFFER;
+  const written = gl.createBuffer();
+  gl.bindBufferBase(target, 0, written);
+  const room = vertices => gl.bufferData(target, vertices * 8, gl.STATIC_DRAW);
+  const begin = () => expect("begin", gl.NO_ERROR, () => gl.beginTransformFeedback(gl.TRIANGLES));
+  const end = () => expect("end", gl.NO_ERROR, () => gl.endTransformFeedback());
+  const arrays = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const instanced = () => gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, 2);
+  const holds = (what, numbers) => {
+    const got = new Float32Array(numbers.length);
+    gl.getBufferSubData(target, 0, got);
+    if (got.join() != numbers.join()) wrong.push(`${what}: ${got.join()}`);
+  };
+
+  room(2);
+  begin();
+  draws("two of three vertices fit", false, arrays);
+  draws("instanced", false, instanced);
+  end();
+  holds("nothing is written", [0, 0, 0, 0]);
+
+  room(3);
+  begin();
+  draws("the control", true, arrays);
+  draws("it is full", false, arrays);
+  draws("drawElements", false, elements(3));
+  draws("drawElementsInstanced", false,
+    () => gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, 1));
+  draws("drawRangeElements", false,
+    () => gl.drawRangeElements(gl.TRIANGLES, 0, 2, 3, gl.UNSIGNED_SHORT, 0));
+  expect("other primitives", gl.INVALID_OPERATION, () => gl.drawArrays(gl.POINTS, 0, 1));
+  expect("pause", gl.NO_ERROR, () => gl.pauseTransformFeedback());
+  draws("paused, drawElements", true, elements(3));
+  draws("paused, drawArrays", true, arrays);
+  expect("resume", gl.NO_ERROR, () => gl.resumeTransformFeedback());
+  draws("resumed, it is still full", false, arrays);
+  end();
+  holds("the control has written", [-1, -1, 3, -1, -1, 3]);
+
+  room(6);
+  const other = gl.createTransformFeedback();
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, other);
+  gl.deleteTransformFeedback(gl.createTransformFeedback());
+  if (gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) != other)
+    wrong.push("another object than the bound one is deleted");
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  if (gl.getParameter(gl.TRANSFORM_FEEDBACK_BINDING) !== null) wrong.push("the default is null");
+  begin();
+  draws("twice", true, instanced);
+  draws("a third time", false, arrays);
+  expect("another program", gl.INVALID_OPERATION, () => gl.useProgram(null));
+  if (gl.getParameter(gl.CURRENT_PROGRAM) != p) wrong.push("the program stays");
+  end();
+
+  // One buffer at two bindings of an object. The bindings of another object do not count.
+  const second = gl.createBuffer();
+  gl.bindBufferBase(target, 1, written);
+  expect("twice the same buffer", gl.INVALID_OPERATION,
+    () => gl.beginTransformFeedback(gl.TRIANGLES));
+  gl.bindBufferRange(target, 1, second, 0, 8);
+  begin();
+  end();
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, other);
+  gl.bindBufferBase(target, 1, written);
+  gl.bindBufferBase(target, 0, second);
+  begin();
+  end();
+  gl.bindBufferBase(target, 1, second);
+  expect("twice in the other object", gl.INVALID_OPERATION,
+    () => gl.beginTransformFeedback(gl.TRIANGLES));
+  gl.deleteBuffer(second);
+  gl.bindBufferBase(target, 0, written);
+  begin();
+  end();
+
+  // Another program while it is paused: it is not resumed, but it can be ended.
+  const q = program("void main() { gl_Position = vec4(0.0); }", white);
+  gl.useProgram(p);
+  const pause = () => expect("pause", gl.NO_ERROR, () => gl.pauseTransformFeedback());
+  const use = (what, program) => expect(what, gl.NO_ERROR, () => gl.useProgram(program));
+  begin();
+  pause();
+  use("another program while it is paused", q);
+  expect("resume with it", gl.INVALID_OPERATION, () => gl.resumeTransformFeedback());
+  use("the first program again", p);
+  if (gl.getParameter(gl.CURRENT_PROGRAM) != p) wrong.push("the first program is not back");
+  expect("resume with the first", gl.NO_ERROR, () => gl.resumeTransformFeedback());
+  draws("resumed with the first", true, instanced);
+  draws("resumed, it is full", false, arrays);
+  pause();
+  use("another program again", q);
+  end();
+  use("the first program after the end", p);
+  begin();
+  draws("begun again", true, instanced);
+  draws("begun again, it is full", false, arrays);
+  end();
+"#,
+    );
+}
+
 /// A draw whose attributes have another base type than the program gives `INVALID_OPERATION` and
 /// draws nothing, also if only the second column of a matrix has it.
 #[test]

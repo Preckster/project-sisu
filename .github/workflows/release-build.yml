@@ -502,12 +502,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'mach build --release -p preck-headless failed' }
 
       - name: Headless smoke test with content processes (preck-headless smoke)
+        timeout-minutes: 15
         run: |
           target\release\preck-headless.exe smoke
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke of the release build failed' }
 
       - name: Headless smoke test with locked down content processes (preck-headless smoke --sandbox)
         if: ${{ !cancelled() }}
+        timeout-minutes: 15
         run: |
           target\release\preck-headless.exe smoke --sandbox
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox of the release build failed' }
