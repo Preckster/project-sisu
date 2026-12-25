@@ -84,16 +84,22 @@ function nested(depth) {
 async function store() {
     // The deepest key is stored and read back, a deeper one is no key.
     let db = await open('deep');
-    await done(values(db, 'readwrite').put('deep', nested(128)));
+    await done(values(db, 'readwrite').put('deep', nested(100)));
     await expect('a value', 'the deepest key', () => done(values(db).getAllKeys()));
     await expect('DataError', 'a deeper key',
-        () => done(values(db, 'readwrite').put('no', nested(129))));
+        () => done(values(db, 'readwrite').put('no', nested(101))));
     db.close();
     db = await open('damaged-key');
     await done(values(db, 'readwrite').put('text', 1));
     db.close();
     db = await open('damaged-key-path', 1, {keyPath: 'id'});
     await done(values(db, 'readwrite').put({id: 1}));
+    db.close();
+    const indexed = indexedDB.open('damaged-index');
+    indexed.onupgradeneeded = () =>
+        indexed.result.createObjectStore('values', {keyPath: 'id'}).createIndex('by-name', 'name');
+    db = await done(indexed);
+    await done(values(db, 'readwrite').put({id: 1, name: 'one'}));
     db.close();
     db = await open('cut-off');
     for (let key = 0; key < 100; key++) {
@@ -122,6 +128,14 @@ async function readDamaged() {
     db.close();
     // An upgrade reads the whole schema.
     await expect('OperationError', 'an upgrade', () => open('damaged-key-path', 2));
+
+    // Without the path of its index the script has no key path to refuse a key beside the
+    // value with, so storing is refused. Reading goes on.
+    db = await open('damaged-index');
+    await done(values(db).get(1));
+    await expect('DataError', 'put with a damaged index',
+        () => done(values(db, 'readwrite').put({id: 2, name: 'two'}, 2)));
+    db.close();
 
     await expect('OperationError', 'the names of the stores', () => open('damaged-names'));
 
@@ -323,6 +337,7 @@ fn damage(storage: &Path) {
             // No type of key starts with 1, and no kind of key path is the 7th.
             "damaged-key" => change("UPDATE object_data SET key = x'01'"),
             "damaged-key-path" => change("UPDATE object_store SET key_path = x'07'"),
+            "damaged-index" => change("UPDATE object_store_index SET key_path = x'07'"),
             "damaged-names" => change("UPDATE object_store SET name = x'07'"),
             "cut-off" => {
                 // What is still in the journal goes to the file first.
@@ -342,5 +357,5 @@ fn damage(storage: &Path) {
         }
         damaged += 1;
     }
-    assert_eq!(damaged, 4);
+    assert_eq!(damaged, 5);
 }

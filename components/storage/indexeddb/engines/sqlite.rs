@@ -90,6 +90,17 @@ pub struct SqliteEngine {
 }
 
 impl SqliteEngine {
+    /// An error if the key path of an index of the store cannot be read.
+    fn check_index_key_paths(connection: &Connection, object_store_id: i32) -> Result<(), Error> {
+        let mut statement = connection
+            .prepare("SELECT key_path FROM object_store_index WHERE object_store_id = ?")?;
+        let mut rows = statement.query(params![object_store_id])?;
+        while let Some(row) = rows.next()? {
+            read_key_path(&row.get::<_, Vec<u8>>(0)?)?;
+        }
+        Ok(())
+    }
+
     fn object_store_by_name(
         connection: &Connection,
         store_name: &str,
@@ -648,6 +659,13 @@ impl KvsEngine for SqliteEngine {
                         should_overwrite,
                         key_generator_current_number,
                     }) => {
+                        // A script gets no key path for a store with a damaged index, and so
+                        // does not refuse what the key path would.
+                        if let Err(error) = Self::check_index_key_paths(&connection, object_store.id)
+                        {
+                            let _ = callback.send(Err(BackendError::DbErr(format!("{error:?}"))));
+                            continue;
+                        }
                         let (key, key_generator_current_number) = match key {
                             Some(key) => (key, key_generator_current_number),
                             None => {
