@@ -529,18 +529,26 @@ impl ConstellationWebView {
         !self.pending_changes.is_empty()
     }
 
+    /// Whether something is on its way to take the place of the tab's page. Not counted is the
+    /// address that was asked for before a crash (`load_older_than_crash`): the page shown for
+    /// the crash has a load of its own to report, and the address says nothing until it is there.
+    pub(crate) fn has_pending_top_level_change(&self) -> bool {
+        let top_level_browsing_context_id = BrowsingContextId::from(self.webview_id);
+        self.pending_changes.iter().any(|change| {
+            change.browsing_context_id == top_level_browsing_context_id &&
+                Some(change.new_pipeline_id) != self.load_older_than_crash
+        })
+    }
+
     /// Whether a navigation is in flight in this [`ConstellationWebView`] that will
     /// report its own end: a queued or ongoing history traversal,
     /// or a `top_level_pipeline` has not finished loading,
     /// or a top-level pending change.
     pub(crate) fn is_navigating(&self, top_level_pipeline: Option<&Pipeline>) -> bool {
-        let top_level_browsing_context_id = BrowsingContextId::from(self.webview_id);
         !self.session_history_traversal_request_queue.is_empty() ||
             self.ongoing_history_traversal_request.is_some() ||
             top_level_pipeline.is_some_and(|pipeline| !pipeline.load_finished) ||
-            self.pending_changes
-                .iter()
-                .any(|change| change.browsing_context_id == top_level_browsing_context_id)
+            self.has_pending_top_level_change()
     }
 
     pub(crate) fn pipeline_is_pending(&self, pipeline_id: PipelineId) -> bool {

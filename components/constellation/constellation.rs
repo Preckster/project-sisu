@@ -9914,15 +9914,11 @@ where
         pipeline_id: PipelineId,
         load_status: LoadStatus,
     ) {
-        let top_level = BrowsingContextId::from(webview_id);
         let is_being_left = self.reloads_asked_for.contains(&pipeline_id) ||
             self.pending_approval_navigations.contains_key(&pipeline_id) ||
-            self.webviews.get(&webview_id).is_some_and(|webview| {
-                webview.pending_changes.iter().any(|change| {
-                    change.browsing_context_id == top_level &&
-                        Some(change.new_pipeline_id) != webview.load_older_than_crash
-                })
-            });
+            self.webviews
+                .get(&webview_id)
+                .is_some_and(ConstellationWebView::has_pending_top_level_change);
         if is_being_left {
             return;
         }
