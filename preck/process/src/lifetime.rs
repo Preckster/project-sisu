@@ -18,7 +18,10 @@
 //! * **Windows:** a job object that kills its processes when its last handle is closed
 //!   (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). The first process holds the one handle and never
 //!   closes it, so Windows closes it when the process ends, however it ends, and kills every
-//!   content process that was put in the job.
+//!   content process that is in the job. A child that is made here
+//!   (`windows_create::create`) is in the job from the call that makes it: it is made suspended,
+//!   and one that was put in the job afterwards stayed behind, suspended for good, when the
+//!   first process ended in between (issue #1584).
 //! * **Elsewhere:** nothing yet. On macOS the way would be a pipe that the content process
 //!   watches, which needs a change in the content process's own start-up.
 //!
@@ -147,18 +150,17 @@ pub(crate) fn close_other_descriptors(command: &mut Command) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn close_other_descriptors(_command: &mut Command) {}
 
-/// To be called with the child, as soon as a content process has been started.
+/// The job that ends the content processes when this process ends. `None`: none could be made.
 #[cfg(windows)]
-pub(crate) fn after_spawn(child: &ChildProcess) {
-    use std::os::windows::io::AsRawHandle;
+pub(crate) fn job() -> Option<windows_sys::Win32::Foundation::HANDLE> {
     use std::sync::OnceLock;
 
     use log::warn;
     use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 
     // The job is made when the first content process is. Its handle is kept as a number, so that
-    // it can sit in a static, and it is never closed: closing it is what ends the job.
+    // it can sit in a static, and it is never closed: closing it is what ends the job. The handle
+    // is not inheritable, so no child holds it.
     static JOB: OnceLock<Option<usize>> = OnceLock::new();
 
     let job = JOB.get_or_init(|| match create_kill_on_close_job() {
@@ -168,13 +170,32 @@ pub(crate) fn after_spawn(child: &ChildProcess) {
             None
         },
     });
-    let Some(job) = job else {
+    job.map(|job| job as HANDLE)
+}
+
+/// To be called with the child, as soon as a content process has been started. One that was made
+/// here is in the job already; this is for one that a lockdown started some other way.
+#[cfg(windows)]
+pub(crate) fn after_spawn(child: &ChildProcess) {
+    use std::os::windows::io::AsRawHandle;
+
+    use log::warn;
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, IsProcessInJob};
+
+    let Some(job) = job() else {
         return;
     };
+    let mut inside = 0;
     // SAFETY: both handles are valid: the job is never closed, and `child` owns its process handle
-    // for the length of this call. The job's handle is not inheritable, so no child holds it.
+    // for the length of this call. `inside` is where the answer is written.
     #[allow(unsafe_code)]
-    let assigned = unsafe { AssignProcessToJobObject(*job as HANDLE, child.as_raw_handle()) };
+    let asked = unsafe { IsProcessInJob(child.as_raw_handle(), job, &mut inside) };
+    if asked != 0 && inside != 0 {
+        return;
+    }
+    // SAFETY: the same two handles.
+    #[allow(unsafe_code)]
+    let assigned = unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
     if assigned == 0 {
         warn!(
             "Content process {} will outlive this process: it cannot be put in the job object: {}",

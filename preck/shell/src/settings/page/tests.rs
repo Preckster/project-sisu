@@ -378,6 +378,24 @@ fn the_button_that_shows_what_can_send_something_shows_twenty() {
 }
 
 #[test]
+fn the_keyboard_stays_in_a_list_that_the_window_made_shorter() {
+    let mut profile = fresh();
+    profile.lists.off_sites = vec!["a.example".into(), "b.example".into()];
+    let mut p = at(
+        page(profile, OpenAt::OpenSettings),
+        Stop::Thing("blocking.off_for_sites"),
+    );
+    // "Remove", "Remove", "Remove all": the keyboard is on the last.
+    keys(&mut p, &["Down", "Down"]);
+    let mut lists = p.profile.lists.clone();
+    lists.off_sites.pop();
+    assert!(p.take_window_lists(&lists));
+    assert_eq!(p.inside, p.buttons_of("blocking.off_for_sites").len() - 1);
+    // The same lists again change nothing.
+    assert!(!p.take_window_lists(&lists));
+}
+
+#[test]
 fn a_list_removes_a_row_at_once_and_asks_before_it_removes_all() {
     let mut profile = fresh();
     profile.lists.off_sites = vec!["example.net".into(), "example.org".into()];

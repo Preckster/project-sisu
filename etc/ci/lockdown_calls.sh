@@ -21,8 +21,9 @@
 #
 # With LOCKDOWN_CALLS_ENFORCED=1 the list is enforced, as for a user: the smoke test runs once with
 # --sandbox and once without it (a check that fails in both is not the lockdown's), and the web
-# platform tests run with no logging mode. refused.tsv is then what counts; the tables of the
-# logging modes stay empty or are not written.
+# platform tests run in the mode `files`, which enforces the list and writes the files that were not
+# let be read. refused.tsv is then what counts, calls and files; the tables of the other logging
+# modes stay empty or are not written.
 # Enforced, an empty refused.tsv says something only for a run whose content processes were locked
 # down, so summary.md gives their number for each smoke run and each directory. For each directory
 # it also counts and names the tests that ended with CRASH: a refused call of a thread that blocks
@@ -139,7 +140,7 @@ smoke() {
 }
 
 if [[ ${enforced} ]]; then
-    smoke smoke-sandbox "" --sandbox
+    smoke smoke-sandbox files --sandbox
     smoke smoke-without-sandbox ""
 else
     for mode in unlisted all; do
@@ -161,7 +162,7 @@ if [[ ${LOCKDOWN_CALLS_DIRECTORIES:-} ]]; then
 fi
 logging=unlisted
 if [[ ${enforced} ]]; then
-    logging=
+    logging=files
 fi
 for directory in "${directories[@]}"; do
     left=$((minutes * 60 - ($(date +%s) - start)))
@@ -212,10 +213,22 @@ done
 kill "${sampler}" 2> /dev/null || true
 peaks
 
-{ grep -ahoE 'preck-lockdown: [a-z]+ process [0-9]+: [a-z0-9_]+[( ][^"\\]*' "${work}"/*.log "${work}"/*.wpt-log || true; } |
-    { grep -vE 'open, socket and exec|: that is enough' || true; } |
-    sed -E 's#^preck-lockdown: ([a-z]+) process ([0-9]+): ([a-z0-9_]+).*$#\1\t\3\t\2#' |
-    sort -u | cut -f1,2 | uniq -c | sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#' > "${results}/refused.tsv"
+# refused LOG...: for each kind of process and refusal, the number of processes. A refused call is
+# named by its name alone; a file that was not let be read, which only the first process writes,
+# by its path (in the raw log of the web platform tests with a `\` before each quotation mark),
+# with the numbers of threads made the same.
+refused() {
+    {
+        { grep -ahoE 'preck-lockdown: [a-z]+ process [0-9]+: [a-z0-9_]+[( ][^"\\]*' "$@" || true; } |
+            { grep -vE 'open, socket and exec|: that is enough' || true; } |
+            sed -E 's#^preck-lockdown: ([a-z]+) process ([0-9]+): ([a-z0-9_]+).*$#\1\t\3\t\2#'
+        { grep -ahoE 'preck-lockdown-log: [a-z]+ process [0-9]+: opened a file that is not listed: (\\?"[^"\\]*|a path [a-z ]+)' "$@" || true; } |
+            sed -E 's#^preck-lockdown-log: ([a-z]+) process ([0-9]+): opened a file that is not listed: (\\?")?(.*)$#\1\topen \4\t\2#' |
+            sed -E 's#/task/[0-9]+/#/task/<id>/#'
+    } | sort -u | cut -f1,2 | uniq -c | sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#'
+}
+
+refused "${work}"/*.log "${work}"/*.wpt-log > "${results}/refused.tsv"
 
 for file in peaks.txt smoke-unlisted.tsv refused.tsv wpt-unlisted.tsv; do
     [[ -e ${results}/${file} ]] || continue
