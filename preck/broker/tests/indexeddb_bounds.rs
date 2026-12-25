@@ -154,7 +154,6 @@ fn check_63_very_many_indexeddb_requests_are_each_answered_and_stay_bounded() {
     let before = record.refused();
     // From a thread of its own, as the process is: its send waits once the gate reads no further.
     let sender = thread::spawn({
-        let (threads, origin) = (threads.clone(), origin.clone());
         let commit_errors = Arc::clone(&commit_errors);
         move || {
             for txn in 0..MANY {
