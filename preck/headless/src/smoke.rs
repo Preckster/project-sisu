@@ -1404,19 +1404,20 @@ fn check_frame_navigates_itself(
         problems: Vec::new(),
     };
     let url = server.url(&format!("/self-navigation.html?chain={chain}"));
-    // The history is 2 long at the start: the tab showed `about:blank` before this page.
+    // The history is 1 long at the start: this page took the place of the `about:blank` that the
+    // tab began with (issue #1170).
     let wanted = format!(
-        "frame {}: first: first GET - length 2 events 1; reload: first GET - length 2 events 2; \
-         link: link GET - length 3 events 3; get: form GET - length 4 events 4; post: post POST \
-         q=sent length 5 events 5; location: loc GET - length 6 events 6; away: away GET - length \
-         7 events 7; back: loc GET - length 7 events 8{}.",
+        "frame {}: first: first GET - length 1 events 1; reload: first GET - length 1 events 2; \
+         link: link GET - length 2 events 3; get: form GET - length 3 events 4; post: post POST \
+         q=sent length 4 events 5; location: loc GET - length 5 events 6; away: away GET - length \
+         6 events 7; back: loc GET - length 6 events 8{}.",
         chain.replace(',', " in "),
         // Back loads the page before again (issue #832). Then two loads asked for in a row: the
         // second alone is shown. Then one that the frame has gone Back from before it was
         // answered: only the page gone back to loads, and the next load works.
         if chain == "b" {
-            "; twice: two GET - length 7 events 9; left, loaded loc: loc GET - length 7 events \
-             10; link: link GET - length 7 events 11"
+            "; twice: two GET - length 6 events 9; left, loaded loc: loc GET - length 6 events \
+             10; link: link GET - length 6 events 11"
         } else {
             ""
         }

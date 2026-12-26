@@ -509,6 +509,11 @@ pub struct Preferences {
     /// `session_history_max_length` steps in the past will be discarded. Navigating forward
     /// or backward to that entry will cause the entire page to be reloaded.
     pub session_history_max_length: i64,
+    /// The number of left pages that the histories of all `WebView`s together keep alive. Beyond
+    /// it, the one that was left longest ago is discarded, and loaded again if it is gone back to.
+    /// 8 is what stays inside the memory limit of the process split with ten tabs
+    /// (`docs/measurements/process-split.md`): a page kept there costs about 17 MiB.
+    pub session_history_max_kept_pages: i64,
     /// The background color of shell's viewport. This will be used by OpenGL's `glClearColor`.
     pub shell_background_color_rgba: [f64; 4],
     pub webgl_testing_context_creation_error: bool,
@@ -730,6 +735,7 @@ impl Preferences {
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
             session_history_max_length: 20,
+            session_history_max_kept_pages: 8,
             shell_background_color_rgba: [1.0, 1.0, 1.0, 1.0],
             log_filter: String::new(),
             thread_pool_workers_max: 4,

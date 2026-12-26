@@ -672,6 +672,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::TopLevelHeadParsed |
         M::DiscardDocument { .. } |
         M::DiscardLeftPage |
+        M::LeftScrolledAt(..) |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ReportMemory(_) |
@@ -938,6 +939,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::LogEntry(..) |
         M::DiscardDocument { .. } |
         M::DiscardLeftPage |
+        M::LeftScrolledAt(..) |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
@@ -1241,6 +1243,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ResendForm |
         M::DiscardDocument { .. } |
         M::DiscardLeftPage |
+        M::LeftScrolledAt(..) |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
