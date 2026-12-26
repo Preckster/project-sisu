@@ -106,7 +106,7 @@ inventory! {
     Checked("13, 16") => [SetFinalUrl],
     Checked("13, 61") => [FinishJavaScriptEvaluation],
     Refused("2, 3") => [NewClientStorageConnection],
-    Checked("13") => [RegisterInterest, UnregisterInterest, ChangeRunningAnimationsState, LoadFinished, AbortLoadUrl, Stopped, JointSessionHistoryLength, ActivateDocument, TopLevelHeadParsed, PostRedirectedToGet, ResendForm, DiscardDocument, DiscardLeftPage, FireBeforeUnloadInFrames, PipelineExited, ReportMemory, RespondToScreenshotReadinessRequest, TriggerGarbageCollection, AcquireWakeLock, ReleaseWakeLock, AddTupleToUpgradeInsecureNavigationsSet],
+    Checked("13") => [RegisterInterest, UnregisterInterest, ChangeRunningAnimationsState, LoadFinished, AbortLoadUrl, Stopped, JointSessionHistoryLength, ActivateDocument, TopLevelHeadParsed, PostRedirectedToGet, ResendForm, DiscardDocument, DiscardLeftPage, LeftScrolledAt, FireBeforeUnloadInFrames, PipelineExited, ReportMemory, RespondToScreenshotReadinessRequest, TriggerGarbageCollection, AcquireWakeLock, ReleaseWakeLock, AddTupleToUpgradeInsecureNavigationsSet],
     Checked("13, 33") => [CreateCanvasPaintThread],
     Partly("13", "F35") => [#[cfg(feature = "webgpu")] RequestAdapter, #[cfg(feature = "webgpu")] GetWebGPUChan],
     Checked("13, 17") => [FocusAncestorBrowsingContextsForFocusingSteps, GetTopForBrowsingContext, GetBrowsingContextInfo, GetChildBrowsingContextCount, GetChildBrowsingContextId, GetDocumentOrigin, IsCurrentlyFullyActive, GetDocumentOriginDetails, RemoveIFrame, SetFrameTargetSnapshotParams, IFrameSizes, DiscardTopLevelBrowsingContext],
@@ -242,7 +242,7 @@ inventory! {
 
 inventory! {
     webgl: servo_canvas_traits::webgl::WebGLMsg;
-    Checked("34") => [CreateContext, SetImageKey, ResizeContext, RemoveContext, SwapBuffers],
+    Checked("34") => [CreateContext, SetImageKey, ResizeContext, RemoveContext, RestoreContext, SwapBuffers],
     Checked("the commands, below") => [WebGLCommand],
     Refused("34") => [WebXRCommand, FinishedRenderingToContext, ClearPainterResources, Exit],
 }

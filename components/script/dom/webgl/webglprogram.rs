@@ -283,8 +283,16 @@ impl WebGLProgram {
     /// glLinkProgram
     pub(crate) fn link(&self) -> WebGLResult<()> {
         self.linked.set(false);
-        self.link_generation
-            .set(self.link_generation.get().checked_add(1).unwrap());
+        // Counted from the context's restores up, so that a location from before the last one
+        // fits no program that was made since, whatever its name in GL.
+        let before = u64::from(self.upcast().generation()) << 32;
+        self.link_generation.set(
+            self.link_generation
+                .get()
+                .max(before)
+                .checked_add(1)
+                .unwrap(),
+        );
         *self.active_attribs.borrow_mut() = Box::new([]);
         *self.active_uniforms.borrow_mut() = Box::new([]);
         *self.active_uniform_blocks.borrow_mut() = Box::new([]);

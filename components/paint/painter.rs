@@ -66,7 +66,7 @@ use crate::Paint;
 use crate::drawing::{DrawingWatch, catch_drawing_panic};
 use crate::embedded_pages::EmbeddedPages;
 use crate::font_resources::{KnownFonts, SHARED_FONT_NAMESPACE};
-use crate::paint::{RepaintReason, WebRenderDebugOption, note_loss};
+use crate::paint::{MOST_LOSSES_WITH_WEBGL, RepaintReason, WebRenderDebugOption, note_loss};
 use crate::refresh_driver::{
     AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
 };
@@ -575,9 +575,18 @@ impl Painter {
             .map(|painter| painter.borrow().device_since)
             .min()
             .unwrap_or(now);
-        let too_many = *renewal
-            .too_many_losses
-            .get_or_insert_with(|| note_loss(losses, device_since, now));
+        let too_many = *renewal.too_many_losses.get_or_insert_with(|| {
+            let too_many = note_loss(losses, device_since, now);
+            // Before the renewal, which tells the pages that their contexts are lost.
+            let webgl_is_lost = !painters[0]
+                .borrow()
+                .rendering_context
+                .webgl_outlives_renewal();
+            if webgl_is_lost && losses.len() > MOST_LOSSES_WITH_WEBGL {
+                paint.end_new_webgl_contexts();
+            }
+            too_many
+        });
         let by_processor = too_many || renewal.failed >= RENEWAL_ATTEMPTS;
         let Err(why) = Self::renew(painters, paint, by_processor) else {
             return by_processor;

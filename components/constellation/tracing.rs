@@ -204,6 +204,7 @@ mod from_script {
                 Self::LogEntry(..) => target!("LogEntry"),
                 Self::DiscardDocument { .. } => target!("DiscardDocument"),
                 Self::DiscardLeftPage => target!("DiscardLeftPage"),
+                Self::LeftScrolledAt(..) => target!("LeftScrolledAt"),
                 Self::DiscardTopLevelBrowsingContext => target!("DiscardTopLevelBrowsingContext"),
                 Self::FireBeforeUnloadInFrames => target!("FireBeforeUnloadInFrames"),
                 Self::PipelineExited => target!("PipelineExited"),

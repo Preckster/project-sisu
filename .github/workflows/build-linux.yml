@@ -484,6 +484,20 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-windows --screenshot "$RUNNER_TEMP/preck-shell-check-windows.png" 2>&1 | tee "$log"
           grep -q 'preck-shell: the check passed' "$log"
 
+      # The page tests of a private window (issue #608, docs/design/ux/windows.md): nothing of
+      # its session is in a file or in the output (PV7), and its mark, title and pictures.
+      - name: A private window leaves nothing behind (preck-shell --check-private)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          command -v strace || sudo apt-get install -y --no-install-recommends strace
+          python3 etc/ci/check_private_session.py target/debug/preck-shell
+          python3 etc/ci/check_private_session.py target/debug/preck-shell --multiprocess
+          log="$RUNNER_TEMP/preck-shell-private-look.log"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-private-look --size 600x700 --screenshot "$RUNNER_TEMP/preck-shell-check-windows-look.png" 2>&1 | tee "$log"
+          grep -q 'preck-shell: the check passed' "$log"
+
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
       # it into the folder it was given, the button appears, Enter on the button opens the panel

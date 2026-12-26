@@ -85,7 +85,7 @@ impl App {
             },
             Pressed::Copy(text) => {
                 self.tabs.active_mut().notice = Some(strings::LIST_COPIED.to_owned());
-                iced::clipboard::write(text)
+                self.copy(text)
             },
         };
         Task::batch([moved, task])

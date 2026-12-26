@@ -16,6 +16,7 @@ use super::events::subscription;
 use super::*;
 
 mod check;
+mod private_check;
 mod tabs_check;
 
 /// A message, and whom it is for.
@@ -45,10 +46,12 @@ pub(super) struct Windows {
     check: Option<check::Run>,
     /// The page test of the tabs of last time with two windows.
     tabs_check: Option<tabs_check::Run>,
+    /// The page test of a private window.
+    private_check: Option<private_check::Run>,
 }
 
-/// How a window is opened, at `size` logical pixels.
-fn settings(options: &Options) -> window::Settings {
+/// How a window of this `kind` is opened, at the size that `options` give.
+fn settings(options: &Options, kind: WindowKind) -> window::Settings {
     let (width, height) = options.size;
     window::Settings {
         size: Size::new(width as f32, height as f32),
@@ -58,6 +61,8 @@ fn settings(options: &Options) -> window::Settings {
         visible: !bridge::HIDE_UNTIL_INSTALLED,
         // The window draws its own title bar unless the system's is asked for.
         decorations: options.system_title_bar || !OWN_TITLE_BAR,
+        // The system's own close must ask too, before a private download is cancelled (PV5).
+        exit_on_close_request: !kind.is_private(),
         ..window::Settings::default()
     }
 }
@@ -81,7 +86,7 @@ pub(super) fn run(options: Options) -> iced::Result {
 
 impl Windows {
     fn boot(mut options: Options) -> (Windows, Task<Routed>) {
-        let settings = settings(&options);
+        let settings = settings(&options, WindowKind::Ordinary);
         // The pictures of the page test are its own, not those of a run for one picture.
         let check = options
             .check_windows
@@ -93,6 +98,10 @@ impl Windows {
                 .inspect_err(|why| eprintln!("preck-shell: the check failed: {why}"))
                 .ok()
         });
+        let private_check = options
+            .check_private
+            .clone()
+            .map(|which| private_check::Run::start(which, options.screenshot.take()));
         let (mut app, started) = App::boot(options);
         if tabs_check.as_ref().is_some_and(tabs_check::Run::is_first) {
             let profile = crate::settings::profile::change(
@@ -117,6 +126,7 @@ impl Windows {
             ended: false,
             check,
             tabs_check,
+            private_check,
         };
         let mut tasks = vec![when_open(id, opened, started)];
         // The other windows of last time (rule WN8), each after the one before it.
@@ -148,7 +158,7 @@ impl Windows {
 
     /// Whether a page test of several windows runs.
     pub(super) fn checks(&self) -> bool {
-        self.check.is_some() || self.tabs_check.is_some()
+        self.check.is_some() || self.tabs_check.is_some() || self.private_check.is_some()
     }
 
     fn title(&self, id: window::Id) -> String {
@@ -184,9 +194,13 @@ impl Windows {
             Routed::Every(message) => self.every(&message),
             Routed::Closed(id) => self.closed(id),
             Routed::Check if self.tabs_check.is_some() => self.tabs_check_step(),
+            Routed::Check if self.private_check.is_some() => self.private_check_step(),
             Routed::Check => self.check_step(),
             Routed::Picture(picture) if self.tabs_check.is_some() => {
                 self.tabs_check_picture(&picture)
+            },
+            Routed::Picture(picture) if self.private_check.is_some() => {
+                self.private_check_picture(&picture)
             },
             Routed::Picture(picture) => self.check_picture(&picture),
         }
@@ -234,22 +248,28 @@ impl Windows {
         )
     }
 
-    /// Opens the window that a command "New window" asked for (rule WN1).
+    /// Opens the window that a command "New window" or "New private window" asked for (rules
+    /// WN1 and WN9).
     fn open_asked(&mut self) -> Task<Routed> {
-        let Some(asked) = self
+        let Some((at, kind)) = self
             .open
-            .iter_mut()
-            .find_map(|(_, app)| std::mem::take(&mut app.wants_window).then_some(app))
+            .iter()
+            .enumerate()
+            .find_map(|(at, (_, app))| Some((at, app.wants_window?)))
         else {
             return Task::none();
         };
-        let (app, started) = asked.another();
+        // One window, also when several windows heard what asked for it.
+        for (_, app) in &mut self.open {
+            app.wants_window = None;
+        }
+        let (app, started) = self.open[at].1.another(kind);
         self.add(app, started)
     }
 
     /// Opens a window for `app`, which then does what it `started` with.
     fn add(&mut self, mut app: App, started: Task<Message>) -> Task<Routed> {
-        let (id, opened) = window::open(settings(&app.options));
+        let (id, opened) = window::open(settings(&app.options, app.kind));
         app.access.window = Some(id);
         self.open.push((id, app));
         self.front = id;
@@ -446,6 +466,15 @@ mod tests {
         assert_eq!(focused, [true, false]);
     }
 
+    /// The system's close of a private window is heard, so that it can ask (rule PV5); that of
+    /// an ordinary one closes it.
+    #[test]
+    fn a_private_window_does_not_close_by_itself() {
+        let options = Options::default();
+        assert!(settings(&options, WindowKind::Ordinary).exit_on_close_request);
+        assert!(!settings(&options, WindowKind::Private).exit_on_close_request);
+    }
+
     /// The window whose tabs were written last is closed: those of the window that is left are
     /// written at once, without a message to it.
     #[test]
@@ -484,6 +513,7 @@ mod tests {
             ended: false,
             check: None,
             tabs_check: None,
+            private_check: None,
         };
         let written = || {
             let store = crate::settings::store::Store::new(folder.path());

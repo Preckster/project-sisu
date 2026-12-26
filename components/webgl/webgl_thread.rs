@@ -8,6 +8,7 @@ use std::collections::hash_map::Entry;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::{slice, thread};
@@ -405,6 +406,12 @@ pub(crate) struct WebGLThread {
     contexts: FxHashMap<WebGLContextId, GLContextData>,
     /// Cached information for WebGLContexts.
     cached_context_info: FxHashMap<WebGLContextId, WebGLContextInfo>,
+    /// The contexts whose graphics device is lost and that the page has not removed: what it
+    /// takes to make each anew.
+    lost_contexts: FxHashMap<WebGLContextId, LostContext>,
+    /// Set by the painters once losses come back too often: no context is made or restored
+    /// for the rest of the run.
+    no_more_contexts: Arc<AtomicBool>,
     /// Current bound context.
     bound_context_id: Option<WebGLContextId>,
     /// A [`WebRenderExternalImageIdManager`] used to generate new [`ExternalImageId`]s for our
@@ -429,6 +436,15 @@ pub(crate) struct WebGLThread {
     pub webxr_bridge: Option<WebXRBridge>,
 }
 
+/// What is kept of a context that is lost, beside its [`WebGLContextInfo`].
+struct LostContext {
+    webview_id: WebViewId,
+    webgl_version: WebGLVersion,
+    attributes: GLContextAttributes,
+    /// The last size asked for while it was lost.
+    resized_to: Option<Size2D<u32>>,
+}
+
 /// What the thread has received.
 enum Received {
     Message(RoutedReceiverReceiveResult<WebGLMsg>),
@@ -444,12 +460,15 @@ pub(crate) struct WebGLThreadInit {
     pub webrender_swap_chains: SwapChains<WebGLContextId, Device>,
     pub painter_surfman_details_map: PainterSurfmanDetailsMap,
     pub busy_webgl_context_map: WebGLContextBusyMap,
+    pub no_more_contexts: Arc<AtomicBool>,
     #[cfg(feature = "webxr")]
     pub webxr_init: WebXRBridgeInit,
 }
 
 // A size at which it should be safe to create GL contexts
 const SAFE_VIEWPORT_DIMS: [u32; 2] = [1024, 1024];
+
+const TOO_MANY_LOSSES: &str = "the graphics device has been lost too often";
 
 /// How many messages wait for the thread at the most (the rest wait in the kernel's buffer of
 /// the channel, which costs this process nothing; see `GenericReceiver::route_bounded`).
@@ -466,6 +485,7 @@ impl WebGLThread {
             webrender_swap_chains,
             painter_surfman_details_map,
             busy_webgl_context_map,
+            no_more_contexts,
             #[cfg(feature = "webxr")]
             webxr_init,
         }: WebGLThreadInit,
@@ -475,6 +495,8 @@ impl WebGLThread {
             paint_api,
             contexts: Default::default(),
             cached_context_info: Default::default(),
+            lost_contexts: Default::default(),
+            no_more_contexts,
             bound_context_id: None,
             external_image_id_manager: external_images,
             sender,
@@ -687,14 +709,16 @@ impl WebGLThread {
         trace!("processing {:?}", msg);
         match msg {
             WebGLMsg::CreateContext(webview_id, version, size, attributes, result_sender) => {
-                let result = self.create_webgl_context(webview_id, version, size, attributes);
+                let result = if self.no_more_contexts.load(Ordering::Relaxed) {
+                    Err(TOO_MANY_LOSSES.to_owned())
+                } else {
+                    self.create_webgl_context(None, webview_id, version, size, attributes)
+                };
 
                 result_sender.send_or_warn(result.map(|(id, limits, size)| {
                     let data = self
                         .make_current_if_needed(id)
                         .expect("WebGLContext not found");
-
-                    Self::ensure_point_sprite_and_program_point_size_enabled(data);
 
                     let glsl_version = Self::get_glsl_version(&data.gl);
                     let api_type = if data.gl.version().is_embedded {
@@ -717,6 +741,9 @@ impl WebGLThread {
             },
             WebGLMsg::ResizeContext(ctx_id, size, sender, size_returner) => {
                 let _ = sender.send(self.resize_webgl_context(ctx_id, size, size_returner));
+            },
+            WebGLMsg::RestoreContext(ctx_id, sender) => {
+                sender.send_or_warn(self.restore_webgl_context(ctx_id));
             },
             WebGLMsg::RemoveContext(ctx_id) => {
                 // Nobody sees what would still be drawn.
@@ -769,8 +796,8 @@ impl WebGLThread {
     }
 
     /// The graphics device under the contexts of this painter is lost. They go, and what is
-    /// known of their pictures stays until the page removes them: a command for one of them is
-    /// dropped, with the sender of its answer.
+    /// known of their pictures stays until the page removes or restores them: a command for
+    /// one of them is dropped, with the sender of its answer.
     fn lose_contexts(
         &mut self,
         painter_id: PainterId,
@@ -785,7 +812,18 @@ impl WebGLThread {
         for (_, context_id) in &lost {
             let held = self.waiting.stop_waiting(*context_id);
             self.bound_context_id = None;
+            let mut marked_for_deletion = false;
             if let Some(mut data) = self.contexts.remove(context_id) {
+                marked_for_deletion = data.marked_for_deletion;
+                self.lost_contexts.insert(
+                    *context_id,
+                    LostContext {
+                        webview_id: data.webview_id,
+                        webgl_version: data.state.webgl_version,
+                        attributes: data.attributes,
+                        resized_to: None,
+                    },
+                );
                 // Nothing may be deleted in another context.
                 if data.device.make_context_current(&data.ctx).is_err() {
                     let _ = data.device.make_no_context_current();
@@ -803,6 +841,10 @@ impl WebGLThread {
             // What waited for a shader: a swap among it still has to be answered.
             if let Some(GoesOn { queue, .. }) = held {
                 self.go_on(*context_id, queue, webgl_chan);
+            }
+            // The page had removed it, and it waited for WebRender.
+            if marked_for_deletion {
+                self.remove_webgl_context(*context_id);
             }
         }
         lost.into_iter()
@@ -907,9 +949,41 @@ impl WebGLThread {
         }
     }
 
-    /// Creates a new WebGLContext
+    /// Makes a lost context anew. It has the id, size and attributes that it had, so it keeps
+    /// its image in WebRender; all of its GL state is that of a new context.
+    fn restore_webgl_context(&mut self, context_id: WebGLContextId) -> Result<(), String> {
+        if self.no_more_contexts.load(Ordering::Relaxed) {
+            return Err(TOO_MANY_LOSSES.to_owned());
+        }
+        let Some(lost) = self.lost_contexts.get(&context_id) else {
+            return Err("the context is not lost".to_owned());
+        };
+        let (webview_id, webgl_version, attributes, resized_to) = (
+            lost.webview_id,
+            lost.webgl_version,
+            lost.attributes,
+            lost.resized_to,
+        );
+        let Some(info) = self.cached_context_info.get(&context_id) else {
+            return Err("the context is gone".to_owned());
+        };
+        let (size, alpha) = (resized_to.unwrap_or(info.size.to_u32()), info.alpha);
+        let (_, _, size) = self.create_webgl_context(
+            Some(context_id),
+            webview_id,
+            webgl_version,
+            size,
+            attributes,
+        )?;
+        self.lost_contexts.remove(&context_id);
+        self.update_webrender_image_for_context(context_id, size.to_i32(), alpha, None);
+        Ok(())
+    }
+
+    /// Creates a new WebGLContext, or the GL context of `restored` again.
     fn create_webgl_context(
         &mut self,
+        restored: Option<WebGLContextId>,
         webview_id: WebViewId,
         webgl_version: WebGLVersion,
         requested_size: Size2D<u32>,
@@ -982,11 +1056,13 @@ impl WebGLThread {
             .make_context_current(&ctx)
             .map_err(|err| format!("Failed to make new context current: {:?}", err))?;
 
-        let context_id = WebGLContextId(
-            self.external_image_id_manager
-                .next_id(WebRenderImageHandlerType::WebGl)
-                .0,
-        );
+        let context_id = restored.unwrap_or_else(|| {
+            WebGLContextId(
+                self.external_image_id_manager
+                    .next_id(WebRenderImageHandlerType::WebGl)
+                    .0,
+            )
+        });
 
         self.webrender_swap_chains
             .create_attached_swap_chain(context_id, &*device, &mut ctx, surface_access)
@@ -1112,15 +1188,23 @@ impl WebGLThread {
             },
         );
 
+        let image_key = self
+            .cached_context_info
+            .get(&context_id)
+            .and_then(|info| info.image_key);
         self.cached_context_info.insert(
             context_id,
             WebGLContextInfo {
-                image_key: None,
+                image_key,
                 size: size.to_i32(),
                 alpha: has_alpha,
                 image_buffer_kind,
             },
         );
+
+        if let Some(data) = self.make_current_if_needed(context_id) {
+            Self::ensure_point_sprite_and_program_point_size_enabled(data);
+        }
 
         Ok((context_id, limits, size))
     }
@@ -1135,6 +1219,10 @@ impl WebGLThread {
         self.make_current_if_needed(context_id);
 
         let Some(data) = self.contexts.get_mut(&context_id) else {
+            // The process's record has this size from now on, so a restore has to use it.
+            if let Some(lost) = self.lost_contexts.get_mut(&context_id) {
+                lost.resized_to = Some(requested_size);
+            }
             return Err("Missing WebGL context!".into());
         };
 
@@ -1197,7 +1285,10 @@ impl WebGLThread {
             let entry = busy_webgl_context_map.entry(context_id);
             match entry {
                 Entry::Vacant(..) => {},
-                Entry::Occupied(occupied_entry) if *occupied_entry.get() > 0 => {
+                // A lost context has no surface that could be waited for.
+                Entry::Occupied(occupied_entry)
+                    if *occupied_entry.get() > 0 && self.contexts.contains_key(&context_id) =>
+                {
                     // WebRender is in the process of rendering this WebGL context, so wait until it
                     // finishes in order to release it.
                     if let Some(context_data) = self.contexts.get_mut(&context_id) {
@@ -1210,6 +1301,8 @@ impl WebGLThread {
                 },
             }
         }
+
+        self.lost_contexts.remove(&context_id);
 
         // Release webrender image keys.
         if let Some(image_key) = self
@@ -5530,6 +5623,8 @@ mod tests {
             painters,
         );
         let threads = comm.webgl_threads;
+        let busy = comm.busy_webgl_context_map;
+        let no_more_contexts = comm.no_more_contexts;
         let send = |msg| threads.0.send(msg).expect("the thread is there");
 
         let create = || {
@@ -5593,6 +5688,77 @@ mod tests {
         ));
         let (pixels, _) = receiver.recv().expect("the thread answers");
         assert_eq!(&pixels[..], &[255, 0, 0, 255]);
+
+        let restore = |id| {
+            let (sender, receiver) = channel().expect("a channel");
+            send(WebGLMsg::RestoreContext(id, sender));
+            receiver.recv().expect("the thread answers")
+        };
+        assert!(restore(new).is_err(), "a context that is not lost");
+        // A resize while lost is what the context is restored at.
+        let (sender, receiver) = channel().expect("a channel");
+        let (size_sender, _size_receiver) = channel().expect("a channel");
+        send(WebGLMsg::ResizeContext(
+            lost,
+            Size2D::new(2, 3),
+            sender,
+            size_sender,
+        ));
+        assert!(
+            receiver.recv().expect("the thread answers").is_err(),
+            "lost"
+        );
+        assert_eq!(restore(lost), Ok(()));
+        assert!(restore(lost).is_err(), "restored already");
+        let (sender, receiver) = channel().expect("a channel");
+        send(WebGLMsg::WebGLCommand(
+            lost,
+            WebGLCommand::GetParameterInt4(
+                servo_canvas_traits::webgl::ParameterInt4::Viewport,
+                sender,
+            ),
+            WebGLCommandBacktrace {},
+        ));
+        assert_eq!(receiver.recv().expect("the thread answers"), [0, 0, 2, 3]);
+
+        // Contexts that WebRender holds a picture of when they are lost: one that the page
+        // removed before the loss, and one that it removes after.
+        let removed_before = create();
+        let removed_after = create();
+        busy.write().insert(removed_before, 1);
+        busy.write().insert(removed_after, 1);
+        send(WebGLMsg::RemoveContext(removed_before));
+        let (sender, receiver) = channel().expect("a channel");
+        send(WebGLMsg::ClearPainterResources(
+            TEST_PAINTER_ID,
+            true,
+            sender,
+        ));
+        receiver.recv().expect("the thread answers");
+        send(WebGLMsg::RemoveContext(removed_after));
+        assert!(restore(removed_before).is_err(), "removed before the loss");
+        assert!(restore(removed_after).is_err(), "removed after the loss");
+        assert!(!busy.read().contains_key(&removed_before));
+        assert!(!busy.read().contains_key(&removed_after));
+
+        no_more_contexts.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(restore(lost).is_err(), "too many losses");
+        let (sender, receiver) = channel().expect("a channel");
+        send(WebGLMsg::CreateContext(
+            TEST_WEBVIEW_ID,
+            WebGLVersion::WebGL1,
+            Size2D::new(4, 4),
+            GLContextAttributes {
+                alpha: true,
+                depth: false,
+                stencil: false,
+                antialias: false,
+                premultiplied_alpha: true,
+                preserve_drawing_buffer: false,
+            },
+            sender,
+        ));
+        assert!(receiver.recv().expect("the thread answers").is_err());
 
         send(WebGLMsg::Exit);
         comm.join_handle.join().expect("the thread ends well");

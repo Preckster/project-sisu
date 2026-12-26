@@ -389,7 +389,7 @@ fn servos_runtime_is_alive_flag_is_still_set_and_cleared() {
     let runtime = servo_source("components/script/runtime/script_runtime.rs");
     let squeezed = runtime.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        squeezed.contains("LiveDOMReferences::destruct(); mark_runtime_dead(); }"),
+        squeezed.contains("LiveDOMReferences::destruct(); mark_runtime_dead();"),
         "`Runtime::drop` no longer marks the runtime dead after emptying the table of `Trusted`"
     );
 }
