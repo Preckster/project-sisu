@@ -58,7 +58,11 @@ const MOST_AHEAD_OF_THE_WINDOW: usize = UNTAKEN_BYTES_PER_GATE / EACH + 4;
 fn several_processes() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        descriptor_limit::raise();
+        // As high as it goes (#1851): a descriptor that waits in a socket counts for the whole
+        // user, and Linux refuses to send one (`ETOOMANYREFS`) when that count is above the
+        // sender's own limit. These tests leave hundreds waiting, so several runs of them at
+        // once pass the engine's 8,192.
+        descriptor_limit::raise_to(libc::rlim_t::MAX);
         opts::initialize_options(Opts {
             multiprocess: true,
             ..Opts::default()
@@ -103,7 +107,8 @@ fn flood<T>(
     for _ in 0..messages {
         waiting
             .recv_timeout(Duration::from_secs(30))
-            .expect("the next message")
+            // "Disconnected": a send failed on the way, as it does at that limit.
+            .expect("the next message (is the user's limit on descriptors in flight used up?)")
             .expect("a message that reads");
     }
     sender.join().expect("the sender");
