@@ -377,7 +377,7 @@ With nothing removed: default 15 passed, `--single-process` 7 passed, `--sandbox
 
 What a content process can send to the first process is what it holds the sending ends of (`InitialScriptState` in `components/shared/script/lib.rs`). **Checked** means that a rule above looks at the message and refuses it in some case; **by address** or **by origin** says what it looks at. **No** means that the message is passed on as it was before, which is the gap that is left.
 
-### 5.1 The network: `CoreResourceMsg` (38 messages), through the gate of `resource`
+### 5.1 The network: `CoreResourceMsg` (40 messages), through the gate of `resource`
 
 | Message | Checked | By |
 | --- | --- | --- |
