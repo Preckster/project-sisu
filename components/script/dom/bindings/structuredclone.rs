@@ -884,7 +884,8 @@ struct BoaWriter {
 }
 
 #[cfg(feature = "boa")]
-impl js::structured_clone::Host for BoaWriter {
+// SAFETY: `read` and `receive` never return a pointer.
+unsafe impl js::structured_clone::Host for BoaWriter {
     fn write(
         &mut self,
         _cx: &mut JSContext,
@@ -957,7 +958,9 @@ struct BoaReader<'a, 'b> {
 }
 
 #[cfg(feature = "boa")]
-impl js::structured_clone::Host for BoaReader<'_, '_> {
+// SAFETY: `read` returns no pointer. What `receive` returns is the reflector of the object that it has just made
+// and rooted, and nothing after the drop of that root allocates on the script heap.
+unsafe impl js::structured_clone::Host for BoaReader<'_, '_> {
     fn write(
         &mut self,
         _cx: &mut JSContext,

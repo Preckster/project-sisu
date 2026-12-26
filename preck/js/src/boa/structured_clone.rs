@@ -140,9 +140,16 @@ pub struct HostObject {
 
 /// The objects of the embedder. Both methods are called in the current realm; one that returns
 /// [`CloneError::Thrown`] has set the pending exception.
-pub trait Host {
+///
+/// # Safety
+///
+/// The reader makes a handle of its own from the pointer that [`Host::read`] and [`Host::receive`] return. An
+/// implementation promises for each `Ok` pointer of those two: it is a live object of this thread's heap (the
+/// address of a `JsObject`, or of a wrapper of `js::dom`), and nothing that may collect runs between the drop of
+/// its last root and the return.
+pub unsafe trait Host {
     /// Stores what `object` holds, which is none of the language's types. `None`: it is not the embedder's either.
-    /// It must not allocate on the script heap before it has rooted `object`.
+    /// The writer keeps `object` alive during the call.
     fn write(
         &mut self,
         cx: &mut JSContext,
@@ -182,7 +189,8 @@ pub trait Host {
 /// An embedder without objects of its own.
 pub struct NoHost;
 
-impl Host for NoHost {
+// SAFETY: `read` and `receive` never return a pointer.
+unsafe impl Host for NoHost {
     fn write(
         &mut self,
         _cx: &mut JSContext,
@@ -750,7 +758,7 @@ impl<'a> Reader<'a, '_> {
     /// Numbers an object that the embedder has just made.
     fn host_made(&mut self, object: *mut JSObject) -> Result<JsObject, Stop> {
         let object = std::ptr::NonNull::new(object).ok_or(CORRUPT)?;
-        // SAFETY: the embedder has just made it, and nothing has allocated since.
+        // SAFETY: the contract of `Host`: it is live, and nothing has collected since its last root was dropped.
         let object = unsafe { object_from_raw(object) };
         Ok(self.number(object))
     }
@@ -1380,7 +1388,8 @@ mod tests {
         read: u32,
     }
 
-    impl Host for Ids {
+    // SAFETY: `read` and `receive` hold the object's only root until they return.
+    unsafe impl Host for Ids {
         fn write(
             &mut self,
             cx: &mut JSContext,
@@ -1406,6 +1415,8 @@ mod tests {
             let object = ObjectInitializer::new(&mut cx.state().ctx)
                 .property(js_string!("read"), object.index, Attribute::all())
                 .build();
+            // What may collect is fine for as long as the object is rooted: under `gc-stress` this collects.
+            ObjectInitializer::new(&mut cx.state().ctx).build();
             Ok(object_to_raw(&object))
         }
 
