@@ -278,6 +278,15 @@ impl SharedWorkerThread {
                     events,
                     control: thread_control.clone(),
                 };
+                // Boa: the runtime and every root of the worker's global are in the function
+                // below, so the heap is freed when it is left, also by a panic, and before
+                // `_finished` says that the thread has ended.
+                // SAFETY: declared before all that holds a handle to the thread's heap, and
+                // nothing that stays on the thread after its body holds one.
+                #[cfg(not(feature = "spidermonkey"))]
+                #[expect(unsafe_code)]
+                let _shut_down_heap =
+                    unsafe { crate::dom::workerglobalscope::ShutDownWorkerHeapOnDrop::new() };
                 SharedWorkerGlobalScope::run_shared_worker_scope(
                     start,
                     thread_sender,
@@ -291,14 +300,6 @@ impl SharedWorkerThread {
                     #[cfg(feature = "devtools")]
                     devtools_receiver,
                 );
-                // Boa: the runtime and every root of the worker's global were in the function
-                // above, so the heap can be freed here, and the count of what was left is true.
-                // SAFETY: the thread is at its end, and the worker's global is gone.
-                #[cfg(not(feature = "spidermonkey"))]
-                #[expect(unsafe_code)]
-                unsafe {
-                    crate::dom::workerglobalscope::shut_down_worker_heap()
-                };
             })?;
         Ok(Self {
             control,

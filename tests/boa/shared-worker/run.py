@@ -20,6 +20,8 @@ names of the threads of the program and of the processes it started (a shared wo
 4. The only page of a worker in an endless loop is closed: its thread is gone.
 5. A hundred shared workers, half of which close themselves and half of which end with their page: no thread of theirs
    is left, and each of them says that no DOM object of its heap was left (a debug build's count).
+6. A shared worker whose thread panics: its thread is gone, the program goes on and starts another shared worker.
+   That worker too says that no DOM object was left, although the panic came out of its running script.
 """
 
 import collections
@@ -39,8 +41,9 @@ END_LIMIT = 10.0
 # The seconds for which the workers of a page that is still open must stay.
 STAY = 2.0
 MANY = 100
-# Every worker that the program starts: two shared by name, the endless one and the many.
-STARTED = 3 + MANY
+# Every worker that the program starts: two shared by name, the endless one, the many, the one that panics and the
+# one after it.
+STARTED = 3 + MANY + 2
 
 # A page does what the test's server tells it to, one command after the other, and says that it has.
 PAGE = """<!doctype html>
@@ -83,6 +86,7 @@ onconnect = event => {
 FILES = {
     "/shared.js": ("text/javascript", SHARED),
     "/endless.js": ("text/javascript", 'importScripts("/said/looping"); for (;;) {}'),
+    "/panics.js": ("text/javascript", 'importScripts("/said/panicking"); ServoTestUtils.panic();'),
     "/many.js": (
         "text/javascript",
         "onconnect = e => { e.ports[0].postMessage(name); if (name.endsWith('closes')) close(); };",
@@ -234,6 +238,16 @@ def check(program: subprocess.Popen[bytes]) -> None:
     close_page("d")
     threads(0, "after the page of the many was closed", 60)
 
+    open_page("e")
+    tell("e", "connect('/panics.js', 'panics')")
+    heard("panicking")
+    threads(0, "after the worker panicked, while its page is open")
+    tell("e", "connect('/many.js', 'after stays')")
+    heard("e heard after stays")
+    threads(1, "for the worker after the panic")
+    close_page("e")
+    threads(0, "after the page of the worker after the panic was closed")
+
 
 def heaps(output: str) -> str:
     """What is wrong with what the workers said about their heaps as they ended, or an empty text."""
@@ -252,7 +266,13 @@ def main() -> int:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryFile("w+b") as log:
         program = subprocess.Popen(
-            [sys.argv[1], "--headless", *sys.argv[2:], f"http://127.0.0.1:{server.server_port}/?first"],
+            [
+                sys.argv[1],
+                "--headless",
+                "--pref=dom_servo_helpers_enabled",
+                *sys.argv[2:],
+                f"http://127.0.0.1:{server.server_port}/?first",
+            ],
             env={**os.environ, "RUST_LOG": "error,worker_teardown=debug"},
             stdout=log,
             stderr=subprocess.STDOUT,
