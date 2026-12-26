@@ -29,7 +29,10 @@ use embedder_traits::resources::ResourceBytes;
 use layout::LayoutFactoryImpl;
 use net::image_cache::ImageCacheFactoryImpl;
 use pixels::DefaultImageCodec;
-use script::test::real_window::{RealWindow, Target, Thread, with_a_script_thread, with_a_window};
+use script::test::real_window::{
+    RealWindow, Target, Thread, enable_offscreen_canvas, let_an_open_pipe_keep_the_page,
+    with_a_script_thread, with_a_window,
+};
 
 /// Runs `test` in a real `Window` for `about:blank` (see the module's documentation).
 fn in_a_window(test: impl FnOnce(&mut RealWindow) + Send + 'static) {
@@ -793,6 +796,7 @@ fn a_value_of_the_language_is_cloned() {
 /// A transferred buffer and port arrive, and the sender's are detached (issue #916).
 #[test]
 fn an_object_is_transferred() {
+    enable_offscreen_canvas();
     in_a_window(|page| {
         page.check(
             "
@@ -823,6 +827,100 @@ fn an_object_is_transferred() {
             catch (error) { return error.name === 'DataCloneError' && buffer.byteLength === 1; }
             ",
         );
+        page.check(
+            "
+            const canvas = new OffscreenCanvas(3, 2);
+            const copy = structuredClone(canvas, { transfer: [canvas] });
+            return copy instanceof OffscreenCanvas && copy !== canvas && copy.width === 3 && copy.height === 2 &&
+                canvas.width === 0 && canvas.height === 0;
+            ",
+        );
+    });
+}
+
+/// A transferred `ImageBitmap` is detached. A task resolves the promise that makes one, so this test has a script
+/// thread.
+#[test]
+fn an_image_bitmap_is_transferred() {
+    in_a_thread(|thread| {
+        let page = thread.load_about_blank();
+        thread.with_window(page, |window| {
+            window
+                .evaluate_on_global(
+                    "createImageBitmap(new ImageData(3, 2)).then(bitmap => { globalThis.bitmap = bitmap; });",
+                )
+                .expect("the script runs");
+        });
+        thread.run_tasks();
+        thread.with_window(page, |window| {
+            window.check(
+                "
+                const copy = structuredClone(bitmap, { transfer: [bitmap] });
+                return copy instanceof ImageBitmap && copy !== bitmap && copy.width === 3 && copy.height === 2 &&
+                    bitmap.width === 0;
+                ",
+            );
+        });
+    });
+}
+
+/// A transferred stream is locked, and a locked one is not transferred.
+#[test]
+fn a_stream_is_transferred() {
+    in_a_window(|page| {
+        // A transferred stream is piped to its copy through two ports, and the pipe is still open at the end.
+        let_an_open_pipe_keep_the_page();
+        page.check(
+            "
+            const stream = new ReadableStream();
+            const copy = structuredClone(stream, { transfer: [stream] });
+            return copy instanceof ReadableStream && copy !== stream && stream.locked && !copy.locked;
+            ",
+        );
+        page.check(
+            "
+            const stream = new WritableStream();
+            const copy = structuredClone(stream, { transfer: [stream] });
+            return copy instanceof WritableStream && copy !== stream && stream.locked && !copy.locked;
+            ",
+        );
+        page.check(
+            "
+            const stream = new TransformStream();
+            const copy = structuredClone(stream, { transfer: [stream] });
+            return copy instanceof TransformStream && copy !== stream && stream.readable.locked &&
+                stream.writable.locked && !copy.readable.locked && !copy.writable.locked;
+            ",
+        );
+        page.check(
+            "
+            const stream = new ReadableStream();
+            stream.getReader();
+            try { structuredClone(stream, { transfer: [stream] }); }
+            catch (error) { return error.name === 'DataCloneError'; }
+            ",
+        );
+    });
+}
+
+/// The bytes of a transferred object are not trusted: its interface and its numbers have to name one that the message
+/// carries, once.
+#[test]
+fn a_transferred_object_that_the_bytes_name_wrongly_is_not_received() {
+    // The numbers of `StructuredCloneTags`.
+    const PORT: u32 = 0xFFFF_8004;
+    const BITMAP: u32 = 0xFFFF_800C;
+    in_a_window(|page| {
+        assert!(page.reads_a_transferred_port(&[PORT], |index| index));
+        // No transferable interface.
+        assert!(!page.reads_a_transferred_port(&[7], |index| index));
+        // No index, and one that the message does not carry.
+        assert!(!page.reads_a_transferred_port(&[PORT], |_| 0));
+        assert!(!page.reads_a_transferred_port(&[PORT], |index| index + 1));
+        // The same object twice.
+        assert!(!page.reads_a_transferred_port(&[PORT, PORT], |index| index));
+        // A port's numbers for another interface.
+        assert!(!page.reads_a_transferred_port(&[BITMAP], |index| index));
     });
 }
 

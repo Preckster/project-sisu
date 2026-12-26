@@ -138,7 +138,7 @@ pub struct HostObject {
     pub index: u32,
 }
 
-/// The objects of the embedder. Both methods are called in the current realm; one that returns
+/// The objects of the embedder. The methods are called in the current realm; one that returns
 /// [`CloneError::Thrown`] has set the pending exception.
 ///
 /// # Safety
@@ -1760,6 +1760,23 @@ mod tests {
                 &[22, 9, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0],
                 "c.read === 7",
             );
+            // Two transferred objects, a buffer of one byte and a host's: a count and the two, before the value.
+            let context = &mut new_context();
+            let transfer = list(context, "[new ArrayBuffer(1), { id: 3 }]");
+            let value = JsValue::from(transfer[1].clone());
+            let expected = message(&[
+                23, 2, 0, 0, 0, 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 22, 9, 0, 0, 0, 1, 0, 0, 0, 3, 0,
+                0, 0, 7, 1, 0, 0, 0,
+            ]);
+            let bytes = serialize_with_transfer(&value, &transfer, context, &mut Ids::default())
+                .unwrap_or_else(|_| panic!("not written"));
+            assert_eq!(bytes, expected);
+            let copy = deserialize(&expected, context, &mut Ids::default())
+                .unwrap_or_else(|_| panic!("not read"));
+            context
+                .register_global_property(js_string!("c"), copy, Attribute::all())
+                .unwrap();
+            assert!(eval(context, "c.received === 3").to_boolean());
         });
     }
 
@@ -1818,6 +1835,36 @@ mod tests {
                     ]
                     .concat(),
                 ),
+                // A transfer list: a count that the input does not have, or one too high.
+                message(&[tag::TRANSFER, 0xFF, 0xFF, 0xFF, 0xFF]),
+                message(
+                    &[
+                        &[tag::TRANSFER, 2, 0, 0, 0, tag::ARRAY_BUFFER, 0][..],
+                        &[0; 8],
+                    ]
+                    .concat(),
+                ),
+                // What is never transferred, and a host's object for a host that has none.
+                message(&[tag::TRANSFER, 1, 0, 0, 0, tag::OBJECT, tag::NULL]),
+                message(
+                    &[
+                        &[tag::TRANSFER, 1, 0, 0, 0, tag::HOST][..],
+                        &[0; 12],
+                        &[tag::NULL],
+                    ]
+                    .concat(),
+                ),
+                // A list inside the value.
+                message(&[tag::SET, 1, 0, 0, 0, tag::TRANSFER, 0, 0, 0, 0]),
+                // A number past the transferred objects.
+                message(
+                    &[
+                        &[tag::TRANSFER, 1, 0, 0, 0, tag::ARRAY_BUFFER, 0][..],
+                        &[0; 8],
+                        &[tag::REFERENCE, 1, 0, 0, 0],
+                    ]
+                    .concat(),
+                ),
             ];
             for bytes in wrong {
                 assert!(
@@ -1842,6 +1889,56 @@ mod tests {
                 );
             }
             assert!(deserialize(&bytes, context, &mut NoHost).is_ok());
+
+            // A view whose buffer is a transferred object of the host's, which is no buffer.
+            let view = message(
+                &[
+                    &[
+                        tag::TRANSFER,
+                        1,
+                        0,
+                        0,
+                        0,
+                        tag::HOST,
+                        9,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        3,
+                        0,
+                        0,
+                        0,
+                    ][..],
+                    &[tag::TYPED_ARRAY, 1, tag::REFERENCE, 0, 0, 0, 0],
+                    &[0; 8],
+                    &[0],
+                ]
+                .concat(),
+            );
+            assert!(matches!(
+                deserialize(&view, context, &mut Ids::default()),
+                Err(Stop::DataClone(_))
+            ));
+
+            // The same with a transfer list.
+            let transfer = list(
+                context,
+                "var h = { id: 3 }; var b = new ArrayBuffer(2); [b, h]",
+            );
+            let value = eval(context, "[h, b]");
+            let bytes = serialize_with_transfer(&value, &transfer, context, &mut Ids::default())
+                .unwrap_or_else(|_| panic!("not written"));
+            for length in 0..bytes.len() {
+                assert!(
+                    deserialize(&bytes[..length], context, &mut Ids::default()).is_err(),
+                    "{length}"
+                );
+            }
+            assert!(deserialize(&bytes, context, &mut Ids::default()).is_ok());
         });
     }
 }
