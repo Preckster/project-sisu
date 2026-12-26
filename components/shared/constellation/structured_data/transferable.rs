@@ -225,3 +225,42 @@ pub struct TransferableOffscreenCanvas {
     pub width: u64,
     pub height: u64,
 }
+
+#[cfg(test)]
+mod tests {
+    use servo_base::id::{PipelineNamespace, PipelineNamespaceId};
+    use servo_url::ServoUrl;
+
+    use super::*;
+    use crate::StructuredSerializedData;
+
+    /// A message that is told from others by its origin.
+    fn message(host: &str) -> PortMessageTask {
+        PortMessageTask {
+            origin: ServoUrl::parse(&format!("https://{host}/"))
+                .unwrap()
+                .origin(),
+            data: StructuredSerializedData::default(),
+        }
+    }
+
+    #[test]
+    fn what_waited_goes_between_what_the_port_was_sent_off_with_and_what_came_since() {
+        PipelineNamespace::install(PipelineNamespaceId(1));
+        let mut port = MessagePortImpl::new(MessagePortId::new());
+
+        assert!(port.handle_incoming(message("first")).is_none());
+        port.set_has_been_shipped();
+        assert!(port.handle_incoming(message("newer")).is_none());
+        port.complete_transfer(VecDeque::from([message("waited")]));
+
+        let got: Vec<_> = port
+            .start()
+            .into_iter()
+            .flatten()
+            .map(|task| task.origin)
+            .collect();
+        let expected = ["first", "waited", "newer"].map(|host| message(host).origin);
+        assert_eq!(got, expected);
+    }
+}
