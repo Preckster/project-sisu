@@ -743,10 +743,15 @@ impl WebGLThread {
             WebGLMsg::FinishedRenderingToContext(context_id) => {
                 self.handle_finished_rendering_to_context(context_id);
             },
-            WebGLMsg::ClearPainterResources(painter_id, sender) => {
+            WebGLMsg::ClearPainterResources(painter_id, lose_contexts, sender) => {
+                let lost = if lose_contexts {
+                    self.lose_contexts(painter_id, webgl_chan)
+                } else {
+                    Vec::new()
+                };
                 self.device_map.remove(&painter_id);
                 self.waiting.forget_painter(painter_id);
-                if let Err(error) = sender.send(()) {
+                if let Err(error) = sender.send(lost) {
                     warn!("Failed to send response to WebGLMsg::ClearPainterResources ({error})");
                 }
             },
@@ -761,6 +766,48 @@ impl WebGLThread {
         }
 
         false
+    }
+
+    /// The graphics device under the contexts of this painter is lost. They go, and what is
+    /// known of their pictures stays until the page removes them: a command for one of them is
+    /// dropped, with the sender of its answer.
+    fn lose_contexts(
+        &mut self,
+        painter_id: PainterId,
+        webgl_chan: &WebGLChan,
+    ) -> Vec<(WebViewId, u64)> {
+        let lost: Vec<(WebViewId, WebGLContextId)> = self
+            .contexts
+            .iter()
+            .filter(|(_, data)| PainterId::from(data.webview_id) == painter_id)
+            .map(|(id, data)| (data.webview_id, *id))
+            .collect();
+        for (_, context_id) in &lost {
+            let held = self.waiting.stop_waiting(*context_id);
+            self.bound_context_id = None;
+            if let Some(mut data) = self.contexts.remove(context_id) {
+                // Nothing may be deleted in another context.
+                if data.device.make_context_current(&data.ctx).is_err() {
+                    let _ = data.device.make_no_context_current();
+                }
+                let destroyed = self
+                    .webrender_swap_chains
+                    .destroy(*context_id, &data.device, &mut data.ctx)
+                    .and_then(|()| data.device.destroy_context(&mut data.ctx));
+                if let Err(error) = destroyed {
+                    warn!("Could not free a lost WebGL context: {error:?}");
+                    // surfman panics on the drop of a context that was not destroyed.
+                    std::mem::forget(data);
+                }
+            }
+            // What waited for a shader: a swap among it still has to be answered.
+            if let Some(GoesOn { queue, .. }) = held {
+                self.go_on(*context_id, queue, webgl_chan);
+            }
+        }
+        lost.into_iter()
+            .map(|(webview, id)| (webview, id.0))
+            .collect()
     }
 
     pub(crate) fn get_or_create_device_for_painter(
@@ -1216,6 +1263,15 @@ impl WebGLThread {
     ) {
         debug!("handle_swap_buffers()");
         for context_id in context_ids {
+            // Lost, and the page has not heard of it yet. A display list may wait for the
+            // canvas of this epoch, which is given its image as it is.
+            if !self.contexts.contains_key(&context_id) {
+                if let Some(info) = self.cached_context_info.get(&context_id) {
+                    let (size, alpha) = (info.size, info.alpha);
+                    self.update_webrender_image_for_context(context_id, size, alpha, canvas_epoch);
+                }
+                continue;
+            }
             self.make_current_if_needed(context_id)
                 .expect("Where's the GL data?");
 

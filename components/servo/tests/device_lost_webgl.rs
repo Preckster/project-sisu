@@ -4,9 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The graphics device of a window with WebGL is lost (#1416). On Windows WebGL is on the
-//! software adapter: the window is renewed, and the contexts and their pictures stay. Elsewhere
-//! WebGL is on the device that is lost, and drawing ends.
+//! The graphics device of a window with WebGL is lost (#1416), and the window is renewed. On
+//! Windows WebGL is on the software adapter: the contexts and their pictures stay. Elsewhere
+//! WebGL is on the device that is lost, and the page is told that its contexts are.
 
 mod common;
 
@@ -157,8 +157,11 @@ fn test_a_window_with_webgl_is_renewed() {
 
 #[cfg(not(windows))]
 #[test]
-fn test_a_window_with_webgl_is_not_renewed() {
+fn test_a_window_with_webgl_is_renewed_and_its_contexts_are_lost() {
     use dpi::PhysicalSize;
+    use servo::JSValue;
+
+    use crate::common::evaluate_javascript;
 
     let context = Rc::new(
         SoftwareRenderingContext::new(PhysicalSize::new(200, 200)).expect("a rendering context"),
@@ -167,13 +170,44 @@ fn test_a_window_with_webgl_is_not_renewed() {
     let before = picture(&servo_test, &webview).expect("a picture");
     assert_eq!(before.get_pixel(10, 10).0, [255, 0, 0, 255]);
 
+    let run = |script: &str| {
+        evaluate_javascript(&servo_test, webview.clone(), script).expect("the script")
+    };
+    run("var events = []; \
+         c.addEventListener('webglcontextlost', () => events.push('shown')); \
+         hidden.canvas.addEventListener('webglcontextlost', () => events.push('hidden'));");
+    assert_eq!(run("shown.isContextLost()"), JSValue::Boolean(false));
+
     context.lose_for_testing();
     webview.paint();
     let lost = Instant::now();
-    servo_test.spin(|| told.stopped.get() == 0 && lost.elapsed() < WITHIN);
-    assert_eq!((told.stopped.get(), told.by_processor.get()), (1, 0));
+    while run("events.length") != JSValue::Number(2.) && lost.elapsed() < WITHIN {}
     assert_eq!(
-        picture(&servo_test, &webview),
-        Err(ScreenshotCaptureError::DrawingStopped)
+        run("events.sort().join()"),
+        JSValue::String("hidden,shown".into())
     );
+    assert_eq!((told.stopped.get(), told.by_processor.get()), (0, 0));
+
+    // Calls that wait for the WebGL thread answer as the specification says, and the page
+    // goes on. `getError` names the loss once.
+    assert_eq!(
+        run("[shown.isContextLost(), hidden.isContextLost(), \
+              shown.getError(), shown.getError(), \
+              shown.createTexture(), shown.createProgram(), \
+              shown.getParameter(shown.VIEWPORT), shown.getContextAttributes(), \
+              shown.getSupportedExtensions(), shown.getShaderPrecisionFormat( \
+              shown.VERTEX_SHADER, shown.HIGH_FLOAT)].map(String).join()"),
+        JSValue::String("true,true,37442,0,null,null,null,null,null,null".into())
+    );
+    run("fill(shown, 0, 0, 1); shown.finish(); c.width = 60; \
+         shown.readPixels(0, 0, 1, 1, shown.RGBA, shown.UNSIGNED_BYTE, new Uint8Array(4));");
+
+    // A context that is made now is on the new device and draws.
+    run(
+        "var n = document.createElement('canvas'); n.width = n.height = 50; \
+         n.style.position = 'absolute'; n.style.left = '100px'; n.style.top = '100px'; \
+         document.body.append(n); fill(n.getContext('webgl'), 1, 0, 0);",
+    );
+    let drawn = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(drawn.get_pixel(110, 110).0, [255, 0, 0, 255]);
 }

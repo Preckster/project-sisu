@@ -698,11 +698,11 @@ With `--card-for-pages` the engine draws on the system's graphics adapter (`Soft
 - **It tries three times**, a second apart.
 - **Then, on Windows, the processor draws the pages** for the rest of the run. The same happens at once after more than 6 losses in 2 minutes (a reset that several windows notice counts once). The window says once: "The graphics card stopped working. Pages are now drawn by the processor, which may be slower." The line goes at the next key.
 - **On Linux the processor cannot take over** in the same run ([below](#software-on-linux)): after the third try, or the seventh loss, the window says that pages can no longer be drawn and that the browser has to be started again. The same is said where the processor fails too.
-- **A page with WebGL** goes on like any other on Windows, where WebGL is not on the card. On Linux it still ends the drawing at the first loss.
+- **A page with WebGL** goes on like any other on Windows, where WebGL is not on the card. On Linux its WebGL contexts are lost: the page is told (`webglcontextlost`), and the canvas stays empty until the page makes a new one or is loaded again.
 
 `preck-shell --check --lose-card --card-for-pages` takes the pages' device away as well, after two pictures, and fails if no picture is taken from a new one. The device itself is left as it is: the engine is only told that it is lost.
 
-**Why it is not the default yet.** On Linux WebGL does not survive a lost card, and none of the above has been tried with a real loss.
+**Why it is not the default yet.** On Linux a WebGL context is not restored after a lost card, and none of the above has been tried with a real loss.
 
 ### The picture stays on the card (`--share-picture`)
 

@@ -2471,6 +2471,17 @@ impl ScriptThread {
             msg @ ScriptThreadMessage::ExitScriptThread => {
                 panic!("should have handled {:?} already", msg)
             },
+            #[cfg(feature = "webgl")]
+            ScriptThreadMessage::LoseWebGLContexts(ids) => {
+                for (_, document) in self.documents.borrow().iter() {
+                    document
+                        .window()
+                        .upcast::<GlobalScope>()
+                        .lose_webgl_contexts(&ids);
+                }
+            },
+            #[cfg(not(feature = "webgl"))]
+            ScriptThreadMessage::LoseWebGLContexts(..) => {},
             ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
                 self.handle_set_scroll_states(pipeline_id, scroll_states)
             },

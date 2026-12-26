@@ -204,9 +204,9 @@ impl WebGLProgram {
     ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::CreateProgram(sender));
-        receiver
-            .recv()
-            .unwrap()
+        context
+            .answer(receiver)
+            .flatten()
             .map(|id| WebGLProgram::new(cx, context, id))
     }
 
@@ -302,7 +302,9 @@ impl WebGLProgram {
         let (sender, receiver) = webgl_channel().unwrap();
         self.upcast()
             .send_command(WebGLCommand::LinkProgram(self.id(), sender));
-        let link_info = receiver.recv().unwrap();
+        let Some(link_info) = self.upcast().answer(receiver) else {
+            return Ok(());
+        };
 
         {
             let mut used_locs = HashSet::new();
@@ -516,7 +518,7 @@ impl WebGLProgram {
                 name.into(),
                 sender,
             ));
-        Ok(receiver.recv().unwrap())
+        Ok(self.upcast().answer(receiver).unwrap_or_default())
     }
 
     /// glGetUniformLocation
@@ -564,7 +566,7 @@ impl WebGLProgram {
             sender,
         ));
         // Members of a named uniform block have no location.
-        let Some(location) = receiver.recv().unwrap() else {
+        let Some(location) = self.upcast().answer(receiver).flatten() else {
             return Ok(None);
         };
         let context_id = self.upcast().context_id();
@@ -597,7 +599,7 @@ impl WebGLProgram {
                 name.into(),
                 sender,
             ));
-        Ok(receiver.recv().unwrap())
+        Ok(self.upcast().answer(receiver).unwrap_or_default())
     }
 
     pub(crate) fn get_uniform_indices(&self, names: Vec<DOMString>) -> WebGLResult<Vec<u32>> {
@@ -619,7 +621,7 @@ impl WebGLProgram {
         let (sender, receiver) = webgl_channel().unwrap();
         self.upcast()
             .send_command(WebGLCommand::GetUniformIndices(self.id(), names, sender));
-        Ok(receiver.recv().unwrap())
+        Ok(self.upcast().answer(receiver).unwrap_or_default())
     }
 
     pub(crate) fn get_active_uniforms(
@@ -653,7 +655,7 @@ impl WebGLProgram {
             pname,
             sender,
         ));
-        Ok(receiver.recv().unwrap())
+        Ok(self.upcast().answer(receiver).unwrap_or_default())
     }
 
     pub(crate) fn get_active_uniform_block_parameter(
@@ -687,7 +689,7 @@ impl WebGLProgram {
                 pname,
                 sender,
             ));
-        Ok(receiver.recv().unwrap())
+        Ok(self.upcast().answer(receiver).unwrap_or_default())
     }
 
     pub(crate) fn get_active_uniform_block_name(&self, block_index: u32) -> WebGLResult<String> {
@@ -706,7 +708,7 @@ impl WebGLProgram {
                 block_index,
                 sender,
             ));
-        Ok(receiver.recv().unwrap())
+        Ok(self.upcast().answer(receiver).unwrap_or_default())
     }
 
     pub(crate) fn bind_uniform_block(
