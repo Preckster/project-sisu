@@ -1071,7 +1071,7 @@ fn define_hidden(
 
 #[cfg(test)]
 mod tests {
-    use boa_engine::{Context, Source, js_string};
+    use boa_engine::{Context, NativeFunction, Source, js_string};
 
     use super::*;
     use crate::boa::dom::{
@@ -1494,7 +1494,11 @@ mod tests {
             let bytes = serialize_with_transfer(&value, &transfer, context, &mut NoHost)
                 .unwrap_or_else(|_| panic!("not written"));
             assert!(
-                eval(context, "a.buffer.detached && a.length === 0 && b.detached").to_boolean()
+                eval(
+                    context,
+                    "a.buffer.byteLength === 0 && a.length === 0 && b.byteLength === 0"
+                )
+                .to_boolean()
             );
             let copy =
                 deserialize(&bytes, context, &mut NoHost).unwrap_or_else(|_| panic!("not read"));
@@ -1529,18 +1533,29 @@ mod tests {
                     ),
                     "{source}"
                 );
-                assert!(eval(context, "!a.detached").to_boolean(), "{source}");
+                assert!(eval(context, "a.byteLength === 1").to_boolean(), "{source}");
             }
             // A value that cannot be cloned stops it before anything is detached.
             let context = &mut new_context();
             let transfer = list(context, "var a = new ArrayBuffer(1); [a]");
             let value = eval(context, "[a, () => 1]");
             assert!(serialize_with_transfer(&value, &transfer, context, &mut NoHost).is_err());
-            assert!(eval(context, "!a.detached").to_boolean());
+            assert!(eval(context, "a.byteLength === 1").to_boolean());
             // A getter detaches the buffer while the value is written.
             let context = &mut new_context();
             let transfer = list(context, "var a = new ArrayBuffer(1); [a]");
-            let value = eval(context, "({ get x() { a.transfer(); return 1 } })");
+            context
+                .register_global_callable(
+                    js_string!("detach"),
+                    0,
+                    NativeFunction::from_fn_ptr(|_, arguments, _| {
+                        let buffer = arguments[0].as_object().expect("a buffer");
+                        JsArrayBuffer::from_object(buffer)?.detach(&JsValue::undefined())?;
+                        Ok(JsValue::undefined())
+                    }),
+                )
+                .expect("a global function");
+            let value = eval(context, "({ get x() { detach(a); return 1 } })");
             assert!(matches!(
                 serialize_with_transfer(&value, &transfer, context, &mut NoHost),
                 Err(Stop::DataClone(_))

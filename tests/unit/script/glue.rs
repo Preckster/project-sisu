@@ -798,7 +798,7 @@ fn an_object_is_transferred() {
             "
             const buffer = new Uint8Array([7]).buffer;
             const copy = structuredClone(buffer, { transfer: [buffer] });
-            return buffer.detached && new Uint8Array(copy)[0] === 7;
+            return buffer.byteLength === 0 && new Uint8Array(copy)[0] === 7;
             ",
         );
         page.check(
@@ -820,7 +820,7 @@ fn an_object_is_transferred() {
             "
             const buffer = new ArrayBuffer(1);
             try { structuredClone(null, { transfer: [buffer, {}] }); }
-            catch (error) { return error.name === 'DataCloneError' && !buffer.detached; }
+            catch (error) { return error.name === 'DataCloneError' && buffer.byteLength === 1; }
             ",
         );
     });
