@@ -20,6 +20,10 @@ namespace ServoTestUtils {
   undefined js_backtrace();
 
   undefined panic();
+  // A panic that leaves a DOM object half made (issue #1816).
+  undefined panicWithAnUnfinishedObject();
+  // "left,destroyed": what became of the runtimes of the threads that ended by a panic.
+  DOMString panickedRuntimes();
 
   // Say `times` over, to the first process, what it refuses as breaking its rules: a message
   // for a page that this process does not hold (check 50 ends such a process).

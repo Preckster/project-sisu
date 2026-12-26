@@ -240,6 +240,8 @@ pub enum ScriptThreadMessage {
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.
     UnloadDocument(PipelineId),
+    /// Scroll the page, which history loaded again, to where the one before was left.
+    RestoreScrollPosition(PipelineId, f32, f32),
     /// Notifies the script that the page around the frame with this pipeline is left or closed.
     HidePage(PipelineId, LeftPage),
     /// Notifies the script that the browser has closed this tab. It comes before anything else

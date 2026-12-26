@@ -75,6 +75,7 @@ impl MixedMessage {
                 ScriptThreadMessage::ResizeInactive(id, ..) => Some(*id),
                 ScriptThreadMessage::SetVisiblePart(id, ..) => Some(*id),
                 ScriptThreadMessage::UnloadDocument(id) => Some(*id),
+                ScriptThreadMessage::RestoreScrollPosition(id, ..) => Some(*id),
                 ScriptThreadMessage::HidePage(id, _) => Some(*id),
                 ScriptThreadMessage::CloseTab(..) => None,
                 ScriptThreadMessage::FireBeforeUnload(id) => Some(*id),
