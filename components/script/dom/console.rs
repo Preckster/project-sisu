@@ -756,7 +756,11 @@ pub(crate) fn stringify_handle_value(cx: &mut JSContext, message: HandleValue) -
     }
 
     rooted_vec!(let mut parents);
-    stringify_handle_value_inner(cx, message, &mut parents)
+    let text = stringify_handle_value_inner(cx, message, &mut parents);
+    // What cannot be shown (a getter that throws, a DOM object that holds itself, on Boa also `window`) is no
+    // error of the script that logs it, so the exception from the attempt must not reach that script.
+    unsafe { JS_ClearPendingException(cx) };
+    text
 }
 
 #[expect(unsafe_code)]

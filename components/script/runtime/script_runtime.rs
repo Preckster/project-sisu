@@ -25,6 +25,8 @@ use std::ptr::NonNull;
 #[cfg(feature = "spidermonkey")]
 use std::rc::{Rc, Weak};
 #[cfg(feature = "spidermonkey")]
+use std::thread;
+#[cfg(feature = "spidermonkey")]
 use std::time::Instant;
 #[cfg(feature = "spidermonkey")]
 use std::{os, ptr};
@@ -146,7 +148,7 @@ use crate::dom::trustedtypes::trustedscript::TrustedScript;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
 #[cfg(feature = "spidermonkey")]
-use crate::engine::handle::current_js_engine_handle;
+use crate::engine::handle::{CountedRuntime, leave_runtime};
 #[cfg(feature = "spidermonkey")]
 use crate::fetch::body::BodyMixin;
 #[cfg(feature = "spidermonkey")]
@@ -620,14 +622,40 @@ struct RuntimeCallbackData {
     script_thread: Option<Weak<ScriptThread>>,
 }
 
+/// What the `JSContext` holds pointers to: the job queue, and the data of the callbacks, one of
+/// which helper threads call to hand a task to the event loop. Freed only after the context is
+/// destroyed, and left with it otherwise.
+#[cfg(feature = "spidermonkey")]
+#[derive(JSTraceable, MallocSizeOf)]
+struct HeldByContext {
+    job_queue: JobQueue,
+    /// The data that is set on the SpiderMonkey runtime callbacks as a pointer.
+    callback_data: Box<RuntimeCallbackData>,
+    /// Set when the context is left, so that a debug build stops if this is freed all the same.
+    left: bool,
+}
+
+#[cfg(feature = "spidermonkey")]
+impl Drop for HeldByContext {
+    fn drop(&mut self) {
+        debug_assert!(!self.left, "freed under a context that was left");
+    }
+}
+
 #[cfg(feature = "spidermonkey")]
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) struct Runtime {
+    /// `None` only while the `Runtime` is dropped.
     #[ignore_malloc_size_of = "Type from mozjs"]
-    rt: RustRuntime,
-    job_queue: JobQueue,
-    /// The data that is set on the SpiderMonkey runtime callbacks as a pointer.
-    runtime_callback_data: Box<RuntimeCallbackData>,
+    rt: Option<RustRuntime>,
+    /// Whether this is the runtime of a worker that a page's script started.
+    has_parent: bool,
+    /// `None` only while the `Runtime` is dropped.
+    held: Option<HeldByContext>,
+    /// The last field: the count goes down when everything above is gone or left.
+    #[no_trace]
+    #[ignore_malloc_size_of = "Holds nothing"]
+    _counted: CountedRuntime,
 }
 
 #[cfg(feature = "spidermonkey")]
@@ -671,10 +699,13 @@ impl Runtime {
         parent: Option<ParentRuntime>,
         script_event_loop_sender: Option<ScriptEventLoopSender>,
     ) -> Runtime {
+        // First: the engine is not shut down while this thread makes its runtime.
+        let counted = CountedRuntime::count();
+        let has_parent = parent.is_some();
         let mut runtime = if let Some(parent) = parent {
             unsafe { RustRuntime::create_with_parent(parent) }
         } else {
-            RustRuntime::new(current_js_engine_handle())
+            RustRuntime::new(counted.engine_handle())
         };
         let cx = runtime.cx();
 
@@ -932,20 +963,28 @@ impl Runtime {
             }
         }
         Runtime {
-            rt: runtime,
-            job_queue,
-            runtime_callback_data: unsafe { Box::from_raw(runtime_callback_data) },
+            rt: Some(runtime),
+            has_parent,
+            held: Some(HeldByContext {
+                job_queue,
+                callback_data: unsafe { Box::from_raw(runtime_callback_data) },
+                left: false,
+            }),
+            _counted: counted,
         }
     }
 
     pub(crate) fn set_script_thread(&mut self, script_thread: Weak<ScriptThread>) {
-        self.runtime_callback_data
+        self.held
+            .as_mut()
+            .expect("there until the runtime is dropped")
+            .callback_data
             .script_thread
             .replace(script_thread);
     }
 
     pub(crate) fn thread_safe_js_context(&self) -> ThreadSafeJSContext {
-        self.rt.thread_safe_js_context()
+        self.deref().thread_safe_js_context()
     }
 }
 
@@ -953,11 +992,31 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         // Clear our main microtask_queue.
-        job_queue_clear(self.rt.cx_no_gc());
+        job_queue_clear(self.deref().cx_no_gc());
 
         LivePromiseReferences::destruct();
         script_bindings::refcounted::LiveDOMReferences::destruct();
         mark_runtime_dead();
+
+        // A thread that ends by a panic may have left an object half made or half changed.
+        // Destroying the `JSContext` would finalize every object, that one too, and end the
+        // process (issue #1816). So the context, all that is in it and all that it points to
+        // are left as they are, a limited number of times in a process.
+        // Not a runtime with a parent: SpiderMonkey does not let the parent be destroyed while
+        // the child is there.
+        if thread::panicking() &&
+            !self.has_parent &&
+            leave_runtime(pref!(js_panicked_runtimes_left_max))
+        {
+            std::mem::forget(self.rt.take());
+            if let Some(mut held) = self.held.take() {
+                held.left = true;
+                std::mem::forget(held);
+            }
+        } else {
+            // Before the fields that it points to.
+            drop(self.rt.take());
+        }
     }
 }
 
@@ -965,14 +1024,18 @@ impl Drop for Runtime {
 impl Deref for Runtime {
     type Target = RustRuntime;
     fn deref(&self) -> &RustRuntime {
-        &self.rt
+        self.rt
+            .as_ref()
+            .expect("the runtime is there until it is dropped")
     }
 }
 
 #[cfg(feature = "spidermonkey")]
 impl DerefMut for Runtime {
     fn deref_mut(&mut self) -> &mut RustRuntime {
-        &mut self.rt
+        self.rt
+            .as_mut()
+            .expect("the runtime is there until it is dropped")
     }
 }
 

@@ -186,11 +186,18 @@ fn open_windows_from_sandboxed_frames(states_none: bool) {
             .filter_map(|popup| popup.page_title())
             .collect()
     };
-    let timed_out = spin_for_at_most(&servo_test, Duration::from_secs(30), || {
+    // Sixteen windows: on a busy Windows machine the last had not reported after 30 s (issue
+    // #1863). The limit of the whole test, two such runs, is in `.config/nextest.toml`.
+    let timed_out = spin_for_at_most(&servo_test, Duration::from_secs(60), || {
         let titles = titles();
         !expected.iter().all(|title| titles.contains(title))
     });
-    assert!(!timed_out, "Expected {expected:?}, got {:?}", titles());
+    let titles = titles();
+    let missing: Vec<&String> = expected
+        .iter()
+        .filter(|title| !titles.contains(title))
+        .collect();
+    assert!(!timed_out, "No report from {missing:?}, got {titles:?}");
 
     let _ = server.close();
 }

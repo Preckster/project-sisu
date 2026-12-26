@@ -34,6 +34,7 @@ process (check 50): a way to a process that is not noted would end an honest one
 * A process that registered a service worker may name any port: what a service worker transfers to
   a page does not pass the first process. Service workers are off by default, and none is
   registered while they are (check 62).
+* With service workers on, a page does not get back as its own a port that it sent to one.
 * `EntanglePorts`, `DisentanglePorts` and the port that `RerouteMessagePort` sends into.
 * The lists of the ports that a process was handed, and of those of its own that it has passed
   on, have no bound and only end with the process, also for ports that are closed.

@@ -275,7 +275,7 @@ jobs:
       - name: Named access on window and document (tests/boa/window-proxy/run.py)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
-        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html open.html
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html scripts.html open.html
 
       # The build-check page of docs/building.md, rendered to a PNG by this build, for the part "boa" to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
@@ -1400,6 +1400,19 @@ jobs:
         if: ${{ !cancelled() && github.job == 'boa' }}
         timeout-minutes: 10
         run: python3 tests/boa/tab-close/run.py target/debug/servoshell --multiprocess
+
+      # Dedicated workers (issue #1827): one starts and imports a script, an endless one ends at terminate() and when
+      # its page is closed, and a thousand leave no thread. The program that the step above built.
+      - name: Dedicated workers on the Boa build (tests/boa/worker)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: python3 tests/boa/worker/run.py target/debug/servoshell
+
+      # The same with the workers in content processes.
+      - name: Dedicated workers on the Boa build with content processes (tests/boa/worker)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: python3 tests/boa/worker/run.py target/debug/servoshell --multiprocess
 
       # The browser window on Boa (issue #1829, docs/building.md, "Building with Boa"): it brings no
       # SpiderMonkey, and passes its self-check in one process, with content processes and with the test

@@ -64,13 +64,14 @@ fn picture(servo_test: &ServoTest, webview: &WebView) -> Result<RgbaImage, Scree
     result.take().expect("no answer to a screenshot")
 }
 
-/// Shows [`PAGE`] in `context`.
-fn show(context: Rc<SoftwareRenderingContext>) -> (ServoTest, Rc<Told>, WebView) {
+/// Shows `page` in `context`.
+fn show(context: Rc<SoftwareRenderingContext>, page: &str) -> (ServoTest, Rc<Told>, WebView) {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_offscreen_canvas_enabled = true;
         preferences.dom_webgl2_enabled = true;
+        preferences.dom_sharedworker_enabled = true;
         builder.preferences(preferences)
     });
     let told = Rc::new(Told::default());
@@ -78,7 +79,7 @@ fn show(context: Rc<SoftwareRenderingContext>) -> (ServoTest, Rc<Told>, WebView)
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let webview = WebViewBuilder::new(servo_test.servo(), context)
         .delegate(delegate.clone())
-        .url(Url::parse(PAGE).unwrap())
+        .url(Url::parse(page).unwrap())
         .build();
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
     (servo_test, told, webview)
@@ -115,7 +116,7 @@ fn test_a_window_with_webgl_is_renewed() {
         )
         .expect("a rendering context"),
     );
-    let (servo_test, told, webview) = show(context.clone());
+    let (servo_test, told, webview) = show(context.clone(), PAGE);
     let before = picture(&servo_test, &webview).expect("a picture");
     assert_eq!(before.get_pixel(10, 10).0, RED);
 
@@ -167,7 +168,7 @@ fn test_a_window_with_webgl_is_renewed_and_its_contexts_are_lost() {
     let context = Rc::new(
         SoftwareRenderingContext::new(PhysicalSize::new(200, 200)).expect("a rendering context"),
     );
-    let (servo_test, told, webview) = show(context.clone());
+    let (servo_test, told, webview) = show(context.clone(), PAGE);
     let before = picture(&servo_test, &webview).expect("a picture");
     assert_eq!(before.get_pixel(10, 10).0, [255, 0, 0, 255]);
 
@@ -258,7 +259,7 @@ fn test_a_lost_webgl_context_is_restored_if_the_page_asks() {
     let context = Rc::new(
         SoftwareRenderingContext::new(PhysicalSize::new(200, 200)).expect("a rendering context"),
     );
-    let (servo_test, told, webview) = show(context.clone());
+    let (servo_test, told, webview) = show(context.clone(), PAGE);
     picture(&servo_test, &webview).expect("a picture");
 
     let run = |script: &str| {
@@ -315,12 +316,12 @@ fn test_a_lost_webgl_context_is_restored_if_the_page_asks() {
     await_restored(3);
     text(
         "[restored.slice().sort(), shown.isContextLost(), deaf.isContextLost(), \
-          shown.getError(), shown.drawingBufferWidth, \
+          shown.getError(), shown.drawingBufferWidth, shown.getParameter(shown.VIEWPORT), \
           shown.getParameter(shown.ARRAY_BUFFER_BINDING), \
           shown.getParameter(shown.CURRENT_PROGRAM), shown.isEnabled(shown.SCISSOR_TEST), \
           two.getParameter(two.UNIFORM_BUFFER_BINDING), \
           two.getParameter(two.PACK_ROW_LENGTH), two.getParameter(two.READ_BUFFER) == two.BACK]",
-        "hidden,shown,two,false,true,0,60,null,null,false,null,0,true",
+        "hidden,shown,two,false,true,0,60,0,0,60,50,null,null,false,null,0,true",
     );
     // What was made before is of no use, also where GL gives the same names again.
     run(
@@ -358,5 +359,132 @@ fn test_a_lost_webgl_context_is_restored_if_the_page_asks() {
           document.createElement('canvas').getContext('webgl')]",
         "9,true,null",
     );
+    assert_eq!((told.stopped.get(), told.by_processor.get()), (0, 0));
+}
+
+/// Dedicated workers are told of the loss, without a call that would find it; a shared worker
+/// finds it by itself. Both get their context back if they ask (#1416).
+#[cfg(not(windows))]
+#[test]
+fn test_a_webgl_context_in_a_worker_is_lost_and_restored() {
+    use dpi::PhysicalSize;
+    use servo::JSValue;
+
+    use crate::common::evaluate_javascript;
+
+    let context = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(200, 200)).expect("a rendering context"),
+    );
+    let (servo_test, _told, webview) = show(context.clone(), PAGE);
+    picture(&servo_test, &webview).expect("a picture");
+
+    let run = |script: &str| {
+        evaluate_javascript(&servo_test, webview.clone(), script).expect("the script")
+    };
+    // Only the shared worker calls into its context after it has made it.
+    run("var log = []; \
+         function work() { \
+           var post; \
+           function go() { \
+             var gl = new OffscreenCanvas(4, 4).getContext('webgl'); \
+             gl.canvas.addEventListener('webglcontextlost', e => { \
+               e.preventDefault(); post('lost'); }); \
+             gl.canvas.addEventListener('webglcontextrestored', () => \
+               post('restored ' + gl.isContextLost())); \
+             post('ready'); \
+             return gl; } \
+           if ('onconnect' in self) { \
+             onconnect = e => { \
+               post = m => e.ports[0].postMessage('shared ' + m); \
+               var gl = go(); \
+               setInterval(() => gl.getParameter(gl.VIEWPORT), 50); }; \
+           } else { \
+             post = m => postMessage('dedicated ' + m); \
+             go(); } } \
+         var url = 'data:text/javascript,' + encodeURIComponent('(' + work + ')()'); \
+         var dedicated = new Worker(url); dedicated.onmessage = e => log.push(e.data); \
+         var shared = new SharedWorker(url); shared.port.onmessage = e => log.push(e.data);");
+    let await_messages = |expected: u32| {
+        let asked = Instant::now();
+        while run("log.length") != JSValue::Number(expected.into()) && asked.elapsed() < WITHIN {}
+        run("log.slice().sort().join()")
+    };
+    assert_eq!(
+        await_messages(2),
+        JSValue::String("dedicated ready,shared ready".into())
+    );
+
+    context.lose_for_testing();
+    webview.paint();
+    assert_eq!(
+        await_messages(6),
+        JSValue::String(
+            "dedicated lost,dedicated ready,dedicated restored false,\
+             shared lost,shared ready,shared restored false"
+                .into()
+        )
+    );
+}
+
+/// A picture, a scrolled box and a canvas with WebGL that draws again once it is restored.
+const MIXED_PAGE: &str = "data:text/html,<body style='margin:0'>\
+    <img style='position:absolute;left:0;top:0' width=50 height=50 \
+    src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>\
+    <rect width='50' height='50' fill='blue'/></svg>\">\
+    <canvas id=c width=50 height=50 style='position:absolute;left:60px;top:0'></canvas>\
+    <div id=s style='position:absolute;left:0;top:60px;width:100px;height:60px;overflow:scroll'>\
+    <div style='height:60px;background:red'></div>\
+    <div style='height:200px;background:lime'></div></div>\
+    <script>\
+    var gl = c.getContext('webgl'), restored = 0;\
+    function draw() { gl.clearColor(0, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); }\
+    c.addEventListener('webglcontextlost', e => e.preventDefault());\
+    c.addEventListener('webglcontextrestored', () => { draw(); restored++; });\
+    draw(); s.scrollTop = 30;\
+    </script>";
+
+/// One page with pictures, scrolling and WebGL shows the same after the loss as before, and
+/// scrolls on (#1416). On Windows WebGL is not on the lost device and nothing is restored.
+#[test]
+fn test_pictures_scrolling_and_webgl_are_the_same_after_a_loss() {
+    use dpi::PhysicalSize;
+    use servo::JSValue;
+
+    use crate::common::evaluate_javascript;
+
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const CYAN: [u8; 4] = [0, 255, 255, 255];
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const LIME: [u8; 4] = [0, 255, 0, 255];
+
+    let context = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(200, 200)).expect("a rendering context"),
+    );
+    let (servo_test, told, webview) = show(context.clone(), MIXED_PAGE);
+    let run = |script: &str| {
+        evaluate_javascript(&servo_test, webview.clone(), script).expect("the script")
+    };
+    let pixels = |image: &RgbaImage| {
+        [(10, 10), (70, 10), (10, 70), (10, 110)].map(|(x, y)| image.get_pixel(x, y).0)
+    };
+    let before = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(pixels(&before), [BLUE, CYAN, RED, LIME]);
+
+    if cfg!(windows) {
+        assert!(context.lose_by_driver_for_testing());
+    } else {
+        context.lose_for_testing();
+    }
+    webview.paint();
+    let restored = JSValue::Number(if cfg!(windows) { 0. } else { 1. });
+    let lost = Instant::now();
+    while run("restored") != restored && lost.elapsed() < WITHIN {}
+    assert_eq!(run("restored"), restored);
+    let after = picture(&servo_test, &webview).expect("a picture from the new device");
+    assert!(after == before, "the picture changed");
+
+    run("s.scrollTop = 90;");
+    let scrolled = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(pixels(&scrolled), [BLUE, CYAN, LIME, LIME]);
     assert_eq!((told.stopped.get(), told.by_processor.get()), (0, 0));
 }
