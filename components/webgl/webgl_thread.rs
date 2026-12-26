@@ -872,14 +872,8 @@ impl WebGLThread {
         self.webxr_bridge.replace(webxr_bridge);
     }
 
-    fn device_for_context(&self, context_id: WebGLContextId) -> Rc<Device> {
-        self.maybe_device_for_context(context_id)
-            .expect("Should be called with a valid WebGLContextId")
-    }
-
-    /// A function like `Self::device_for_context`, except that it does not panic if the context
-    /// cannot be found. This is useful for WebXR, which might try to access WebGL contexts after
-    /// they have been cleaned up.
+    /// The device of a context, or `None` if the context is gone. WebXR might ask after it has
+    /// been cleaned up.
     pub(crate) fn maybe_device_for_context(
         &self,
         context_id: WebGLContextId,
