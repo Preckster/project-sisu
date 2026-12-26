@@ -274,8 +274,11 @@ fn the_features_are_the_ones_written_down() {
     for (feature, module) in features_on() {
         assert!(wasm::validate(&module), "{feature} is on");
     }
+    let mut context = with_levels();
     for (feature, module) in features_off() {
         assert!(!wasm::validate(&module), "{feature} is off");
+        let compiled = in_native_function(&mut context, |cx| wasm::compile(cx, &module).is_err());
+        assert!(compiled.is_err(), "{feature} is off when compiling");
     }
 }
 

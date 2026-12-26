@@ -25,6 +25,7 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 pub use limits::{MODULE_BYTES, in_use};
+use wasmparser::Validator;
 use wasmtime::{Config, Engine, ExternType, OptLevel, WasmFeatures};
 
 use super::context::JSContext;
@@ -210,7 +211,11 @@ impl Module {
 /// `WebAssembly.validate`.
 #[must_use]
 pub fn validate(bytes: &[u8]) -> bool {
-    wasmtime::Module::validate(engine(), bytes).is_ok()
+    // Not `wasmtime::Module::validate`: it reads the module with a parser that has every
+    // feature on, so it accepts compact imports, which compiling refuses.
+    Validator::new_with_features(FEATURES_ON)
+        .validate_all(bytes)
+        .is_ok()
 }
 
 /// Compiles a module. A `CompileError` is pending if it cannot be.
@@ -423,4 +428,15 @@ pub fn define_in_namespace(
 /// The name of a property of an import object.
 fn key(name: &str) -> JsString {
     JsString::from(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FEATURES_OFF, FEATURES_ON, WasmFeatures};
+
+    #[test]
+    fn every_feature_is_on_or_off() {
+        assert_eq!(FEATURES_ON.union(FEATURES_OFF), WasmFeatures::all());
+        assert!(FEATURES_ON.intersection(FEATURES_OFF).is_empty());
+    }
 }

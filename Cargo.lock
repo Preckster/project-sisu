@@ -8378,6 +8378,7 @@ dependencies = [
  "mozjs",
  "servo-jstraceable-derive",
  "stacker",
+ "wasmparser 0.254.2",
  "wasmtime",
 ]
 

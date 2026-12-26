@@ -315,6 +315,8 @@ uuid = { version = "1.23.3", features = ["v4", "v5"] }
 vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "multithreading", "text", "u8_pipeline"] }
 walkdir = "2.5"
 warp = "0.4.2"
+# The version that `wasmtime` uses: `preck-js` validates with its parser.
+wasmparser = { version = "=0.254.2", default-features = false, features = ["features", "std", "validate"] }
 wasmtime = { version = "=48.0.12", default-features = false, features = ["cranelift", "pulley", "runtime", "std"] }
 web_atoms = "0.3.0"
 webdriver = "0.54.0"
