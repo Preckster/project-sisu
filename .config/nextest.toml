@@ -18,6 +18,11 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & test(/_is_loaded_again$/)'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
+# Each opens many tabs and navigates in them, ordinary and private (#1463).
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(/^test_removed_history_states_are_deleted_/)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 # Each waits up to 30 s for a page: a busy machine took more than 10 s for the first (issue #1619).
 [[profile.default.overrides]]
 filter = 'package(servo) & binary(=multiprocess) & (test(=test_back_before_the_left_page_is_discarded_in_several_processes) | test(=test_address_while_the_page_is_loaded_again_in_several_processes) | test(=test_address_before_the_left_page_is_discarded_in_several_processes) | test(=test_a_window_that_closes_does_not_load_its_page_again_in_several_processes))'

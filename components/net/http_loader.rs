@@ -141,7 +141,9 @@ pub struct HttpState {
     pub http_cache: HttpCache,
     pub auth_cache: RwLock<AuthCache>,
     pub cors_cache: RwLock<CorsCache>,
-    pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
+    /// The data of each history state, `None` once it is deleted. State numbers are not used
+    /// again.
+    pub history_states: RwLock<FxHashMap<HistoryStateId, Option<Vec<u8>>>>,
     /// The proxy configuration and what connects under it. Take it once for a request, with
     /// [`HttpState::road`], since it is replaced when the configuration changes.
     pub road: RwLock<StdArc<Road>>,
@@ -193,6 +195,18 @@ impl HttpState {
                 path: path!["memory-cache", suffix],
                 kind: ReportKind::ExplicitJemallocHeapSize,
                 size: self.http_cache.size_of(ops),
+            },
+            // The bytes of the states that pages keep with entries of their history.
+            Report {
+                path: path!["history-states", suffix],
+                kind: ReportKind::ExplicitJemallocHeapSize,
+                size: self
+                    .history_states
+                    .read()
+                    .values()
+                    .flatten()
+                    .map(Vec::len)
+                    .sum(),
             },
             Report {
                 path: path!["hsts-list", suffix],
