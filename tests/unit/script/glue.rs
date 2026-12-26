@@ -564,30 +564,39 @@ fn a_page_that_holds_a_lot_ends_with_no_live_object() {
 }
 
 /// The `WindowProxy` of a frame whose page is in another script thread (decision D5 of
-/// `docs/design/boa-swap/milestone-5.md`): script reads nothing from it, not what the frame's page has and not what
-/// every object inherits, and it stays one object while its browsing context navigates to this thread and back.
+/// `docs/design/boa-swap/milestone-5.md`) is one of another origin: script gets `undefined` for `then` and for the
+/// symbols of HTML's `CrossOriginPropertyFallback`, a `null` prototype, and a `SecurityError` for everything else,
+/// also for what every object inherits. It stays one object while its browsing context navigates to this thread,
+/// where it reaches the window of that page, and back.
 /// (A script of a page that reaches it through `iframe.contentWindow` waits for the getter.)
 #[test]
-fn the_window_proxy_of_another_thread_is_empty() {
+fn the_window_proxy_of_another_thread_is_of_another_origin() {
     in_a_window(|page| {
         let remote = page.add_remote_window("remote");
-        let empty = "
-            return typeof remote === 'object' && Object.getPrototypeOf(remote) === null &&
-                Reflect.ownKeys(remote).length === 0 && remote.document === undefined &&
-                remote.location === undefined && remote.window === undefined &&
-                remote.toString === undefined && remote !== globalThis;
+        let refused = "
+            const throws = (read) => {
+                try { read(); } catch (error) { return error.name === 'SecurityError'; }
+                return false;
+            };
+            return typeof remote === 'object' && remote !== globalThis &&
+                Object.getPrototypeOf(remote) === null &&
+                ['then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable]
+                    .every((key) => remote[key] === undefined) &&
+                ['document', 'location', 'window', 'toString', 'valueOf']
+                    .every((name) => throws(() => remote[name])) &&
+                throws(() => Reflect.ownKeys(remote));
             ";
-        page.check(empty);
+        page.check(refused);
         assert!(page.is_remote(&remote));
         page.check("globalThis.kept = remote; return true;");
 
         page.navigate_here(&remote);
         assert!(!page.is_remote(&remote));
-        page.check(empty);
+        page.check("return kept === remote && remote.document === document;");
 
         page.navigate_away(&remote);
         assert!(page.is_remote(&remote));
-        page.check(empty);
+        page.check(refused);
         page.check("return kept === remote;");
     });
 }
