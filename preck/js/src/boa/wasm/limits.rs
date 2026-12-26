@@ -39,8 +39,10 @@ pub(super) struct Limits {
 /// The counts of a realm.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Taken {
+    instances: usize,
     memory: usize,
     memories: usize,
+    tables: usize,
     table_elements: usize,
 }
 
@@ -66,13 +68,18 @@ fn take(used: &AtomicUsize, more: usize, limit: usize) -> bool {
 }
 
 impl Limits {
-    /// Takes the memories that a module defines, before it is instantiated: `false` if there are
-    /// too many.
-    pub(super) fn take_memories(&mut self, count: usize) -> bool {
-        let fits = self.taken.memories.saturating_add(count) <= REALM_MEMORIES &&
-            take(&MEMORIES_IN_USE, count, PROCESS_MEMORIES);
+    /// Takes an instance, and the memories and tables that its module defines, before it is
+    /// instantiated: `false`, and nothing is taken, if there are too many of one of them.
+    pub(super) fn take_instance(&mut self, memories: usize, tables: usize) -> bool {
+        // The process's count comes last: it is the one that would have to be given back.
+        let fits = self.taken.instances < INSTANCES &&
+            self.taken.tables.saturating_add(tables) <= TABLES &&
+            self.taken.memories.saturating_add(memories) <= REALM_MEMORIES &&
+            take(&MEMORIES_IN_USE, memories, PROCESS_MEMORIES);
         if fits {
-            self.taken.memories += count;
+            self.taken.instances += 1;
+            self.taken.tables += tables;
+            self.taken.memories += memories;
         }
         fits
     }
@@ -136,18 +143,19 @@ impl ResourceLimiter for Limits {
         Ok(fits)
     }
 
+    // Wasmtime counts the instance, memories and tables of an instantiation that it then
+    // refuses, and never takes them back: its limits are out of reach, and `take_instance` holds
+    // the realm to its own.
     fn instances(&self) -> usize {
-        INSTANCES
+        usize::MAX
     }
 
     fn tables(&self) -> usize {
-        TABLES
+        usize::MAX
     }
 
     fn memories(&self) -> usize {
-        // Wasmtime counts the memories of an instantiation that it then refuses, and never
-        // takes them back: its limit is far off, and `take_memories` holds the realm to its own.
-        10_000
+        usize::MAX
     }
 }
 
@@ -196,11 +204,12 @@ mod tests {
     #[test]
     fn what_a_refused_instantiation_took_is_given_back() {
         let mut limits = Limits::default();
-        assert!(limits.take_memories(1));
+        assert!(limits.take_instance(1, 1));
         let before = limits.taken();
-        assert!(limits.take_memories(2));
+        assert!(limits.take_instance(2, 3));
         assert!(limits.memory_growing(0, 1 << 20, None).unwrap());
         limits.give_back(before);
         assert_eq!((limits.taken.memories, limits.taken.memory), (1, 0));
+        assert_eq!((limits.taken.instances, limits.taken.tables), (1, 1));
     }
 }

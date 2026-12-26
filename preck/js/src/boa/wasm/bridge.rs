@@ -13,20 +13,26 @@
 //! realm, whose store runs.
 //!
 //! The store is borrowed while Wasm runs. While a host function runs script, its `Caller` is
-//! kept in the state, and a call from that script back into Wasm goes through the `Caller`.
+//! kept in the frame of the entry, and a call from that script back into Wasm goes through it.
 //!
 //! # The `unsafe`
 //!
 //! Two pointers are made from references and dereferenced later: the `Context` of an entry
-//! ([`Frame`]) and the `Caller` of a host function ([`State::caller`]). The rule for both: the
-//! reference that a pointer was made from is not used while the pointer is.
+//! ([`Frame::context`]) and the `Caller` of a host function ([`Frame::caller`]). The rule for
+//! both: the reference that a pointer was made from is not used while the pointer is. And no two
+//! references are made of one `Caller`: [`State::with_store`] takes it out of its frame while it
+//! is in use.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use boa_engine::error::RuntimeLimitError;
 use boa_engine::object::FunctionObjectBuilder;
+use boa_engine::vm::RuntimeLimits;
 use boa_engine::{
     Context, JsBigInt, JsData, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue,
     NativeFunction, Source,
@@ -39,6 +45,7 @@ use wasmtime::{
 
 use super::limits::Limits;
 use super::{Module, engine, key};
+use crate::boa::object::object_to_raw;
 
 /// How many calls into Wasm may run inside each other. Boa's limit counts the frames of script,
 /// not the native stack that an entry into Wasmtime uses.
@@ -91,6 +98,13 @@ pub(super) struct State {
     imports: GcRefCell<Vec<JsObject>>,
     /// The function objects of the exported functions, each with its function.
     exports: GcRefCell<Vec<Export>>,
+    /// The place in `exports` of each function, by what `Func::to_raw` gives.
+    #[unsafe_ignore_trace]
+    by_function: RefCell<HashMap<usize, usize>>,
+    /// The place in `exports` of each function object, by its address. `exports` keeps the
+    /// object, and Boa's collector moves nothing.
+    #[unsafe_ignore_trace]
+    by_object: RefCell<HashMap<usize, usize>>,
     errors: Vec<JsObject>,
     to_list: JsObject,
     freeze: JsObject,
@@ -101,13 +115,44 @@ struct Export {
     object: JsObject,
     #[unsafe_ignore_trace]
     function: Func,
-    /// What `Func::to_raw` gives, which is the same for the same function.
-    #[unsafe_ignore_trace]
-    identity: usize,
 }
 
 #[derive(Trace, Finalize, JsData)]
 struct RealmState(Gc<State>);
+
+/// A context whose script nothing stops: no interrupt and no limit on depth. For the prelude,
+/// which must run whenever a realm's state is made. The host's flag and limits are put back by
+/// the drop; a request made meanwhile is in the flag, which is not touched.
+struct Unstopped<'a> {
+    context: &'a mut Context,
+    interrupt: Arc<AtomicBool>,
+    limits: RuntimeLimits,
+}
+
+impl<'a> Unstopped<'a> {
+    fn new(context: &'a mut Context) -> Self {
+        let interrupt = context.interrupt_flag();
+        let limits = context.runtime_limits();
+        context.set_interrupt_flag(Arc::default());
+        let mut unlimited = limits;
+        unlimited.set_recursion_limit(usize::MAX);
+        unlimited.set_stack_size_limit(usize::MAX);
+        unlimited.disable_loop_iteration_limit();
+        context.set_runtime_limits(unlimited);
+        Unstopped {
+            context,
+            interrupt,
+            limits,
+        }
+    }
+}
+
+impl Drop for Unstopped<'_> {
+    fn drop(&mut self) {
+        self.context.set_interrupt_flag(self.interrupt.clone());
+        self.context.set_runtime_limits(self.limits);
+    }
+}
 
 /// One entry into Wasm. What a level of the calls between script and Wasm has of its own is here
 /// and not in the realm's state, where a second level would overwrite it.
@@ -225,7 +270,8 @@ impl State {
     }
 
     fn new(context: &mut Context) -> Gc<State> {
-        let made = context
+        let made = Unstopped::new(context)
+            .context
             .eval(Source::from_bytes(PRELUDE))
             .expect("the prelude of WebAssembly runs in a new realm");
         let made = made.as_object().expect("the prelude gives an array");
@@ -244,7 +290,7 @@ impl State {
         // Wasmtime asks this when the engine's epoch has moved, which `interrupt` does for
         // every thread: each looks at its own flag.
         store.epoch_deadline_callback(move |_| {
-            Ok(if interrupt.load(std::sync::atomic::Ordering::Acquire) {
+            Ok(if interrupt.load(Ordering::Acquire) {
                 UpdateDeadline::Interrupt
             } else {
                 UpdateDeadline::Continue(1)
@@ -254,6 +300,8 @@ impl State {
             store: RefCell::new(store),
             imports: GcRefCell::new(Vec::new()),
             exports: GcRefCell::new(Vec::new()),
+            by_function: RefCell::default(),
+            by_object: RefCell::default(),
             errors,
             to_list,
             freeze,
@@ -320,7 +368,7 @@ impl State {
             let entry = Entry::new(context, this.clone())?;
             store.set_epoch_deadline(1);
             // Looked at after the deadline is set, so that no request is missed between them.
-            let result = if interrupt.load(std::sync::atomic::Ordering::Acquire) {
+            let result = if interrupt.load(Ordering::Acquire) {
                 Err(Trap::Interrupt.into())
             } else {
                 body(store)
@@ -526,19 +574,14 @@ fn export_object(
     name: u32,
     context: &mut Context,
 ) -> JsResult<JsObject> {
-    let (identity, length) = State::with_store(state, |mut store| {
+    let (raw, length) = State::with_store(state, |mut store| {
         (
             function.to_raw(&mut store) as usize,
             function.ty(&store).params().len(),
         )
     })?;
-    if let Some(export) = state
-        .exports
-        .borrow()
-        .iter()
-        .find(|export| export.identity == identity)
-    {
-        return Ok(export.object.clone());
+    if let Some(&index) = state.by_function.borrow().get(&raw) {
+        return Ok(state.exports.borrow()[index].object.clone());
     }
     let index = state.exports.borrow().len();
     let object: JsObject = FunctionObjectBuilder::new(
@@ -549,18 +592,22 @@ fn export_object(
     .length(length)
     .build()
     .into();
+    state.by_function.borrow_mut().insert(raw, index);
+    state
+        .by_object
+        .borrow_mut()
+        .insert(object_to_raw(&object) as usize, index);
     state.exports.borrow_mut().push(Export {
         object: object.clone(),
         function,
-        identity,
     });
     Ok(object)
 }
 
 /// What an import is linked to, found by reading the import object.
 enum Found {
-    /// An exported function of this store.
-    Wasm(Func),
+    /// An exported function of this store, and its function object.
+    Wasm(Func, JsObject),
     /// A JavaScript function.
     Script(JsObject),
 }
@@ -608,11 +655,10 @@ fn read_imports(
             ));
         };
         let exported = state
-            .exports
+            .by_object
             .borrow()
-            .iter()
-            .find(|export| JsObject::equals(&export.object, &function))
-            .map(|export| export.function);
+            .get(&(object_to_raw(&function) as usize))
+            .map(|&index| state.exports.borrow()[index].function);
         found.push(match exported {
             Some(exported) => {
                 let has = State::with_store(state, |store| exported.ty(&store))?;
@@ -623,7 +669,7 @@ fn read_imports(
                         context,
                     ));
                 }
-                (Found::Wasm(exported), ty)
+                (Found::Wasm(exported, function), ty)
             },
             None => (Found::Script(function), ty),
         });
@@ -639,10 +685,21 @@ pub(super) fn instantiate(
 ) -> JsResult<JsObject> {
     let state = State::of(context);
     let found = read_imports(&state, module, imports, context)?;
+    // The function objects of the imports that are exported functions, in the module's order.
+    // Wasmtime gives an imported function another address in each instance that imports it, so
+    // one that is exported again is known by its index and not by `Func::to_raw`. (A function
+    // read out of a table will have the same trap.)
+    let linked: Vec<Option<JsObject>> = found
+        .iter()
+        .map(|(found, _)| match found {
+            Found::Wasm(_, object) => Some(object.clone()),
+            Found::Script(_) => None,
+        })
+        .collect();
     let externs = found
         .into_iter()
         .map(|(found, ty)| match found {
-            Found::Wasm(function) => Ok(function.into()),
+            Found::Wasm(function, _) => Ok(function.into()),
             Found::Script(function) => {
                 let number = state.imports.borrow().len();
                 state.imports.borrow_mut().push(function);
@@ -661,10 +718,13 @@ pub(super) fn instantiate(
     // What Wasmtime refuses before that is a limit, or an allocation that failed.
     let mut refused = None;
     let instance = State::run(&state, context, |mut store| {
-        let memories = module.inner.resources_required().num_memories as usize;
+        let required = module.inner.resources_required();
         let before = store.data().taken();
-        if !store.data_mut().take_memories(memories) {
-            refused = Some("too many memories".to_owned());
+        if !store
+            .data_mut()
+            .take_instance(required.num_memories as usize, required.num_tables as usize)
+        {
+            refused = Some("too many instances, tables or memories".to_owned());
             return Ok(None);
         }
         match Instance::new(&mut store, &module.inner, &externs) {
@@ -691,13 +751,12 @@ pub(super) fn instantiate(
         let Some(function) = function else {
             continue;
         };
-        let name = module
-            .sections
-            .function_exports
-            .get(export.name())
-            .copied()
-            .unwrap_or(0);
-        let object = export_object(&state, function, name, context)?;
+        // The index of the function in the module, which is also its name.
+        let index = module.sections.function_exports.get(export.name()).copied();
+        let object = match index.and_then(|index| linked.get(index as usize)?.clone()) {
+            Some(object) => object,
+            None => export_object(&state, function, index.unwrap_or(0), context)?,
+        };
         exports.create_data_property_or_throw(key(export.name()), object, context)?;
     }
     state

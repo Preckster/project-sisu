@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! How long the script's thread compiles for, at the most: run by hand, in a release build
-//! (`docs/design/boa-swap/milestone-8.md`, section 7):
+//! How long the script's thread compiles for, and how much memory that takes, at the most: run
+//! by hand, in a release build, on Linux (`docs/design/boa-swap/milestone-8.md`, section 7).
+//! Each module is compiled in a process of its own, so that its peak memory is its own:
 //!
 //! `cargo test --release -p preck-js --no-default-features --features boa --test
 //! wasm_compile_time -- --ignored --nocapture`
@@ -18,6 +19,7 @@
 
 mod wasm_common;
 
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use boa_engine::Context;
@@ -27,6 +29,25 @@ use wasm_common::*;
 
 /// What the longest of these may take on the CI runner, in a release build.
 const THRESHOLD: Duration = Duration::from_secs(1);
+
+/// The most that the process may have held when it has compiled one of them, in KiB.
+const MEMORY_CEILING: u64 = 512 * 1024;
+
+/// Set in a child process to the name of the one module that it compiles.
+const ONE: &str = "PRECK_WASM_COMPILE_ONE";
+
+/// The most that this process has held, in KiB.
+fn peak_memory() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let line = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmHWM:"))?;
+            line.trim().strip_suffix(" kB")?.parse().ok()
+        })
+        .expect("Linux says what the process has held")
+}
 
 fn time(what: &str, module: &[u8]) -> Duration {
     assert!(module.len() <= wasm::MODULE_BYTES, "{what} is not accepted");
@@ -115,39 +136,86 @@ fn nested_blocks(depth: usize) -> Vec<u8> {
     code
 }
 
+/// The module of this name. The limit of the JavaScript interface on one body is 7,654,321
+/// bytes, and on locals 50,000 with the parameters.
+fn module(what: &str) -> Vec<u8> {
+    let one = |locals: usize, body: &[u8]| {
+        Builder::default()
+            .function_with_locals("f", &[I32], &[], locals as u32, body)
+            .build()
+    };
+    let many = |count: usize, locals: u32, body: &[u8]| {
+        let mut many = Builder::default();
+        for index in 0..count {
+            many = many.function_with_locals(&format!("f{index}"), &[I32], &[], locals, body);
+        }
+        many.build()
+    };
+    match what {
+        "one long body" => one(0, &sums(7_654_300)),
+        "49,999 locals live at once" => one(49_999, &many_locals(49_999)),
+        "a br_table of 50,000 targets" => one(100, &branch_table(50_000, 100)),
+        "a br_table across 10,000 live locals" => one(10_000, &branch_table(1_000, 10_000)),
+        "100,000 nested blocks" => one(0, &nested_blocks(100_000)),
+        "many functions" => many(250, 0, &sums(65_000)),
+        "many br_tables of 50,000 targets" => {
+            let body = branch_table(50_000, 100);
+            // Under the cap with what a function takes besides its body.
+            many(wasm::MODULE_BYTES / (body.len() + 64), 100, &body)
+        },
+        _ => panic!("no module {what}"),
+    }
+}
+
+/// The modules, and whether each is held to the time. The `br_table` shapes are not: no cap helps,
+/// and they are why WebAssembly is off by default until it is compiled off the script's thread.
+const MODULES: [(&str, bool); 7] = [
+    ("one long body", true),
+    ("49,999 locals live at once", true),
+    ("100,000 nested blocks", true),
+    ("many functions", true),
+    ("a br_table of 50,000 targets", false),
+    ("a br_table across 10,000 live locals", false),
+    ("many br_tables of 50,000 targets", false),
+];
+
 #[test]
 #[ignore = "a measurement, not a check"]
 fn compile_time_at_the_limits() {
-    let mut times = Vec::new();
-    let mut one = |what: &str, locals: usize, body: &[u8]| {
-        let module = Builder::default().function_with_locals("f", &[I32], &[], locals as u32, body);
-        times.push((what.to_owned(), time(what, &module.build())));
-    };
-    // The limit of the JavaScript interface on one body is 7,654,321 bytes, and on locals
-    // 50,000 with the parameters.
-    one("one long body", 0, &sums(7_654_300));
-    one("49,999 locals live at once", 49_999, &many_locals(49_999));
-    one(
-        "a br_table of 50,000 targets",
-        100,
-        &branch_table(50_000, 100),
-    );
-    one(
-        "a br_table across 10,000 live locals",
-        10_000,
-        &branch_table(1_000, 10_000),
-    );
-    one("100,000 nested blocks", 0, &nested_blocks(100_000));
-
-    let body = sums(65_000);
-    let mut many = Builder::default();
-    for index in 0..250 {
-        many = many.function(&format!("f{index}"), &[I32], &[], &body);
+    if let Ok(what) = std::env::var(ONE) {
+        let taken = time(&what, &module(&what));
+        println!("RESULT {} {}", taken.as_millis(), peak_memory());
+        return;
     }
-    let many = many.build();
-    assert!(many.len() <= wasm::MODULE_BYTES);
-    times.push(("many functions".to_owned(), time("many functions", &many)));
-
-    let slow: Vec<_> = times.iter().filter(|(_, time)| *time > THRESHOLD).collect();
-    assert!(slow.is_empty(), "over {THRESHOLD:?}: {slow:?}");
+    let mut over = Vec::new();
+    for (what, held_to_the_time) in MODULES {
+        let child = Command::new(std::env::current_exe().expect("this test's program"))
+            .args([
+                "compile_time_at_the_limits",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(ONE, what)
+            .output()
+            .expect("the test's program runs");
+        let output = String::from_utf8_lossy(&child.stdout);
+        let result = output
+            .split_once("RESULT ")
+            .and_then(|(_, rest)| rest.lines().next()?.split_once(' '));
+        let Some((millis, memory)) = result else {
+            panic!("{what}: {output}{}", String::from_utf8_lossy(&child.stderr));
+        };
+        let taken = Duration::from_millis(millis.parse().expect("milliseconds"));
+        let memory: u64 = memory.parse().expect("KiB");
+        println!("{what}: {taken:?}, peak {} MiB", memory / 1024);
+        if held_to_the_time && taken > THRESHOLD {
+            over.push(format!("{what} took {taken:?}"));
+        }
+        // No shape is let off the memory: with one process its end is the browser's.
+        if memory > MEMORY_CEILING {
+            over.push(format!("{what} took {} MiB", memory / 1024));
+        }
+    }
+    assert!(over.is_empty(), "{over:?}");
 }

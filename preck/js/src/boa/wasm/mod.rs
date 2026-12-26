@@ -33,9 +33,10 @@ use super::dom::{ContextAccess, world_interface_object};
 use super::jsapi::JSObject;
 use super::object::{object_from_raw, object_to_raw};
 
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+
 /// The engine of the process: Pulley, whose code is data, so that nothing is made executable.
 fn engine() -> &'static Engine {
-    static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
         let mut config = Config::new();
         let pulley = if cfg!(target_pointer_width = "64") {
@@ -71,7 +72,10 @@ fn engine() -> &'static Engine {
 /// Makes every running call of Wasm look at its thread's interrupt flag. Called by
 /// `ThreadSafeJSContext::request_interrupt_callback` after it has set the flag; any thread may.
 pub(crate) fn interrupt() {
-    engine().increment_epoch();
+    // With no engine yet nothing runs, and a call that starts later looks at the flag itself.
+    if let Some(engine) = ENGINE.get() {
+        engine.increment_epoch();
+    }
 }
 
 /// A compiled module. It can be cloned cheaply.

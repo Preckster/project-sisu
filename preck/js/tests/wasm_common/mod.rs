@@ -124,6 +124,15 @@ impl Builder {
         self
     }
 
+    /// Exports the function `index`, which may be an import, as `export`.
+    pub fn export(mut self, export: &str, index: u8) -> Self {
+        let mut entry = name(export);
+        entry.push(0x00);
+        entry.push(index);
+        self.exports.push(entry);
+        self
+    }
+
     /// A table of functions with `elements` elements.
     pub fn table(mut self, elements: u32) -> Self {
         self.table = Some(elements);

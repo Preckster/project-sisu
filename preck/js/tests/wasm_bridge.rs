@@ -21,7 +21,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use boa_engine::{Context, JsResult, JsValue, NativeFunction, Script, Source, js_string};
+use js::context::in_native_function;
 use js::rust::ThreadSafeJSContext;
+use js::wasm;
 use wasm_common::*;
 
 /// `call` calls the imported `env.f`; `trap` traps; `spin` never ends.
@@ -100,6 +102,57 @@ fn an_exported_function_is_one_object_and_is_named_by_its_index() {
         ),
         "1,3,0,true,"
     );
+}
+
+#[test]
+fn a_function_that_is_exported_again_is_the_same_object() {
+    let mut context = context();
+    let own = Builder::default()
+        .function("first", &[], &[], &[])
+        .function("own", &[], &[], &[]);
+    declare(&mut context, "OWN", &own);
+    let again = Builder::default().import("f", &[], &[]).export("again", 0);
+    declare(&mut context, "AGAIN", &again);
+    // And once more, from the instance that only passed it on.
+    assert_eq!(
+        eval(
+            &mut context,
+            "var a = instantiate(OWN);
+             var b = instantiate(AGAIN, { env: { f: a.own } });
+             var c = instantiate(AGAIN, { env: { f: b.again } });
+             [b.again === a.own, c.again === a.own, a.own.name, c.again.name].join()"
+        ),
+        "true,true,1,1"
+    );
+}
+
+#[test]
+fn the_first_use_is_not_stopped_by_an_interrupt_or_a_limit() {
+    for interrupted in [true, false] {
+        let mut context = Context::default();
+        context
+            .interrupt_flag()
+            .store(interrupted, Ordering::Release);
+        if !interrupted {
+            context.runtime_limits_mut().set_recursion_limit(0);
+        }
+        let limit = context.runtime_limits().recursion_limit();
+        // The state of the realm is made here, to make the `CompileError`.
+        let refused =
+            in_native_function(&mut context, |cx| wasm::compile(cx, b"no module").is_err());
+        assert!(refused.is_err(), "an error is pending");
+        assert_eq!(
+            context.interrupt_flag().load(Ordering::Acquire),
+            interrupted
+        );
+        assert_eq!(context.runtime_limits().recursion_limit(), limit);
+        context.interrupt_flag().store(false, Ordering::Release);
+        context.runtime_limits_mut().set_recursion_limit(512);
+        // The three types are there.
+        let types = in_native_function(&mut context, |cx| wasm::compile(cx, b"no module").is_err());
+        let error = types.expect_err("an error is pending").to_string();
+        assert!(error.contains("CompileError"), "{error}");
+    }
 }
 
 #[test]

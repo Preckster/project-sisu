@@ -15,8 +15,9 @@
 mod wasm_common;
 
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
-use boa_engine::Context;
+use boa_engine::{Context, JsResult, JsValue, NativeFunction, js_string};
 use js::context::in_native_function;
 use js::wasm;
 use wasm_common::*;
@@ -76,6 +77,89 @@ fn memories_and_tables_are_refused_at_the_limit() {
     // Collected while this test has the process to itself: the other one looks at the counts.
     drop(context);
     boa_gc::force_collect();
+}
+
+#[test]
+fn a_refused_instantiation_takes_no_instance_and_no_table() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut context = context();
+    // More elements than a realm may have.
+    declare(&mut context, "OVER", &Builder::default().table(11_000_000));
+    declare(&mut context, "TABLE", &Builder::default().table(1));
+    // More than the realm may have of instances, and of tables.
+    assert_eq!(
+        eval(
+            &mut context,
+            "var refused = 0;
+             for (var i = 0; i < 1100; i++) {
+                 try { instantiate(OVER) } catch (e) { if (e instanceof RangeError) refused++ }
+             }
+             String(refused)"
+        ),
+        "1100"
+    );
+    assert_eq!(make(&mut context, "TABLE", 101), "RangeError after 100");
+    declare(&mut context, "NONE", &Builder::default());
+    assert_eq!(make(&mut context, "NONE", 1_000), "RangeError after 900");
+}
+
+/// What the start function's import does in the test below.
+fn interrupt(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    context.interrupt_flag().store(true, Ordering::Release);
+    Ok(JsValue::undefined())
+}
+
+#[test]
+fn a_start_function_whose_import_throws_keeps_the_instance() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = wasm::in_use();
+    let mut context = context();
+    context
+        .register_global_builtin_callable(
+            js_string!("interrupt"),
+            0,
+            NativeFunction::from_fn_ptr(interrupt),
+        )
+        .expect("a new realm has no `interrupt`");
+    // The import is the function 0, the start function is 1 and calls it.
+    let module = Builder::default()
+        .import("f", &[], &[])
+        .function("start", &[], &[], &call(0))
+        .memory(1_024)
+        .start(1);
+    declare(&mut context, "M", &module);
+    assert_eq!(
+        eval(
+            &mut context,
+            "var thrown = {};
+             try { instantiate(M, { env: { f: () => { throw thrown } } }); 'none' }
+             catch (e) { String(e === thrown) }"
+        ),
+        "true"
+    );
+    // The memory stays: the store keeps the instance until it goes.
+    assert_eq!(wasm::in_use(), (before.0 + (64 << 20), before.1 + 1));
+
+    let stopped = run(
+        &mut context,
+        "var log = [];
+         try { instantiate(M, { env: { f: interrupt } }) }
+         catch (e) { log.push('caught') }
+         finally { log.push('finally') }",
+    );
+    let error = stopped.expect_err("the interrupt ends the script");
+    assert!(error.to_string().contains("Interrupted"), "{error}");
+    context.interrupt_flag().store(false, Ordering::Release);
+    assert_eq!(eval(&mut context, "log.join()"), "");
+    assert_eq!(wasm::in_use(), (before.0 + (128 << 20), before.1 + 2));
+
+    drop(context);
+    boa_gc::force_collect();
+    assert_eq!(wasm::in_use(), before);
 }
 
 #[test]

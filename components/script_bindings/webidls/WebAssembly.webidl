@@ -10,6 +10,8 @@
  * Boa builds only: SpiderMonkey has its own `WebAssembly` (docs/design/boa-swap/milestone-8.md,
  * section 2). The parser does not know `[LegacyNamespace]`, so `Bindings.conf` says that
  * `Module` and `Instance` belong to the namespace. The error types are not WebIDL.
+ *
+ * Off by default: compiling runs on the script's thread and nothing interrupts it (section 7).
  */
 // skip-unless ENGINE_BOA
 
@@ -18,7 +20,7 @@ dictionary WebAssemblyInstantiatedSource {
   required Instance instance;
 };
 
-[Exposed=(Window,Worker)]
+[Exposed=(Window,Worker), Pref="dom_webassembly_boa_enabled"]
 namespace WebAssembly {
   boolean validate(BufferSource bytes);
   [NewObject, Throws] Promise<Module> compile(BufferSource bytes);
@@ -48,7 +50,7 @@ dictionary ModuleImportDescriptor {
   required ImportExportKind kind;
 };
 
-[Exposed=(Window,Worker)]
+[Exposed=(Window,Worker), Pref="dom_webassembly_boa_enabled"]
 interface Module {
   [Throws] constructor(BufferSource bytes);
   static sequence<ModuleExportDescriptor> exports(Module moduleObject);
@@ -57,7 +59,7 @@ interface Module {
   static object customSections(Module moduleObject, DOMString sectionName);
 };
 
-[Exposed=(Window,Worker)]
+[Exposed=(Window,Worker), Pref="dom_webassembly_boa_enabled"]
 interface Instance {
   [Throws] constructor(Module module, optional object importObject);
   // `[SameObject]` in the standard, which the parser allows on interface types only.
