@@ -370,6 +370,7 @@ impl App {
             menu: menu::MenuState::default(),
             tab_menu: None,
             downloads_said: None,
+            card_said: None,
             kept_said: options
                 .keeps_nothing
                 .as_ref()

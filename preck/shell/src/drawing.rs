@@ -61,6 +61,45 @@ pub fn variables(
         .collect()
 }
 
+/// What the window says of the graphics adapter that draws the pages on the card (issue
+/// #1763). `window` and `pages` are the LUIDs of the two adapters, where they are known;
+/// `processor` says that the window is drawn by the processor.
+pub fn adapters_note(
+    window: Option<(u32, i32)>,
+    pages: Option<(u32, i32)>,
+    processor: bool,
+) -> &'static str {
+    match (window, pages) {
+        _ if processor => "the window is drawn by the processor",
+        (Some(window), Some(pages)) if window == pages => "the same as the window's",
+        (Some(_), Some(_)) => {
+            "not the one that the window draws on: both go on, and the page's picture is copied"
+        },
+        _ => "not known to be the window's",
+    }
+}
+
+/// Whether there is something to say of the window's adapter yet. `has_device` says that the
+/// window has a device, which need not have a LUID (one of Vulkan's or GL's has none).
+pub fn window_has_answered(window: Option<(u32, i32)>, has_device: bool, processor: bool) -> bool {
+    window.is_some() || has_device || processor
+}
+
+/// Has the engine take the adapter that the window is going to draw on. Call it before the
+/// engine is started, and after [`choose`].
+#[cfg(feature = "window")]
+pub fn draw_pages_beside_the_window() {
+    // Elsewhere adapters have no LUID, and asking would start a driver for nothing.
+    if !cfg!(windows) {
+        return;
+    }
+    let asked_by_name = std::env::var("ICED_BACKEND").is_ok_and(|backend| backend == "wgpu");
+    let processor = std::env::var("ICED_BACKEND").is_ok_and(|backend| backend == "tiny-skia");
+    if !processor {
+        servo::SoftwareRenderingContext::draw_beside(iced_wgpu::luid_to_be_taken(asked_by_name));
+    }
+}
+
 /// Makes what the pages are drawn into on the card, and where that fails, on the processor. The
 /// second value says whether it is the card's.
 ///
@@ -325,6 +364,14 @@ mod tests {
     const NONE: fn(&str) -> bool = |_| false;
 
     #[test]
+    fn a_window_whose_device_has_no_luid_is_still_spoken_of() {
+        assert!(!window_has_answered(None, false, false));
+        assert!(window_has_answered(None, true, false));
+        assert!(window_has_answered(None, false, true));
+        assert!(window_has_answered(Some((1, 0)), false, false));
+    }
+
+    #[test]
     fn software_asks_for_the_processor_whatever_else_is_said() {
         for windows in [false, true] {
             assert_eq!(
@@ -406,6 +453,23 @@ mod tests {
         assert_eq!(
             card_or_processor(|| Err::<&str, _>("no adapter"), || Err("nor this")),
             Err("nor this")
+        );
+    }
+
+    #[test]
+    fn what_is_said_of_the_two_adapters() {
+        let (one, two) = (Some((1, 0)), Some((2, 0)));
+        assert_eq!(adapters_note(one, one, false), "the same as the window's");
+        assert!(adapters_note(one, two, false).starts_with("not the one"));
+        for (window, pages) in [(None, one), (one, None), (None, None)] {
+            assert_eq!(
+                adapters_note(window, pages, false),
+                "not known to be the window's"
+            );
+        }
+        assert_eq!(
+            adapters_note(None, one, true),
+            "the window is drawn by the processor"
         );
     }
 
