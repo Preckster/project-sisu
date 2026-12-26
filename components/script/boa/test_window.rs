@@ -66,8 +66,8 @@ use servo_base::id::{
     PipelineNamespaceId, PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{
-    BlobImpl, LoadData, MessagePortImpl, ScriptToConstellationMessage, TargetSnapshotParams,
-    TransferableOffscreenCanvas,
+    BlobImpl, LoadData, MessagePortImpl, ScriptToConstellationMessage, StructuredSerializedData,
+    TargetSnapshotParams, TransferableOffscreenCanvas,
 };
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
@@ -385,6 +385,49 @@ impl RealWindow<'_> {
         match structuredclone::read(cx, global, data, result.handle_mut()) {
             Ok(_) => {
                 assert!(result.is_boolean() && result.to_boolean());
+                true
+            },
+            Err(Error::DataClone(_)) => false,
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+
+    /// Whether `structuredclone::read` reads a message of `true` that carries one port, and whose bytes name a
+    /// transferred object for each of `interfaces`, all with the port's numbers. `index` replaces the port's.
+    ///
+    /// # Panics
+    /// If the message is read as another value, or fails with another error than `DataCloneError`.
+    pub fn reads_a_transferred_port(
+        &mut self,
+        interfaces: &[u32],
+        index: impl FnOnce(u32) -> u32,
+    ) -> bool {
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm.current_realm();
+        let id = MessagePortId::new();
+        let index = index(id.index.0.get());
+        // Version 1: tag 23, the count, for each entry tag 22 and three numbers, and `true`.
+        let mut serialized = b"SCLN\x01\0\0\0\x17".to_vec();
+        serialized.extend((interfaces.len() as u32).to_le_bytes());
+        for interface in interfaces {
+            serialized.push(22);
+            for number in [*interface, id.namespace_id.0, index] {
+                serialized.extend(number.to_le_bytes());
+            }
+        }
+        serialized.push(3);
+        let data = StructuredSerializedData {
+            serialized,
+            ports: Some([(id, MessagePortImpl::new(id))].into_iter().collect()),
+            ..Default::default()
+        };
+        rooted!(&in(cx) let mut result = UndefinedValue());
+        let global = window.upcast::<GlobalScope>();
+        match structuredclone::read(cx, global, data, result.handle_mut()) {
+            Ok(ports) => {
+                assert!(result.is_boolean() && result.to_boolean());
+                assert_eq!(ports.len(), 1);
                 true
             },
             Err(Error::DataClone(_)) => false,
@@ -717,6 +760,19 @@ pub fn with_a_script_thread(
     if let Some(panic) = failure.lock().expect("the lock").take() {
         std::panic::resume_unwind(panic);
     }
+}
+
+/// Lets the calling test's thread end with objects alive, which is otherwise a failure. For a test with a pipe that
+/// never ends: on Boa an open pipe keeps its page, with or without a transfer.
+pub fn let_an_open_pipe_keep_the_page() {
+    js::dom::set_test_mode(false);
+}
+
+/// Turns `OffscreenCanvas` on, which is behind a preference. It is the process's: every window made later has it.
+pub fn enable_offscreen_canvas() {
+    let mut preferences = servo_config::prefs::get().clone();
+    preferences.dom_offscreen_canvas_enabled = true;
+    servo_config::prefs::set(preferences);
 }
 
 /// Runs `test` with a real `Window` for `about:blank` in a script thread of its own: [`with_a_script_thread`] and
