@@ -537,16 +537,22 @@ fn a_page_that_logs_much_is_not_held_to_a_few_lines_a_round_of_the_window() {
 fn read_late(message: fn(WebViewId) -> EmbedderMsg, go: fn(&ProcessRecord, PipelineId)) {
     const SENT: usize = UNTAKEN_PER_GATE + 88;
     let window = window();
-    for _ in 0..SENT {
-        window
-            .process
-            .send(message(window.webview))
-            .expect("the channel takes it");
-    }
+    // The 11 s below and 30 s to read in, counted from before the first send.
+    let until = Instant::now() + Duration::from_secs(12 + 30);
+    let process = window.process.clone();
+    let webview = window.webview;
+    // Not on this thread: a send that finds the channel full sleeps until most of it has been
+    // read, and the gate reads on only as this thread reads the window.
+    let sender = thread::spawn(move || {
+        for _ in 0..SENT {
+            process
+                .send(message(webview))
+                .expect("the channel takes it");
+        }
+    });
     thread::sleep(Duration::from_secs(1));
     go(&window.record, window.page);
     thread::sleep(Duration::from_secs(11));
-    let until = Instant::now() + Duration::from_secs(30);
     let mut heard = 0;
     while heard + window.record.refused() < SENT {
         match window.queue.recv_timeout(Duration::from_millis(100)) {
@@ -555,6 +561,7 @@ fn read_late(message: fn(WebViewId) -> EmbedderMsg, go: fn(&ProcessRecord, Pipel
         }
         assert!(Instant::now() < until, "{heard} heard");
     }
+    sender.join().expect("the sender");
     assert!(window.record.refused() > 0, "nothing was judged late");
     assert_eq!(window.record.counted_refusals(), 0);
 }

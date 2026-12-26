@@ -33,6 +33,7 @@ use std::collections::HashSet;
 
 use embedder_traits::JavaScriptEvaluationId;
 use http::header;
+use net_traits::request::Referrer;
 use servo_base::id::{
     BrowsingContextId, PipelineId, ScriptEventLoopId, TEST_WEBVIEW_ID, WebViewId,
 };
@@ -238,6 +239,16 @@ fn the_act_is_the_persons(record: &ProcessRecord, message: &mut Message) {
         _ => return,
     };
     load.has_transient_activation &= record.person_activated(WRITE_WINDOW);
+    // **Check 67:** the referrer of a load is one that the sender may give, because it goes with
+    // the load to the process of the new page, which may then name it. A load that the
+    // constellation sent this process for an iframe comes back with the referrer of whoever made
+    // it.
+    if let Some(referrer) = load.referrer.to_url() &&
+        !record.may_give_as_referrer(referrer) &&
+        !record.was_sent_referrer(referrer)
+    {
+        load.referrer = Referrer::NoReferrer;
+    }
 }
 
 /// The pipeline that a load names as its creator, if it names one, is the sender's own; and the

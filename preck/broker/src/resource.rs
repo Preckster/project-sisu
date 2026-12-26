@@ -20,8 +20,8 @@ use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{
-    BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
-    RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
+    BodyChunkRequest, Destination, Origin, RedirectMode, Referrer, RequestBuilder, RequestClient,
+    RequestId, RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
     is_cors_safelisted_method,
 };
 use net_traits::response::{PendingRedirect, ResponseInit};
@@ -1621,6 +1621,8 @@ enum Watching {
     /// Any other request: an opaque answer reaches the process only as far as ORB lets it (check
     /// 12).
     Opaque(Box<OpaqueResponseBlocking>),
+    /// The same for a script, whose address is noted (check 67).
+    Script(Box<OpaqueResponseBlocking>),
 }
 
 /// A navigation that was passed on, as far as its answers are read.
@@ -1767,6 +1769,15 @@ fn watching(
                 let _ = target.send(response);
             },
             Watching::Opaque(blocking) => {
+                for out in blocking.feed(response) {
+                    let _ = target.send(out);
+                }
+            },
+            Watching::Script(blocking) => {
+                // Before the process has the script, which may import at once.
+                if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = &response {
+                    record.script_answered(&metadata.metadata().final_url);
+                }
                 for out in blocking.feed(response) {
                     let _ = target.send(out);
                 }
@@ -1919,11 +1930,22 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             }
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) => {
-            let blocking = OpaqueResponseBlocking::new(&builder.method, &record.media);
+            let blocking = Box::new(OpaqueResponseBlocking::new(&builder.method, &record.media));
+            let answers = if matches!(
+                builder.destination,
+                Destination::Script |
+                    Destination::Worker |
+                    Destination::SharedWorker |
+                    Destination::ServiceWorker
+            ) {
+                Watching::Script(blocking)
+            } else {
+                Watching::Opaque(blocking)
+            };
             match watching(
                 record,
                 callback.clone(),
-                Watching::Opaque(Box::new(blocking)),
+                answers,
                 record.live_request(builder.id, builder.keep_alive),
             ) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
@@ -2267,6 +2289,51 @@ fn keep_nothing_for_the_cache_api(message: &mut CoreResourceMsg) {
     }
 }
 
+/// **Check 67, the referrer of a request** (issue #1601, F49). The network sends the referrer to
+/// the server and the content blocker takes it for the page that asks, so it is one that the
+/// asking page may give:
+///
+/// - an address of the process's own ([`ProcessRecord::may_give_as_referrer`]);
+/// - for a navigation, one of the origin of a load that the constellation sent this process: the
+///   page that made the load may run in another process;
+/// - for the import of a module, one of the origin of a script that the network answered this
+///   process with: it may be a script of another site.
+///
+/// Any other is **written over** with "no referrer", and nothing is refused: a page with a
+/// `<base>` of another site imports with that base as its referrer, and is not a broken page.
+fn only_a_referrer_of_its_own(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    let Some(referrer) = builder.referrer.to_url() else {
+        return;
+    };
+    let may = record.may_give_as_referrer(referrer) ||
+        match builder.mode {
+            RequestMode::Navigate => record.was_sent_referrer(referrer),
+            RequestMode::CorsMode => {
+                builder.method == Method::GET &&
+                    matches!(
+                        builder.destination,
+                        Destination::Script |
+                            Destination::Worker |
+                            Destination::SharedWorker |
+                            Destination::ServiceWorker |
+                            Destination::Json |
+                            Destination::Style |
+                            Destination::Text
+                    ) &&
+                    record.was_answered_script_of(referrer)
+            },
+            _ => false,
+        };
+    if !may {
+        builder.referrer = Referrer::NoReferrer;
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     keep_nothing_for_the_cache_api(&mut message);
@@ -2293,6 +2360,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
             say_what_the_first_process_knows(record, &mut message);
+            only_a_referrer_of_its_own(record, &mut message);
             count_for_a_page_that_is_known(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
