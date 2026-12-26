@@ -62,6 +62,7 @@ impl Fixture {
             painter_surfman_details_map,
             busy_webgl_context_map: Default::default(),
             no_more_contexts: Default::default(),
+            tell_of_lost: Box::new(|_| {}),
             #[cfg(feature = "webxr")]
             webxr_init: WebXRBridgeInit::new(sender.clone()),
         });
