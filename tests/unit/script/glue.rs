@@ -563,30 +563,39 @@ fn a_page_that_holds_a_lot_ends_with_no_live_object() {
 }
 
 /// The `WindowProxy` of a frame whose page is in another script thread (decision D5 of
-/// `docs/design/boa-swap/milestone-5.md`): script reads nothing from it, not what the frame's page has and not what
-/// every object inherits, and it stays one object while its browsing context navigates to this thread and back.
+/// `docs/design/boa-swap/milestone-5.md`) is one of another origin: script gets `undefined` for `then` and for the
+/// symbols of HTML's `CrossOriginPropertyFallback`, a `null` prototype, and a `SecurityError` for everything else,
+/// also for what every object inherits. It stays one object while its browsing context navigates to this thread,
+/// where it reaches the window of that page, and back.
 /// (A script of a page that reaches it through `iframe.contentWindow` waits for the getter.)
 #[test]
-fn the_window_proxy_of_another_thread_is_empty() {
+fn the_window_proxy_of_another_thread_is_of_another_origin() {
     in_a_window(|page| {
         let remote = page.add_remote_window("remote");
-        let empty = "
-            return typeof remote === 'object' && Object.getPrototypeOf(remote) === null &&
-                Reflect.ownKeys(remote).length === 0 && remote.document === undefined &&
-                remote.location === undefined && remote.window === undefined &&
-                remote.toString === undefined && remote !== globalThis;
+        let refused = "
+            const throws = (read) => {
+                try { read(); } catch (error) { return error.name === 'SecurityError'; }
+                return false;
+            };
+            return typeof remote === 'object' && remote !== globalThis &&
+                Object.getPrototypeOf(remote) === null &&
+                ['then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable]
+                    .every((key) => remote[key] === undefined) &&
+                ['document', 'location', 'window', 'toString', 'valueOf']
+                    .every((name) => throws(() => remote[name])) &&
+                throws(() => Reflect.ownKeys(remote));
             ";
-        page.check(empty);
+        page.check(refused);
         assert!(page.is_remote(&remote));
         page.check("globalThis.kept = remote; return true;");
 
         page.navigate_here(&remote);
         assert!(!page.is_remote(&remote));
-        page.check(empty);
+        page.check("return kept === remote && remote.document === document;");
 
         page.navigate_away(&remote);
         assert!(page.is_remote(&remote));
-        page.check(empty);
+        page.check(refused);
         page.check("return kept === remote;");
     });
 }
@@ -792,6 +801,33 @@ fn a_value_of_the_language_is_cloned() {
     });
 }
 
+/// A window proxy is a `DataCloneError`, whichever window it is for: the page's own, one of a frame in another
+/// script thread, and that one after its browsing context has navigated to a page of this thread (issue #916).
+#[test]
+fn a_window_proxy_is_not_cloned() {
+    in_a_window(|page| {
+        const REFUSED: &str = "
+            const refused = copy => {
+                try { copy(); return false; } catch (error) { return error.name === 'DataCloneError'; }
+            };
+            const wrong = [window, other].flatMap((proxy, number) => [
+                () => structuredClone(proxy),
+                () => structuredClone({ deep: [new Map([[1, proxy]])] }),
+                () => postMessage(proxy, '*'),
+                () => new MessageChannel().port1.postMessage(proxy),
+                () => history.pushState(proxy, ''),
+                () => structuredClone(null, { transfer: [proxy] }),
+            ].map((copy, way) => refused(copy) ? '' : number + ':' + way)).join('');
+            if (wrong || other === window) throw new Error('copied: ' + wrong);
+            return true;
+        ";
+        let remote = page.add_remote_window("other");
+        page.check(REFUSED);
+        page.navigate_here(&remote);
+        page.check(REFUSED);
+    });
+}
+
 /// A transferred buffer and port arrive, and the sender's are detached (issue #916).
 #[test]
 fn an_object_is_transferred() {
@@ -837,8 +873,8 @@ fn an_object_is_transferred() {
     });
 }
 
-/// A transferred `ImageBitmap` is detached. A task resolves the promise that makes one, so this test has a script
-/// thread.
+/// A copied `ImageBitmap` leaves the first one as it is, and a transferred one is detached. A task resolves the
+/// promise that makes one, so this test has a script thread.
 #[test]
 fn an_image_bitmap_is_transferred() {
     in_a_thread(|thread| {
@@ -854,6 +890,9 @@ fn an_image_bitmap_is_transferred() {
         thread.with_window(page, |window| {
             window.check(
                 "
+                const second = structuredClone(bitmap);
+                if (!(second instanceof ImageBitmap && second !== bitmap && second.width === 3 && bitmap.width === 3))
+                    return false;
                 const copy = structuredClone(bitmap, { transfer: [bitmap] });
                 return copy instanceof ImageBitmap && copy !== bitmap && copy.width === 3 && copy.height === 2 &&
                     bitmap.width === 0;
@@ -954,7 +993,8 @@ fn a_message_holds_transferred_and_copied_objects() {
 }
 
 /// `structuredClone` of the platform objects that a script can make at once: each copy is another object of the same
-/// interface with the same value. `FileList`, `ImageBitmap` and `CryptoKey` are left to the web platform tests.
+/// interface with the same value. `ImageBitmap` is in `an_image_bitmap_is_transferred`; `CryptoKey` needs a secure
+/// context and the feature `subtlecrypto`, and is left to the web platform tests.
 #[test]
 fn platform_objects_are_copied() {
     in_a_window(|page| {
@@ -973,6 +1013,7 @@ fn platform_objects_are_copied() {
                 [new DOMException('m', 'AbortError'), o => o.name + o.message],
                 [new QuotaExceededError('m', { quota: 5, requested: 6 }), o => o.quota + ',' + o.requested],
                 [new ImageData(new Uint8ClampedArray([9, 8, 7, 6]), 1), o => o.data.join()],
+                [Object.assign(document.createElement('input'), { type: 'file' }).files, o => o.length],
             ];
             const wrong = made.filter(([object, value]) => {
                 const copy = structuredClone(object);
