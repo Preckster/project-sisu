@@ -332,6 +332,57 @@ fn check_65_a_port_that_was_passed_on_is_no_longer_the_senders() {
 }
 
 #[test]
+fn check_65_a_port_that_was_passed_on_cannot_be_made_again() {
+    let port = made();
+    let (router, _) = numbers_of(OWN);
+    let record = process();
+    sends(&record, M::NewMessagePort(router, port), true);
+    sends(&record, post(carrying(port)), true);
+    sends(&record, M::NewMessagePort(router, port), false);
+}
+
+/// What `MessagePortTransferResult` gives back for two ports: a message for each.
+fn given_back_in_two(first: StructuredSerializedData, second: StructuredSerializedData) -> M {
+    let (router, one) = numbers_of(OWN);
+    let other = made();
+    let queue = |data| PortTransferInfo {
+        port_message_queue: [PortMessageTask {
+            origin: address().origin(),
+            data,
+        }]
+        .into_iter()
+        .collect(),
+        disentangled: false,
+    };
+    M::MessagePortTransferResult(
+        router,
+        Vec::new(),
+        [(one, queue(first)), (other, queue(second))]
+            .into_iter()
+            .collect(),
+    )
+}
+
+#[test]
+fn check_65_a_port_is_not_given_back_in_two_messages() {
+    let (_, another) = numbers_of(ANOTHERS);
+    let record = process();
+    record.hand_port(another);
+    // Within one message the port is named twice, as its key and as its own number.
+    sends(
+        &record,
+        given_back_in_two(carrying(another), Default::default()),
+        true,
+    );
+    record.hand_port(another);
+    let twice = given_back_in_two(carrying(another), streaming(another, true));
+    sends(&record, twice, false);
+    assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
+    // Refused, it gave nothing up.
+    sends(&record, M::MessagePortShipped(another), true);
+}
+
+#[test]
 fn check_65_a_message_that_is_refused_gives_no_port_up() {
     let port = made();
     let (_, another) = numbers_of(ANOTHERS);

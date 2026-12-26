@@ -29,6 +29,8 @@
 //! `ScriptToConstellationMessage` does not compile here until someone has said which of these it
 //! is. The table is section 5.7 of the design note.
 
+use std::collections::HashSet;
+
 use embedder_traits::JavaScriptEvaluationId;
 use http::header;
 use servo_base::id::{
@@ -515,7 +517,9 @@ fn its_own_port_numbers(
 /// **Check 65.** A process sends a message port on, asks to take it, or passes it on in a
 /// message only if it made the port or the constellation handed it the port, and it has not
 /// passed it on since ([`ProcessRecord::holds_port`]). Else any process could take another's
-/// port, with the messages that wait for it.
+/// port, with the messages that wait for it. So a process cannot make the number of a port
+/// again that it has passed on, nor give one port back in the messages of two ports, which may
+/// go to two processes.
 fn only_ports_that_it_holds(
     record: &ProcessRecord,
     content: &ScriptToConstellationMessage,
@@ -528,7 +532,7 @@ fn only_ports_that_it_holds(
         }
     };
     match content {
-        M::MessagePortShipped(port) => look(*port),
+        M::NewMessagePort(_, port) | M::MessagePortShipped(port) => look(*port),
         M::CompleteMessagePortTransfer(_, ports) => ports.iter().copied().for_each(look),
         // Also what `MessagePortTransferResult` gives back. The ports whose transfer it says has
         // ended are held to the router that was sent their messages ([`its_own_port_numbers`]
@@ -542,8 +546,34 @@ fn only_ports_that_it_holds(
             variant_name(content),
             format!("it named {port:?}, a port that it neither made nor was handed"),
         )),
-        None => Ok(()),
+        None => no_port_given_back_twice(content),
     }
+}
+
+/// The part of check 65 about one `MessagePortTransferResult`: no two of the messages that it
+/// gives back carry the same port. One message may name a port twice, as its key and as its own
+/// number ([`StructuredSerializedData::for_each_port`]).
+///
+/// [`StructuredSerializedData::for_each_port`]: servo_constellation_traits::StructuredSerializedData::for_each_port
+fn no_port_given_back_twice(content: &ScriptToConstellationMessage) -> Result<(), Refused> {
+    let ScriptToConstellationMessage::MessagePortTransferResult(_, _, failed) = content else {
+        return Ok(());
+    };
+    let mut in_earlier = HashSet::new();
+    for task in failed.values().flat_map(|info| &info.port_message_queue) {
+        let mut in_this = HashSet::new();
+        task.data.for_each_port(&mut |port| {
+            in_this.insert(port);
+        });
+        if let Some(port) = in_this.iter().find(|port| in_earlier.contains(*port)) {
+            return Err(Refused::asked_by_a_page(
+                variant_name(content),
+                format!("it gave {port:?} back in two messages"),
+            ));
+        }
+        in_earlier.extend(in_this);
+    }
+    Ok(())
 }
 
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
