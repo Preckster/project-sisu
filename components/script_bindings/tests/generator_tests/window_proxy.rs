@@ -7,11 +7,11 @@
 //! The `WindowProxy` of a window (issue 6 of `docs/design/boa-swap/milestone-4.md`, and decision D3 of
 //! `milestone-5.md`).
 //!
-//! On Boa it is a `Proxy` that the window's realm was made with as its `this` (`Window`'s global is made with
-//! `create_global_object`, which asks for it when the global is a window's), forwarding to the window's global
-//! object, and made the page world's wrapper of the `WindowProxy` DOM object by `script`'s `WindowProxy::new`.
-//! What `WindowProxy::new` does with the stand-in is [`make_window_proxy`]; `script` itself is not in this test
-//! build, so the test set's `WindowProxy` takes the real one's place.
+//! On Boa it is a host object (`Exotic` of our fork) that the window's realm was made with as its `this`
+//! (`Window`'s global is made with `create_global_object`, which asks for it when the global is a window's),
+//! forwarding to the window's global object, and made the page world's wrapper of the `WindowProxy` DOM object by
+//! `script`'s `WindowProxy::new`. What `WindowProxy::new` does with the stand-in is [`make_window_proxy`];
+//! `script` itself is not in this test build, so the test set's `WindowProxy` takes the real one's place.
 //!
 //! - **`this`, `globalThis` and every value that would be the global object are the proxy.**
 //! - **A window of another origin is refused every operation** with a `SecurityError` (in this build a string).
@@ -32,6 +32,7 @@ use js::jsapi::{GetNonCCWObjectGlobal, JSObject};
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::realm::AutoRealm;
 use js::rooted;
+use js::rust::wrappers2::IsArgumentsObject;
 use script_bindings::callback::{ExceptionHandling, get_callable_property_of, in_callback_realm};
 use script_bindings::conversions::{
     native_from_object, native_from_object_static, root_from_handlevalue, root_from_object,
@@ -894,5 +895,44 @@ fn no_private_element_is_added_to_a_window_proxy_or_a_location() {
                 "class Base {{ constructor(o) {{ return o; }} }}; const o = {{}}; {add} return true;"
             ));
         }
+    });
+}
+
+/// `IsArgumentsObject` runs no script, though a window proxy and a `Location` read their tag as the page says.
+#[test]
+fn asking_whether_an_object_is_an_arguments_object_runs_no_getter_of_a_window_or_a_location() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        let _location = define_location(page, window, "here");
+        page.check(
+            "globalThis.reads = 0;
+             for (const o of [window, here]) {
+                 Object.defineProperty(o, Symbol.toStringTag, {
+                     get() { reads++; return 'Arguments'; }, configurable: true });
+             }
+             return String(window) === '[object Arguments]' && String(here) === '[object Arguments]' &&
+                 reads === 2;",
+        );
+        for (code, expected) in [
+            ("(function () { return arguments })()", true),
+            ("window", false),
+            ("here", false),
+            (
+                "(function () { return Object.setPrototypeOf(arguments, window) })()",
+                false,
+            ),
+            (
+                "(function () { return Object.setPrototypeOf(arguments, here) })()",
+                false,
+            ),
+        ] {
+            rooted!(&in(page.cx()) let object = page.eval_object(code));
+            page.in_the_realm(|_| {
+                // SAFETY: the object is rooted above, and the context is not in use.
+                let found = unsafe { IsArgumentsObject(object.handle()) };
+                assert_eq!(found, expected, "{code}");
+            });
+        }
+        page.check("return reads === 2;");
     });
 }

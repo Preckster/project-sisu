@@ -494,7 +494,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
     }
 
     /// [`MaybeUnreflectedDom::reflect_as_global`] for the global of a `Window`: the realm's `this` is not the global
-    /// object but a plain object that points at it, which the `WindowProxy` of the window is made from
+    /// object but a window proxy's object that points at it, which the `WindowProxy` of the window is made from
     /// ([`window_proxy_object`](super::window_proxy::window_proxy_object); issue 6 of
     /// `docs/design/boa-swap/milestone-4.md`). Boa takes a realm's `this` from the host's hook when the realm is
     /// made, so the object is made with it.
