@@ -730,23 +730,26 @@ impl WebGLProgram {
     }
 
     /// glGetProgramInfoLog
-    pub(crate) fn get_info_log(&self) -> WebGLResult<String> {
+    ///
+    /// The texts are our own. The driver's log stays in the WebGL thread, because its wording
+    /// can tell which driver it is (issue #1757).
+    pub(crate) fn get_info_log(&self) -> WebGLResult<&'static str> {
         if self.is_deleted() {
             return Err(WebGLError::InvalidValue);
         }
-        if self.link_called.get() {
-            let shaders_compiled = match (self.fragment_shader.get(), self.vertex_shader.get()) {
-                (Some(fs), Some(vs)) => fs.successfully_compiled() && vs.successfully_compiled(),
-                _ => false,
-            };
-            if !shaders_compiled {
-                return Ok("One or more shaders failed to compile".to_string());
-            }
+        // `link_generation` is 0 until the page asks for the first link.
+        if self.link_generation.get() == 0 || self.is_linked() {
+            return Ok("");
         }
-        let (sender, receiver) = webgl_channel().unwrap();
-        self.upcast()
-            .send_command(WebGLCommand::GetProgramInfoLog(self.id(), sender));
-        Ok(receiver.recv().unwrap())
+        let failed_to_compile = [self.fragment_shader.get(), self.vertex_shader.get()]
+            .iter()
+            .flatten()
+            .any(|shader| !shader.successfully_compiled());
+        Ok(if failed_to_compile {
+            "One or more shaders failed to compile"
+        } else {
+            "The program could not be linked"
+        })
     }
 
     pub(crate) fn attached_shaders(&self) -> WebGLResult<Vec<DomRoot<WebGLShader>>> {

@@ -919,7 +919,7 @@ impl Document {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#unloading-document-cleanup-steps>
-    fn unloading_cleanup_steps(&self, cx: &mut JSContext) {
+    fn unloading_cleanup_steps(&self, cx: &mut JSContext, left: bool) {
         // > https://fullscreen.spec.whatwg.org/#model
         // > "Whenever the unloading document cleanup steps run with a document, fully exit fullscreen document."
         self.overlay_handler().fully_exit_fullscreen(cx);
@@ -948,7 +948,7 @@ impl Document {
             self.timers.clear();
 
             // Ensure the constellation discards all bfcache information for this document.
-            let msg = ScriptToConstellationMessage::DiscardDocument;
+            let msg = ScriptToConstellationMessage::DiscardDocument { left };
             let _ = global_scope.script_to_constellation_chan().send(msg);
         }
 
@@ -2700,7 +2700,8 @@ impl Document {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#unload-a-document>
-    pub(crate) fn unload(&self, cx: &mut JSContext) {
+    /// `replaced`: another page has taken this one's place.
+    pub(crate) fn unload(&self, cx: &mut JSContext, replaced: bool) {
         if self.window_detached() {
             return;
         }
@@ -2738,7 +2739,7 @@ impl Document {
         // TODO: Step 8, decrease the event loop's termination nesting level by 1.
 
         // Step 18. Run any unloading document cleanup steps for oldDocument that are defined by this specification and other applicable specifications.
-        self.unloading_cleanup_steps(cx);
+        self.unloading_cleanup_steps(cx, replaced);
 
         // https://w3c.github.io/FileAPI/#lifeTime
         self.window.as_global_scope().clean_up_all_file_resources();
@@ -3258,7 +3259,7 @@ impl Document {
 
         // Step 6. Run any unloading document cleanup steps for document that
         // are defined by this specification and other applicable specifications.
-        self.unloading_cleanup_steps(cx);
+        self.unloading_cleanup_steps(cx, false);
         self.release_wake_locks_of_destroyed_document();
 
         // Step 7. Remove any tasks whose document is document from any task queue

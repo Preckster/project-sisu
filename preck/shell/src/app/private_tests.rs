@@ -98,7 +98,7 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
     show(&mut private, PAGE);
     private.remember_tabs();
     let kept = Store::new(folder.path()).last_tabs();
-    assert!(kept.tabs.is_empty(), "{:?}", kept.tabs);
+    assert!(kept.is_empty(), "{kept:?}");
     ordinary.open_panel("exam");
     let offered = ordinary.suggestions.as_ref().expect("a panel");
     assert!(offered.rows.is_empty(), "{:?}", offered.rows);
@@ -154,6 +154,52 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
     let mut fresh = private_window(&ordinary);
     let _ = fresh.permissions.show(Some(PAGE));
     assert_eq!(fresh.permissions.remembered(Kind::Location), None);
+}
+
+/// A private window has no row among the tabs of the open windows, and the last ordinary
+/// window keeps its tabs when it is closed while a private one stays open (rule WN8).
+#[test]
+fn a_private_window_has_no_part_in_the_tabs_of_last_time() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let options = Options {
+        profile: Some(folder.path().to_owned()),
+        ..Options::default()
+    };
+    let (mut ordinary, _) = App::without_engine(options, system());
+    set(&mut ordinary, "startup.open", "last_tabs");
+    show(&mut ordinary, PAGE);
+    ordinary.remember_tabs();
+    let written = || {
+        Store::new(folder.path())
+            .last_tabs()
+            .iter()
+            .map(|window| window.addresses())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(written(), [[PAGE]]);
+
+    let mut private = App::window_as(
+        ordinary.program.clone(),
+        Options::default(),
+        system(),
+        WindowKind::Private,
+    );
+    show(&mut private, "https://example.com/private");
+    private.keep_in_list();
+    private.remember_tabs();
+    assert_eq!(private.program.open_tabs.borrow().all().len(), 1);
+
+    ordinary.put_tabs_away();
+    drop(ordinary);
+    assert_eq!(written(), [[PAGE]]);
+    private.put_tabs_away();
+    assert_eq!(written(), [[PAGE]]);
+
+    // A new ordinary window that shows a page takes the place of the one that was closed.
+    let (mut next, _) = private.another();
+    show(&mut next, "https://example.net/next");
+    next.remember_tabs();
+    assert_eq!(written(), [["https://example.net/next"]]);
 }
 
 // ---------- with the engine ----------

@@ -705,8 +705,13 @@ impl App {
             return;
         }
         let restarted = self.loaded.borrow().take_tabs_after_restart();
-        if let Some(saved) = restarted {
-            self.restore_unloaded(saved);
+        if let Some(windows) = restarted {
+            let mut windows = windows.into_iter();
+            if let Some(saved) = windows.next() {
+                self.restore_unloaded(saved);
+            }
+            self.more_windows = windows.map(|tabs| (tabs, true)).collect();
+            self.keep_in_list();
             return;
         }
         let Some((saved, shown)) = self.restore.take() else {
@@ -723,13 +728,14 @@ impl App {
             let places: Vec<Option<usize>> = saved.tabs.iter().map(|(_, group)| *group).collect();
             self.tabs.restore_groups(&saved.groups, &places);
         }
+        self.keep_in_list();
     }
 
     /// Opens the tabs that were open when the window asked to be started again (issue #1032):
     /// before the tab the window started with, which stays the one that is shown, in their
     /// order and groups. None of them is loaded: a page of one may be what ended the drawing,
     /// so each is loaded when the person goes to it (`tab_shown`).
-    fn restore_unloaded(&mut self, saved: SavedTabs) {
+    pub(super) fn restore_unloaded(&mut self, saved: SavedTabs) {
         let mut places = Vec::new();
         for (address, group) in &saved.tabs {
             let Ok(url) = parse_address(address) else {
@@ -753,27 +759,84 @@ impl App {
     }
 
     /// Writes the addresses of the tabs that show a page of the web and their groups, if they
-    /// changed (rules TB11 and GR11). While the setting does not ask for the tabs of last time
-    /// nothing of them is kept. Once the engine draws no more they are kept for the next start
-    /// whatever the setting says (issue #1032).
+    /// changed (rules TB11 and GR11), with those of the other windows (rule WN8). While the
+    /// setting does not ask for the tabs of last time nothing of them is kept. Once the engine
+    /// draws a window no more they are kept for the next start whatever the setting says (issue
+    /// #1032).
     pub(super) fn remember_tabs(&mut self) {
         // Nothing of a private window is ever in the file (rules WN8 and PV2).
         if self.kind.is_private() {
             return;
         }
+        // The window does not hold what it was to open: the files stay as they are.
+        if self.engine_failed() {
+            return;
+        }
         let tabs = SavedTabs::of(&self.tabs);
-        if self.engine.as_ref().is_some_and(Engine::drawing_stopped) &&
+        let stopped = self.engine.as_ref().is_some_and(Engine::drawing_stopped);
+        let news = self
+            .program
+            .open_tabs
+            .borrow_mut()
+            .set(self.row, &tabs, stopped);
+        let first_stop = stopped &&
             self.after_restart
                 .as_ref()
-                .is_none_or(|(kept, _)| *kept != tabs)
-        {
-            let come_back = self.loaded.borrow().keep_for_restart(&tabs, self.kind);
-            self.after_restart = Some((tabs.clone(), come_back));
+                .is_none_or(|(kept, _)| *kept != tabs);
+        if first_stop || (news && self.program.open_tabs.borrow().any_stopped()) {
+            let come_back = self.keep_all_for_restart();
+            if stopped {
+                self.after_restart = Some((tabs.clone(), come_back));
+            }
         }
-        if tabs != self.remembered {
-            self.loaded.borrow().remember_tabs(&tabs);
+        if news || tabs != self.remembered {
+            self.write_last_tabs();
             self.remembered = tabs;
         }
+    }
+
+    /// Whether the engine of this window did not start.
+    pub(super) fn engine_failed(&self) -> bool {
+        self.engine.is_none() && self.problem.is_some()
+    }
+
+    /// Says what this window holds without writing anything: at the start, so that the first
+    /// write of any window has the tabs of all of them.
+    pub(super) fn keep_in_list(&mut self) {
+        let tabs = SavedTabs::of(&self.tabs);
+        self.program
+            .open_tabs
+            .borrow_mut()
+            .set(self.row, &tabs, false);
+    }
+
+    /// The window is closed while another stays open: the person put its tabs away, and they
+    /// leave the files (rules WN7 and WN8). Not called for the last window, whose tabs stay.
+    pub(super) fn put_tabs_away(&mut self) {
+        let stopped = self.program.open_tabs.borrow_mut().remove(self.row);
+        if stopped || self.program.open_tabs.borrow().any_stopped() {
+            self.keep_all_for_restart();
+        }
+        self.write_last_tabs();
+    }
+
+    fn write_last_tabs(&self) {
+        let all = self.program.open_tabs.borrow().all();
+        self.loaded.borrow().remember_tabs(&all);
+    }
+
+    /// Writes the file for a restart, or takes it away where the engine draws every window that
+    /// is left. Answers whether all the tabs will come back.
+    fn keep_all_for_restart(&self) -> bool {
+        let open = self.program.open_tabs.borrow();
+        let all = if open.any_stopped() {
+            open.all()
+        } else {
+            Vec::new()
+        };
+        self.loaded
+            .borrow()
+            .keep_for_restart(&all, WindowKind::Ordinary)
     }
 
     // ---------- the page test of the tabs (`check_tabs.rs`) ----------

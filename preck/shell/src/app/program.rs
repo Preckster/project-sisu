@@ -14,6 +14,7 @@
 
 use std::cell::Cell;
 
+use super::open_tabs::OpenTabs;
 use super::*;
 use crate::bookmarks::model::Bookmarks;
 use crate::history::model::History;
@@ -46,6 +47,8 @@ pub(super) struct Program {
     private_windows: Rc<Cell<usize>>,
     /// How many there have been: the last one's number.
     opened: Rc<Cell<u64>>,
+    /// The tabs that each of them holds, for the files of the tabs.
+    pub(super) open_tabs: Rc<RefCell<OpenTabs>>,
 }
 
 impl Program {
@@ -101,6 +104,7 @@ impl Program {
             windows: Rc::default(),
             private_windows: Rc::default(),
             opened: Rc::default(),
+            open_tabs: Rc::default(),
         };
         (program, hook)
     }
@@ -327,6 +331,60 @@ mod tests {
         assert!(b.access_state().find.is_none());
         assert_eq!(a.focus, Focus::Find);
         assert_ne!(b.focus, Focus::Find);
+    }
+
+    /// Rule WN8: the file holds the tabs of every window that is open, whichever wrote last; a
+    /// window that is put away leaves it.
+    #[test]
+    fn the_file_of_the_tabs_holds_every_open_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        set(&mut a, "startup.open", "last_tabs");
+        let kept = |app: &App| {
+            let store = app.loaded.borrow();
+            let store = store.store.as_ref().expect("a folder");
+            store
+                .last_tabs()
+                .iter()
+                .map(|window| window.addresses())
+                .collect::<Vec<_>>()
+        };
+        show(&mut a, PAGE);
+        a.remember_tabs();
+        show(&mut b, OTHER);
+        b.remember_tabs();
+        assert_eq!(kept(&a), [[PAGE], [OTHER]]);
+        // The first writes again, and the second is still there, after it.
+        show(&mut a, FILE);
+        a.remember_tabs();
+        assert_eq!(kept(&a), [[FILE], [OTHER]]);
+        b.put_tabs_away();
+        drop(b);
+        assert_eq!(kept(&a), [[FILE]]);
+    }
+
+    /// A start whose engine failed shows none of the tabs of last time, and writes nothing
+    /// over them.
+    #[test]
+    fn a_start_without_an_engine_keeps_the_file_of_the_tabs() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        set(&mut a, "startup.open", "last_tabs");
+        show(&mut a, PAGE);
+        a.remember_tabs();
+        show(&mut b, OTHER);
+        b.remember_tabs();
+        let written = || {
+            let store = crate::settings::store::Store::new(folder.path());
+            format!("{:?}", store.last_tabs())
+        };
+        let kept = written();
+        assert!(kept.contains(PAGE) && kept.contains(OTHER), "{}", written());
+
+        a.problem = Some("no engine".to_owned());
+        show(&mut a, FILE);
+        a.remember_tabs();
+        assert_eq!(written(), kept);
     }
 
     /// Rule WN2: a setting that one window changed is done by the other too, not only kept.
