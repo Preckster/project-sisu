@@ -804,7 +804,7 @@ impl GlobalScope {
         tasks: VecDeque<PortMessageTask>,
         disentangled: bool,
     ) -> bool {
-        let should_start = if let MessagePortState::Managed(_id, message_ports) =
+        if let MessagePortState::Managed(_id, message_ports) =
             &mut *self.message_port_state.borrow_mut()
         {
             match message_ports.get_mut(&port_id) {
@@ -829,8 +829,7 @@ impl GlobalScope {
             }
         } else {
             panic!("complete_port_transfer called for an unknown port.");
-        };
-        should_start
+        }
     }
 
     /// The closing of `otherPort`, if it is in a different global.
