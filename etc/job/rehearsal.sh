@@ -25,7 +25,7 @@ mkdir -p "$TEMP_DIR/last"
 curl -sSfL --retry 4 -o "$TEMP_DIR/last.zip" \
     "https://github.com/preck-dev/project-sisu/releases/download/v$LAST/shell-$LAST-windows-x64.zip" || exit 1
 echo "a9e1901a632116c57559cc305e25fdeb6f41cf38716705f9ca95e4b50409944a  $TEMP_DIR/last.zip" | sha256sum -c - || exit 1
-unzip -q "$TEMP_DIR/last.zip" -d "$TEMP_DIR/last"
+python -m zipfile -e "$TEMP_DIR/last.zip" "$TEMP_DIR/last" || exit 1
 OLD="$TEMP_DIR/last/preck-shell.exe"
 if [[ "${CONTROL:-}" == 1 ]]; then
     python etc/job/profile_between_versions.py "$OLD" "$OLD" "$RESULTS/between"
