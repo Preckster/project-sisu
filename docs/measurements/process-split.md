@@ -158,7 +158,40 @@ Medians in ms for one turn of the wheel and for one letter, as WebDriver sees th
 **On Linux a very long page (site 7) reacts more slowly with the split**: a letter takes 105 ms more, and while
 typing the time from one frame to the next grows from 30 to 52 ms. All three rounds agree. The other two sites
 show no difference. On Windows the same page is about as slow in one process as it is on Linux with the split. The
-cause has not been looked for, and no limit was set for it before the measurement.
+cause had not been looked for when these figures were taken, and no limit was set for it before the measurement.
+
+### Typing on site 7 (issue #1285)
+
+Timing lines in a release build on Linux showed what goes between the processes for a letter: about 4.4 display
+lists, each with 8.1 MB of items and 12.5 KB of spatial tree, the whole list every time. One process hands the
+same memory on. The items of a list over 64 KiB now go in shared memory, so that sending them does not wait for
+the first process to read them.
+
+Medians for one letter, in ms, as WebDriver sees them, on a shared build machine with much noise (four rounds):
+
+| | One process | Split |
+| --- | ---: | ---: |
+| Before | 106 | 185 |
+| With shared memory | 100 | 165 |
+
+A second series with more timing lines (six rounds, with shared memory) gave 109 and 140, and 12.5 and 15.2
+processor seconds for typing the 29 letters.
+
+On Windows (a GitHub runner, release build without link-time optimisation, six rounds) the split is within 20 ms
+of one process with shared memory, by little, and single rounds differ from 4 to 26 ms. "Before" is the same
+source with only the items sent through the channel again. The median of all letters, in ms:
+
+| | One process | Split |
+| --- | ---: | ---: |
+| Before | 183 | 229 |
+| With shared memory | 190 | 209 |
+
+**On Linux the split does not come within 20 ms of one process with this.** For each list, the content process
+still copies it into shared memory (about 6 ms), and the first process copies it out again, because the sender could still
+write into it, and checks it (13 ms from the start of waiting for the items until they are read, which includes
+some of the sender's copy, and 2 ms for the check). With about 4.4 lists for a letter, that cannot reach the
+limit while the whole list is sent each time. It would take sending only what changed, or fewer lists for a
+letter; neither was tried.
 
 ## Target sites
 
@@ -181,8 +214,19 @@ answered no script.
 On Windows it came in one process too, so a hang there needs neither the split nor the lockdown. Whether the
 hang on Linux has the same cause is not known, and two visits are too few to say whether the lockdown makes it
 more frequent. As the tenth tab of the memory measurement the same site loaded in every round, in all modes and
-on both systems. The cause is looked for in #1268, with `process-split/hang.py`. The script's own web server has
-no part in it: target sites are loaded from the network.
+on both systems. The script's own web server has no part in it: target sites are loaded from the network.
+
+**The cause was found later (#1268).** A frame's navigation was answered without a page (204), and the page around
+the frame was never told, so its load waited for good, and so did every page around that one. In run 51837402442
+(Windows, one process, before the mend) 4 of 20 visits hung; in all four of them, the innermost frames that still
+waited had such a navigation. #1401 mends it (#1388), and
+`components/servo/tests/multiprocess/load_without_page.rs` and `frame_src_without_page.rs` test it.
+
+With the mend (`dev` at 2dcc578aa9, 20 visits in each mode on each system, a load limit of 60 s), none of 60 visits
+on Linux hung. On Windows (run 51847992471) no visit reached the limit, and 54 of 60 ended with the page there (18
+of 20 in one process, 16 with the split, all 20 with the lockdown). In the other 2 with one process the browser was
+gone. In the other 4 with the split a page of 7 elements stood there, probably the crash page. The cause of these
+6 is not known, and where the crash page came, it may be what ended the wait.
 
 **Four sites opened with another page in some visits, three of them with much less content:**
 

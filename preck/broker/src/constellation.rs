@@ -594,7 +594,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::PostRedirectedToGet |
         M::ResendForm |
         M::TopLevelHeadParsed |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -860,7 +860,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::PostRedirectedToGet |
         M::ResendForm |
         M::LogEntry(..) |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -999,6 +999,10 @@ pub fn rule_named(
     pages: &impl Pages,
     mut message: Message,
 ) -> Option<Message> {
+    // The message passed the gate before the process was found to break the rules (#1334).
+    if record.broke_the_rules() {
+        return None;
+    }
     let sender = message.1;
     let known = pages.knows_page(sender);
     let judged_as = if known {
@@ -1159,7 +1163,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::SetFinalUrl(_) |
         M::PostRedirectedToGet |
         M::ResendForm |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |

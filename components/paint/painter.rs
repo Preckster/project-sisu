@@ -27,9 +27,9 @@ use paint_api::display_list::{
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
-    ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
-    SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
-    check_image_descriptor,
+    DisplayListDataReceiver, ImageUpdate, PipelineExitSource, SendableFrameTree,
+    SerializableDisplayListPayload, SerializableImageData, WebRenderExternalImageHandlers,
+    WebRenderImageHandlerType, WebViewTrait, check_image_descriptor,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -65,7 +65,7 @@ use wr_malloc_size_of::MallocSizeOfOps;
 use crate::Paint;
 use crate::drawing::{DrawingWatch, catch_drawing_panic};
 use crate::embedded_pages::EmbeddedPages;
-use crate::font_resources::KnownFonts;
+use crate::font_resources::{KnownFonts, SHARED_FONT_NAMESPACE};
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{
     AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
@@ -186,7 +186,7 @@ fn create_webrender(
             namespace_alloc_by_client: true,
             render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
             scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing))),
-            shared_font_namespace: Some(painter_id.into()),
+            shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
             ..Default::default()
         },
         None,
@@ -1462,7 +1462,7 @@ impl Painter {
         webview_id: WebViewId,
         display_list_descriptor: BuiltDisplayListDescriptor,
         display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
-        display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
+        display_list_data_receiver: DisplayListDataReceiver,
     ) {
         let Ok(mut display_list_info) = display_list_info_receiver.recv() else {
             return log::error!("Could not receive display list info");

@@ -210,6 +210,7 @@ class MachCommands(CommandBase):
             "servo-canvas",
             "servo-constellation",
             "servo-devtools",
+            "servo-devtools-traits",
             "servo-fonts",
             "servo-hyper-serde",
             "servo-layout",
@@ -236,6 +237,7 @@ class MachCommands(CommandBase):
             "servo-webvtt",
             "servo-webdriver-server",
             "servo-webgl",
+            "servo-webgpu",
             "vedro-sql",
             "vedro-sqlite",
         ]
