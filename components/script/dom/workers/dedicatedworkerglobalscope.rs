@@ -119,6 +119,10 @@ pub(crate) enum DedicatedWorkerControlMsg {
     AnimationFrameProviderUnsupported,
     SetNetworkOnlineState(bool),
     ServiceWorkerUpdateFound(ServiceWorkerRegistrationId),
+    /// These WebGL contexts, if they are of this worker or of one that it started, have lost
+    /// their graphics device.
+    #[cfg(feature = "webgl")]
+    LoseWebGLContexts(Vec<u64>),
 }
 
 #[derive(MallocSizeOf)]
@@ -1017,6 +1021,10 @@ impl DedicatedWorkerGlobalScope {
             )) => {
                 self.upcast::<GlobalScope>()
                     .fire_update_found(cx, registration_id);
+            },
+            #[cfg(feature = "webgl")]
+            MixedMessage::Control(DedicatedWorkerControlMsg::LoseWebGLContexts(ids)) => {
+                self.upcast::<GlobalScope>().lose_webgl_contexts(&ids);
             },
             MixedMessage::AnimationFrameTick(_) => {
                 // Step 6.1.2. Run the animation frame callbacks for that

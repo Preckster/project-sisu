@@ -7,15 +7,4 @@
 # The web platform tests and subtests that fail on the Boa build (issue #627). Read and written by
 # etc/ci/boa_wpt.py, which says what a line means; docs/checks.md, "Web platform tests on Boa".
 
-ERROR /html/webappapis/timers/clear-due-timeout.any.worker.html
-ERROR /html/webappapis/timers/clearinterval-from-callback.any.worker.html
-ERROR /html/webappapis/timers/cleartimeout-clearinterval.any.worker.html
-ERROR /html/webappapis/timers/evil-spec-example.any.worker.html
-ERROR /html/webappapis/timers/missing-timeout-setinterval.any.worker.html
-ERROR /html/webappapis/timers/negative-setinterval.any.worker.html
-ERROR /html/webappapis/timers/negative-settimeout.any.worker.html
-ERROR /html/webappapis/timers/setinterval-settimeout-clamping.any.worker.html
 FAIL /html/webappapis/timers/timer-nesting-not-inherited-in-microtask.html "Test that a timer scheduled during a microtask checkpoint does not inherit the timer nesting level of the task that just ran."
-ERROR /html/webappapis/timers/type-long-setinterval.any.worker.html
-ERROR /html/webappapis/timers/type-long-settimeout.any.worker.html
-ERROR /html/webappapis/timers/zero-settimeout.any.worker.html

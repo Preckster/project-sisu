@@ -7,9 +7,6 @@
 # The web platform tests and subtests that fail on the Boa build (issue #627). Read and written by
 # etc/ci/boa_wpt.py, which says what a line means; docs/checks.md, "Web platform tests on Boa".
 
-ERROR /dom/events/AddEventListenerOptions-once.any.worker.html
-ERROR /dom/events/AddEventListenerOptions-passive.any.worker.html
-ERROR /dom/events/AddEventListenerOptions-signal.any.worker.html
 FAIL /dom/events/Body-FrameSet-Event-Handlers.html "Forward HTMLBodyElement.onblur to Window"
 FAIL /dom/events/Body-FrameSet-Event-Handlers.html "Forward HTMLFrameSetElement.onblur to Window"
 FAIL /dom/events/Body-FrameSet-Event-Handlers.html "Forward HTMLFrameSetElement.onerror to Window"
@@ -24,7 +21,6 @@ FAIL /dom/events/Body-FrameSet-Event-Handlers.html "Reflect HTMLFrameSetElement.
 FAIL /dom/events/Body-FrameSet-Event-Handlers.html "Reflect HTMLFrameSetElement.onload"
 FAIL /dom/events/Body-FrameSet-Event-Handlers.html "Reflect HTMLFrameSetElement.onresize"
 FAIL /dom/events/Body-FrameSet-Event-Handlers.html "Reflect HTMLFrameSetElement.onscroll"
-ERROR /dom/events/Event-constructors.any.worker.html
 FAIL /dom/events/Event-dispatch-click.tentative.html "checkbox morphed into another type should not mutate checked state"
 FAIL /dom/events/Event-dispatch-click.tentative.html "radio morphed into another type should not steal the existing checked state"
 TIMEOUT /dom/events/Event-dispatch-on-disabled-elements.html
@@ -36,7 +32,6 @@ FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking c
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=reset></INPUT></FORM> of parent <FORM><BUTTON type=reset></BUTTON></FORM>, only child should be activated."
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=submit></INPUT></FORM> of parent <FORM><BUTTON type=submit></BUTTON></FORM>, only child should be activated."
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=submit></INPUT></FORM> of parent <FORM><INPUT type=image></INPUT></FORM>, only child should be activated."
-ERROR /dom/events/Event-isTrusted.any.worker.html
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (argument with default values)"
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (argument with non-default values)"
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (empty argument)"
@@ -53,15 +48,10 @@ FAIL /dom/events/EventListener-handleEvent.html "throws if `handleEvent` is thru
 FAIL /dom/events/EventListener-incumbent-global-1.sub.html "Check the incumbent global EventListeners  are called with"
 FAIL /dom/events/EventListener-incumbent-global-2.sub.html "Check the incumbent global EventListeners  are called with"
 TIMEOUT /dom/events/EventListener-invoke-legacy.html
-ERROR /dom/events/EventTarget-add-remove-listener.any.worker.html
-ERROR /dom/events/EventTarget-addEventListener.any.worker.html
-ERROR /dom/events/EventTarget-constructible.any.worker.html
 FAIL /dom/events/EventTarget-dispatchEvent.html "If the event's initialized flag is not set, an InvalidStateError must be thrown (DeviceMotionEvent)."
 FAIL /dom/events/EventTarget-dispatchEvent.html "If the event's initialized flag is not set, an InvalidStateError must be thrown (DeviceOrientationEvent)."
 FAIL /dom/events/EventTarget-dispatchEvent.html "If the event's initialized flag is not set, an InvalidStateError must be thrown (DragEvent)."
-ERROR /dom/events/EventTarget-removeEventListener.any.worker.html
 FAIL /dom/events/click-on-absolute-pseudo.html "Click on pseudo-element that disappears on mousedown"
-ERROR /dom/events/event-global.worker.html
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Adopting the target into a removed iframe's document during dispatch"
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Node created in this realm and adopted into an iframe's document, iframe removed"
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a document that its iframe has navigated away from"

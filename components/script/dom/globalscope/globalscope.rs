@@ -864,6 +864,12 @@ impl GlobalScope {
                 context.lose_as_told();
             }
         }
+        // The first process tells the script threads, not their dedicated workers.
+        for worker in &*self.list_auto_close_worker.borrow() {
+            _ = worker
+                .control_sender
+                .send(DedicatedWorkerControlMsg::LoseWebGLContexts(ids.to_vec()));
+        }
     }
 
     /// Delete what the WebGL objects held that the collector has freed (issue #1671).
