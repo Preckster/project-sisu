@@ -1,0 +1,417 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Check 65 (issue #1600): the ports that a process sends on, takes or passes on.
+
+use std::sync::Arc;
+
+use embedder_traits::{EventLoopWaker, ScriptToEmbedderChan};
+use net_traits::ResourceThreads;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::policy_container::PolicyContainer;
+use net_traits::request::{CredentialsMode, InsecureRequestsPolicy, Referrer};
+use preck_broker::{ProcessRecord, constellation};
+use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
+use servo_base::id::{
+    BrowsingContextId, Index, MessagePortId, MessagePortRouterId, PipelineId, PipelineNamespace,
+    PipelineNamespaceId, WebViewId, WorkerId,
+};
+use servo_constellation_traits::{
+    DOMMessage, MessagePortImpl, PortMessageTask, PortTransferInfo,
+    ScriptToConstellationMessage as M, SharedWorkerConnect, SharedWorkerCreationData,
+    SharedWorkerOptions, SharedWorkerType, StructuredSerializedData, TransformStreamData,
+    WorkerGlobalScopeInit,
+};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
+use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
+use uuid::Uuid;
+
+/// The namespace that the process was started with.
+const OWN: u32 = 1;
+/// One that another process was given.
+const ANOTHERS: u32 = 8;
+
+fn address() -> ServoUrl {
+    ServoUrl::parse("http://www.own.example/page.html").expect("an address")
+}
+
+/// A router and a port that a thread with the namespace `namespace` makes first.
+fn numbers_of(namespace: u32) -> (MessagePortRouterId, MessagePortId) {
+    std::thread::spawn(move || {
+        PipelineNamespace::install(PipelineNamespaceId(namespace));
+        (MessagePortRouterId::new(), MessagePortId::new())
+    })
+    .join()
+    .expect("the numbers")
+}
+
+fn page() -> (WebViewId, PipelineId) {
+    // Written out: this thread has no namespace to make ids from, and each call gives the same.
+    let webview = WebViewId::mock_for_testing(BrowsingContextId {
+        namespace_id: PipelineNamespaceId(OWN),
+        index: Index::new(1).expect("an index"),
+    });
+    let pipeline = PipelineId {
+        namespace_id: PipelineNamespaceId(OWN),
+        index: Index::new(1).expect("an index"),
+    };
+    (webview, pipeline)
+}
+
+fn process() -> Arc<ProcessRecord> {
+    let record = ProcessRecord::quiet("test");
+    let (webview, pipeline) = page();
+    record.set_own_namespace(PipelineNamespaceId(OWN));
+    record.hold_url(&address());
+    record.hold_pipeline(pipeline, webview, &address());
+    record
+}
+
+/// Data that carries `port`, inside a message that waits in a port of the sender's own.
+fn carrying(port: MessagePortId) -> StructuredSerializedData {
+    let (_, own) = numbers_of(OWN);
+    let inner = StructuredSerializedData {
+        ports: Some([(port, MessagePortImpl::new(port))].into_iter().collect()),
+        ..Default::default()
+    };
+    let mut outer = MessagePortImpl::new(own);
+    // A new port is not enabled: it keeps what comes.
+    let not_dispatched = outer.handle_incoming(PortMessageTask {
+        origin: address().origin(),
+        data: inner,
+    });
+    assert!(not_dispatched.is_none());
+    StructuredSerializedData {
+        ports: Some([(own, outer)].into_iter().collect()),
+        ..Default::default()
+    }
+}
+
+/// Data with a transform stream of the sender's own, one side of which goes through `port`.
+fn streaming(port: MessagePortId, readable: bool) -> StructuredSerializedData {
+    let (_, stream) = numbers_of(OWN);
+    let (_, other) = numbers_of(OWN);
+    let side = |id| (id, MessagePortImpl::new(id));
+    let (first, second) = if readable {
+        (port, other)
+    } else {
+        (other, port)
+    };
+    let data = TransformStreamData {
+        readable: side(first),
+        writable: side(second),
+    };
+    StructuredSerializedData {
+        transform_streams: Some([(stream, data)].into_iter().collect()),
+        ..Default::default()
+    }
+}
+
+fn post(data: StructuredSerializedData) -> M {
+    M::PostMessage {
+        target: BrowsingContextId {
+            namespace_id: PipelineNamespaceId(OWN),
+            index: Index::new(1).expect("an index"),
+        },
+        source: page().1,
+        source_origin: address().origin(),
+        target_origin: None,
+        data,
+    }
+}
+
+#[derive(Clone)]
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {}
+}
+
+/// A channel that nobody reads: the gate only looks at the message.
+fn unread<T>() -> GenericSender<T>
+where
+    T: for<'de> serde::Deserialize<'de> + serde::Serialize,
+{
+    channel().expect("a channel").0
+}
+
+/// The wish to connect to a shared worker, which hands `port` to the worker's manager.
+fn connect(port: MessagePortImpl) -> M {
+    let (_, connection_id) = numbers_of(OWN);
+    let (webview_id, pipeline_id) = page();
+    let init = WorkerGlobalScopeInit {
+        resource_threads: ResourceThreads::new(unread()),
+        storage_threads: StorageThreads::new(unread(), unread(), unread(), unread()),
+        mem_profiler_chan: profile_traits::mem::ProfilerChan(unread()),
+        time_profiler_chan: profile_traits::time::ProfilerChan(None),
+        to_devtools_sender: None,
+        from_devtools_sender: None,
+        script_to_constellation_chan: unread(),
+        script_to_embedder_chan: ScriptToEmbedderChan::new(
+            crossbeam_channel::unbounded().0,
+            Box::new(NoWaker),
+        ),
+        worker_id: WorkerId(Uuid::new_v4()),
+        animation_frame_provider_supported: false,
+        pipeline_id,
+        owned_by_a_page: true,
+        top_level_url: Some(address()),
+        origin: address().origin(),
+        inherited_secure_context: None,
+        inherited_upgrade_insecure_navigations_set: Default::default(),
+        unminify_js: false,
+        webgl_chan: None,
+        online: true,
+    };
+    M::ConnectSharedWorker(Box::new(SharedWorkerConnect {
+        connection_id,
+        port,
+        reply: GenericCallback::new(|_| {}).expect("a callback"),
+        creation: SharedWorkerCreationData {
+            init,
+            webview_id,
+            browsing_context_id: BrowsingContextId {
+                namespace_id: PipelineNamespaceId(OWN),
+                index: Index::new(1).expect("an index"),
+            },
+            top_level_site: None,
+            options: SharedWorkerOptions {
+                name: String::new(),
+                worker_type: SharedWorkerType::Classic,
+                credentials: CredentialsMode::CredentialsSameOrigin,
+                extended_lifetime: false,
+            },
+            url: UrlWithBlobClaim::new(address(), None).into_transfer(),
+            referrer: Referrer::NoReferrer,
+            policy_container: Arc::new(PolicyContainer::default()),
+            insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+            has_trustworthy_ancestor_origin: false,
+            is_nested_browsing_context: false,
+        },
+    }))
+}
+
+/// A port of the sender's own in which a message waits that carries `port`.
+fn holding(port: MessagePortId) -> MessagePortImpl {
+    let (_, outer) = carrying(port)
+        .ports
+        .and_then(|ports| ports.into_iter().next())
+        .expect("the outer port");
+    outer
+}
+
+/// Each message that names `port` to send it on, take it or pass it on.
+fn messages(port: MessagePortId) -> Vec<M> {
+    let (router, own) = numbers_of(OWN);
+    let task = || PortMessageTask {
+        origin: address().origin(),
+        data: carrying(port),
+    };
+    let given_back = PortTransferInfo {
+        port_message_queue: [task()].into_iter().collect(),
+        disentangled: false,
+    };
+    vec![
+        M::MessagePortShipped(port),
+        M::CompleteMessagePortTransfer(router, vec![own, port]),
+        M::MessagePortTransferResult(
+            router,
+            Vec::new(),
+            [(own, given_back)].into_iter().collect(),
+        ),
+        M::RerouteMessagePort(own, task()),
+        post(carrying(port)),
+        post(streaming(port, true)),
+        post(streaming(port, false)),
+        connect(MessagePortImpl::new(port)),
+        connect(holding(port)),
+        M::ForwardDOMMessage(
+            DOMMessage {
+                origin: address().origin(),
+                pipeline_id: page().1,
+                data: carrying(port),
+            },
+            address(),
+        ),
+    ]
+}
+
+/// Whether the gate passes `message`, and counts it if not.
+#[track_caller]
+fn sends(record: &Arc<ProcessRecord>, message: M, pass: bool) {
+    let (webview, pipeline) = page();
+    let before = record.refused();
+    let name = format!("{message:?}");
+    let passed = constellation::rule(record, (webview, pipeline, message)).is_some();
+    assert_eq!(passed, pass, "{name}");
+    assert_eq!(record.refused() - before, usize::from(!pass), "{name}");
+}
+
+/// Each message of [`messages`], from a process of its own that `handed` has set up: what
+/// passes a port on gives it up.
+#[track_caller]
+fn all(handed: impl Fn(&ProcessRecord), port: MessagePortId, pass: bool) {
+    for message in messages(port) {
+        let record = process();
+        handed(&record);
+        sends(&record, message, pass);
+        // Refused and counted, and not towards the end of the process.
+        assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
+    }
+}
+
+/// The messages that name a port without carrying it.
+fn names(port: MessagePortId) -> [M; 2] {
+    let (router, _) = numbers_of(OWN);
+    [
+        M::MessagePortShipped(port),
+        M::CompleteMessagePortTransfer(router, vec![port]),
+    ]
+}
+
+/// The messages of [`messages`] that carry the port.
+fn carriers(port: MessagePortId) -> impl Iterator<Item = M> {
+    messages(port).into_iter().skip(names(port).len())
+}
+
+/// A port that the process made and no message of [`messages`] names beside the one in question.
+/// Its number is not that of [`numbers_of`]'s port: routers and ports are counted together.
+fn made() -> MessagePortId {
+    std::thread::spawn(|| {
+        PipelineNamespace::install(PipelineNamespaceId(OWN));
+        let _ = MessagePortId::new();
+        let _ = MessagePortId::new();
+        MessagePortId::new()
+    })
+    .join()
+    .expect("the port")
+}
+
+#[test]
+fn check_65_a_process_names_only_the_ports_that_it_made_or_was_handed() {
+    let (_, own) = numbers_of(OWN);
+    let (_, another) = numbers_of(ANOTHERS);
+    all(|_| {}, own, true);
+    all(|_| {}, another, false);
+    all(|record| record.hand_port(another), another, true);
+}
+
+#[test]
+fn check_65_a_port_that_was_passed_on_is_no_longer_the_senders() {
+    let (_, another) = numbers_of(ANOTHERS);
+    // One that the process made, and one that it was handed.
+    for (port, was_handed) in [(made(), false), (another, true)] {
+        for (first, carrier) in carriers(port).enumerate() {
+            let record = process();
+            if was_handed {
+                record.hand_port(port);
+            }
+            // A page says that it sends the port on, and then sends what carries it.
+            sends(&record, M::MessagePortShipped(port), true);
+            sends(&record, carrier, true);
+            for message in names(port) {
+                sends(&record, message, false);
+            }
+            // Nor in another message.
+            let again = carriers(port).nth(first).expect("the same message");
+            sends(&record, again, false);
+            // It comes back in a message to the process: the process's again.
+            record.hand_port(port);
+            for message in names(port) {
+                sends(&record, message, true);
+            }
+        }
+    }
+}
+
+#[test]
+fn check_65_a_port_that_was_passed_on_cannot_be_made_again() {
+    let port = made();
+    let (router, _) = numbers_of(OWN);
+    let record = process();
+    sends(&record, M::NewMessagePort(router, port), true);
+    sends(&record, post(carrying(port)), true);
+    sends(&record, M::NewMessagePort(router, port), false);
+}
+
+/// What `MessagePortTransferResult` gives back for two ports: a message for each.
+fn given_back_in_two(first: StructuredSerializedData, second: StructuredSerializedData) -> M {
+    let (router, one) = numbers_of(OWN);
+    let other = made();
+    let queue = |data| PortTransferInfo {
+        port_message_queue: [PortMessageTask {
+            origin: address().origin(),
+            data,
+        }]
+        .into_iter()
+        .collect(),
+        disentangled: false,
+    };
+    M::MessagePortTransferResult(
+        router,
+        Vec::new(),
+        [(one, queue(first)), (other, queue(second))]
+            .into_iter()
+            .collect(),
+    )
+}
+
+#[test]
+fn check_65_a_port_is_not_given_back_in_two_messages() {
+    let (_, another) = numbers_of(ANOTHERS);
+    let record = process();
+    record.hand_port(another);
+    // Within one message the port is named twice, as its key and as its own number.
+    sends(
+        &record,
+        given_back_in_two(carrying(another), Default::default()),
+        true,
+    );
+    // Two messages with a port each, which share nothing.
+    let (_, second) = numbers_of(ANOTHERS + 1);
+    let plain = |port: MessagePortId| StructuredSerializedData {
+        ports: Some([(port, MessagePortImpl::new(port))].into_iter().collect()),
+        ..Default::default()
+    };
+    let record = process();
+    record.hand_port(another);
+    record.hand_port(second);
+    sends(
+        &record,
+        given_back_in_two(plain(another), plain(second)),
+        true,
+    );
+    // The same port in both, and nothing else that could be why it is refused.
+    let record = process();
+    record.hand_port(another);
+    let twice = given_back_in_two(plain(another), plain(another));
+    sends(&record, twice, false);
+    assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
+    // Refused, it gave nothing up.
+    sends(&record, M::MessagePortShipped(another), true);
+}
+
+#[test]
+fn check_65_a_message_that_is_refused_gives_no_port_up() {
+    let port = made();
+    let (_, another) = numbers_of(ANOTHERS);
+    let record = process();
+    let mut data = carrying(port);
+    data.ports
+        .as_mut()
+        .expect("the ports")
+        .insert(another, MessagePortImpl::new(another));
+    sends(&record, post(data), false);
+    for message in names(port) {
+        sends(&record, message, true);
+    }
+}

@@ -85,19 +85,21 @@ inventory! {
     Partly("11, 26", "F28") => [RequestPermission],
     Partly("26, 29", "F28") => [RequestGeolocationPosition, StartGeolocationWatch, ShowNotification],
     Partly("26", "F30") => [AccessibilityTreeUpdate],
-    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, NotifyNewDocument, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection],
+    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, NotifyNewDocument, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection, TakenByTheWindow],
 }
 
 // The constellation: `ScriptToConstellationMessage`.
 inventory! {
     constellation: servo_constellation_traits::ScriptToConstellationMessage;
-    Checked("10") => [ConnectSharedWorker],
+    Checked("10, 65") => [ConnectSharedWorker],
     Checked("13, 14") => [ServiceWorkerStateUpdateDone, TitleChanged],
     Checked("13, 14, 44") => [MediaSessionEvent],
     Partly("13, 62", "F20") => [ServiceWorkerAlgorithm],
-    Partly("13, 64", "F20") => [CompleteMessagePortTransfer, NewMessagePort, NewMessagePortRouter, RemoveMessagePortRouter],
-    Partly("13, 64, the router that was sent the port", "F20") => [MessagePortTransferResult],
-    Partly("13", "F20") => [RerouteMessagePort, MessagePortShipped, EntanglePorts, DisentanglePorts, RegisterWorkerAnimationFrameProvider, UnregisterWorkerAnimationFrameProvider, ChangeWorkerAnimationFrameProviderState],
+    Partly("13, 64, 65", "F20") => [CompleteMessagePortTransfer, NewMessagePort],
+    Partly("13, 64", "F20") => [NewMessagePortRouter, RemoveMessagePortRouter],
+    Partly("13, 64, 65, the router that was sent the port", "F20") => [MessagePortTransferResult],
+    Partly("13, 65", "F20") => [RerouteMessagePort, MessagePortShipped],
+    Partly("13", "F20") => [EntanglePorts, DisentanglePorts, RegisterWorkerAnimationFrameProvider, UnregisterWorkerAnimationFrameProvider, ChangeWorkerAnimationFrameProviderState],
     Partly("13, 15, 64", "F20") => [NewBroadcastChannelRouter, RemoveBroadcastChannelRouter, NewBroadcastChannelNameInRouter, RemoveBroadcastChannelNameInRouter],
     Checked("13, 15, 64") => [ScheduleBroadcast],
     Checked("13, 15") => [BroadcastStorageEvent, NavigatedToFragment, PushHistoryState, ReplaceHistoryState, SetDocumentOriginDetails],
@@ -114,8 +116,8 @@ inventory! {
     Checked("13, 14, 17") => [ScriptLoadedURLInIFrame],
     Checked("13, 14") => [ScriptNewIFrame],
     Checked("13, 14, 44") => [CreateAuxiliaryWebView, TraverseHistory],
-    Checked("13, 14, 15, 17") => [PostMessage],
-    Checked("13, 14, 15") => [ForwardDOMMessage],
+    Checked("13, 14, 15, 17, 65") => [PostMessage],
+    Checked("13, 14, 15, 65") => [ForwardDOMMessage],
     Checked("14") => [LogEntry],
 }
 

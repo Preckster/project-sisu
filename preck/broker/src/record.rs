@@ -34,7 +34,7 @@ use preck_media::Page;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
-    BrowsingContextId, CookieStoreId, HistoryStateId, Index, PainterId, PipelineId,
+    BrowsingContextId, CookieStoreId, HistoryStateId, Index, MessagePortId, PainterId, PipelineId,
     PipelineNamespaceId, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{LoadData, LoadOrigin};
@@ -152,6 +152,11 @@ const MOST_LEFT_WEBVIEWS: usize = 1024;
 /// that was closed long ago is not a page that the process holds, and the web view that it was in
 /// is not one that the process may speak for because it once held a page of it.
 pub const RELEASED_GRACE: Duration = Duration::from_secs(10);
+
+/// From how long a wait of the embedder's gate for the window what the process had sent meanwhile
+/// may be judged too late (#719). What waits behind a gate is read in one or two rounds of the
+/// window, so it is [`RELEASED_GRACE`] late only if a round takes seconds.
+const LONG_WINDOW_WAIT: Duration = Duration::from_secs(1);
 
 /// How many allowed copies of session storage a record remembers (check 22). A window that a page
 /// opens is allowed one, and the page asks for it at once, unless it opens the window without an
@@ -816,6 +821,8 @@ struct Held {
     told_to_end: Option<Instant>,
     /// When the last refusals were, at most [`MOST_REFUSALS_IN_WINDOW`], the oldest first.
     recent_refusals: VecDeque<Instant>,
+    /// When the embedder's gate last ended a long wait for the window (#719).
+    kept_waiting_until: Option<Instant>,
     /// Whether there were that many within [`REFUSAL_WINDOW`] (check 50).
     broke_the_rules: bool,
     /// Whether a callback of the router for a route that the process writes has panicked, and
@@ -876,6 +883,12 @@ struct Held {
     /// The namespaces that the constellation has given to threads of the process since, each on a
     /// request of the process (check 64).
     given_namespaces: HashSet<u32>,
+    /// The message ports that the constellation has handed to the process in a message, and
+    /// that it has not passed on since (check 65).
+    handed_ports: HashSet<MessagePortId>,
+    /// The ports of the process's own namespaces that it has passed on in a message, and has not
+    /// been handed back (check 65): that it made a port no longer lets it name the port.
+    passed_on_ports: HashSet<MessagePortId>,
     /// The origin whose service workers the process runs, if it is a service worker's manager.
     service_workers_of: Option<ImmutableOrigin>,
     /// The numbers of the process's own namespace that the constellation put into **another**
@@ -2152,7 +2165,7 @@ impl ProcessRecord {
     /// constellation gave the namespace to it, or to a thread of a service worker's manager that
     /// speaks through it. A service worker sends through the channel of the process whose page
     /// registered it, and its numbers are of a namespace that its manager's process asked for.
-    pub(crate) fn may_name_as_its_own(&self, namespace: PipelineNamespaceId) -> bool {
+    pub fn may_name_as_its_own(&self, namespace: PipelineNamespaceId) -> bool {
         let has_registered = {
             let held = self.held();
             if held.own_namespace == Some(namespace.0) ||
@@ -2166,6 +2179,38 @@ impl ProcessRecord {
             SERVICE_WORKER_NAMESPACES
                 .origin_of(namespace.0)
                 .is_some_and(|origin| self.holds_site_of_origin(&origin))
+    }
+
+    /// The constellation hands the process a message that carries the port `port`. Noted before
+    /// the message is sent (check 65).
+    pub fn hand_port(&self, port: MessagePortId) {
+        let mut held = self.held();
+        held.passed_on_ports.remove(&port);
+        held.handed_ports.insert(port);
+    }
+
+    /// The process sends a message that carries the port `port`: the port is the receiver's from
+    /// now on, and the process's again only if the constellation hands it back (check 65).
+    pub(crate) fn pass_port_on(&self, port: MessagePortId) {
+        let made_here = self.may_name_as_its_own(port.namespace_id);
+        let mut held = self.held();
+        held.handed_ports.remove(&port);
+        if made_here {
+            held.passed_on_ports.insert(port);
+        }
+    }
+
+    /// Whether the process may send the port `port` on, ask to take it, or pass it on in a
+    /// message (check 65): it made the port, or the constellation handed it the port, and it has
+    /// not passed it on since. A process that registered a service worker may name any: what a
+    /// service worker transfers to a page does not pass the constellation, and it is not
+    /// registered while service workers are off (check 62).
+    pub(crate) fn holds_port(&self, port: MessagePortId) -> bool {
+        let made_here = self.may_name_as_its_own(port.namespace_id);
+        let held = self.held();
+        !held.service_worker_registrations.is_empty() ||
+            held.handed_ports.contains(&port) ||
+            (made_here && !held.passed_on_ports.contains(&port))
     }
 
     /// Whether the process made a number for `pipeline` itself (an iframe of a page that it
@@ -2535,6 +2580,29 @@ impl ProcessRecord {
         held.pipelines.contains_key(&pipeline) ||
             Self::recently_released(&held).any(|(id, _)| id == pipeline) ||
             Self::made_by_process(&held, pipeline)
+    }
+
+    /// The embedder's gate has waited `waited` for the window, and reads on (#719).
+    pub fn note_window_wait(&self, waited: Duration) {
+        if waited >= LONG_WINDOW_WAIT {
+            self.held().kept_waiting_until = Some(Instant::now());
+        }
+    }
+
+    /// Whether a message for `webview` may be late only because its gate waited for the window:
+    /// the process held a page of it, and a long wait ended [`RELEASED_GRACE`] ago or less
+    /// (#719). Its refusal is then not counted; the message is still not passed on.
+    pub(crate) fn late_for_the_window(&self, webview: WebViewId) -> bool {
+        let waited_lately = self
+            .held()
+            .kept_waiting_until
+            .is_some_and(|until| until.elapsed() <= RELEASED_GRACE);
+        waited_lately && self.has_held_webview(webview)
+    }
+
+    /// The refusals that count towards ending the process, of the last ones kept (check 50).
+    pub fn counted_refusals(&self) -> usize {
+        self.held().recent_refusals.len()
     }
 
     /// Whether the process holds a page of `webview`.

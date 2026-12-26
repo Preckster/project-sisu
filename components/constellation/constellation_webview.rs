@@ -18,7 +18,7 @@ use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
 use servo_constellation_traits::{
     HistoryTraversalSource, LoadData, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::browsingcontext::{
     BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
@@ -164,6 +164,8 @@ pub(crate) struct LostPage {
     /// What stands for it in the history entry that is shown. If the page had added entries of
     /// its own, this is not under `pipeline_id`, which the first of them kept.
     pub entry: NeedsToReload,
+    /// The history state of the entry shown, and the origin of the document that stored it.
+    pub history_state: Option<(HistoryStateId, ImmutableOrigin)>,
 }
 
 impl ConstellationWebView {
@@ -483,21 +485,6 @@ impl ConstellationWebView {
             };
         }
         (removed, behind.is_some())
-    }
-
-    /// Whether an ongoing history traversal waits for the page of the tab itself.
-    pub(crate) fn top_level_traversal_is_pending(&self) -> bool {
-        let top_level = BrowsingContextId::from(self.webview_id);
-        self.ongoing_history_traversal_request
-            .as_ref()
-            .is_some_and(|ongoing| {
-                self.pending_changes.iter().any(|change| {
-                    change.browsing_context_id == top_level &&
-                        ongoing
-                            .pipelines_awaiting_activation
-                            .contains(&change.new_pipeline_id)
-                })
-            })
     }
 
     /// Whether something that the person asked for has not arrived yet: a Back or Forward, or a

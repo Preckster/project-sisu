@@ -28,7 +28,7 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
-use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes};
+use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, first_page_seen, page_limit};
 
 tests![
     test_typed_address_cuts_ties_in_one_process,
@@ -301,6 +301,7 @@ impl Browser {
 
     /// Wait until `expression` is `wanted` in the page of `webview`.
     fn until(&self, webview: &WebView, expression: &str, wanted: &str) {
+        let limit = page_limit(Duration::from_secs(20));
         let start = Instant::now();
         loop {
             let answer = evaluate_javascript(
@@ -309,10 +310,11 @@ impl Browser {
                 format!("String({expression})"),
             );
             if answer == Ok(JSValue::String(wanted.into())) {
+                first_page_seen();
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(20),
+                start.elapsed() < limit,
                 "{expression}: {answer:?}, not {wanted}"
             );
             self.wait(Duration::from_millis(50));

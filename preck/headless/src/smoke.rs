@@ -186,6 +186,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     ] {
         report(check_back_over_a_frame(&server, first, mid, &options.load));
     }
+    for frame in ["same", "other"] {
+        report(check_frame_history(&server, frame, &options.load));
+    }
     report(check_new_addresses_over_two_frames(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
@@ -1113,10 +1116,10 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
     result
 }
 
-/// A short clip begins to play, with the events and the size that it should have, and its frame
-/// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
-/// report it (issue #1270). With `--sandbox` it plays in a media process, by default in the
-/// content process, and with `--single-process` in servoshell's own process.
+/// A short clip plays to its end, with the events and the size that it should have, and its
+/// frame reaches the screenshot (issues #460 and #1270). With `--sandbox` it plays in a media
+/// process, by default in the content process, and with `--single-process` in servoshell's own
+/// process.
 /// The playback pipeline is the window's: servoshell calls `servo::choose_playback_pipeline()` as
 /// each of its processes starts, the media process too (issue #1487). This program only starts
 /// servoshell and has no media library of its own.
@@ -1127,7 +1130,7 @@ fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
         problems: Vec::new(),
     };
     let expectation = Expectation {
-        contains: vec!["video 2x2: loadedmetadata canplay playing".to_owned()],
+        contains: vec!["video 2x2: loadedmetadata canplay playing ended".to_owned()],
         // The clip's green as the decoder turns it back into RGB.
         pixels: vec![(100, 100, [0x00, 0x7d, 0x01])],
         ..Expectation::default()
@@ -1406,13 +1409,14 @@ fn check_frame_navigates_itself(
         "frame {}: first: first GET - length 2 events 1; reload: first GET - length 2 events 2; \
          link: link GET - length 3 events 3; get: form GET - length 4 events 4; post: post POST \
          q=sent length 5 events 5; location: loc GET - length 6 events 6; away: away GET - length \
-         7 events 7; back: loc GET - length 7 events 7{}.",
+         7 events 7; back: loc GET - length 7 events 8{}.",
         chain.replace(',', " in "),
-        // Two loads asked for in a row: the second alone is shown. Then one that the frame has
-        // gone Back from before it was answered: nothing loads, and the next load works.
+        // Back loads the page before again (issue #832). Then two loads asked for in a row: the
+        // second alone is shown. Then one that the frame has gone Back from before it was
+        // answered: only the page gone back to loads, and the next load works.
         if chain == "b" {
-            "; twice: two GET - length 7 events 8; left: loc GET - length 7 events 8; \
-             link: link GET - length 7 events 9"
+            "; twice: two GET - length 7 events 9; left, loaded loc: loc GET - length 7 events \
+             10; link: link GET - length 7 events 11"
         } else {
             ""
         }
@@ -1647,8 +1651,8 @@ fn check_back_over_a_frame(
     };
     let wanted = format!(
         "back frame: before answer 1, document {}; during answer 3, document {}; after answer 1, \
-         document {0}; load events 1 1 1 1; kept answer 1, document {0}, load events 0, loaded \
-         again 0 times; new address going back during the load, answer 7, document {}, load \
+         document {0}; load events 1 1 1 1; one step answer 1, document {0}, load events 1, \
+         loaded again 1 times; new address going back during the load, answer 7, document {}, load \
          events 1, Back answer 6, document {}, then answer 5, document {}; going forward during \
          the load, answer 10, document {}, load events 1, Back answer 7, document {}, then answer \
          6, document {}; over a shown page during the load, load events 1; removed during the \
@@ -1705,6 +1709,74 @@ fn check_page_with_one_step_of_history(
     });
     match page {
         Ok(page) if page.text.contains(wanted) => {},
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// History in a frame of a page that stays loads the frame's document again, with its
+/// `history.state`, and keeps a document that a form was sent to (issue #832). `frame` says
+/// whether the frame is of the page's own origin (`same`) or of another site (`other`).
+fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!("frames: history in a frame of {frame} origin"),
+        problems: Vec::new(),
+    };
+    let url = server.url(&format!("/frame-history.html?where={frame}"));
+    // Also a frame whose site's process has ended, which is loaded again in another one, has
+    // the states of its entries: the first process sends them (issue #1454).
+    let another_process = concat!(
+        r##"m loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+        r##"back: m popped {"v":"one"}#one, 0 load; "##,
+        r##"forward: m popped {"v":"two"}#two, 0 load; "##,
+        r##"back: m popped {"v":"one"}#one, 0 load"##,
+    );
+    let before = concat!(
+        "frame history: b loaded null null, 1 load; length +3; ",
+        r##"back: a loaded {"v":"two"} {"v":"two"}#two, 1 load; typed ""; "##,
+        r##"back: a popped {"v":"one"}#one, 0 load; "##,
+        "back: a popped null, 0 load; ",
+        "forward 3: b loaded null null, 1 load; ",
+        r##"back 2: a loaded {"v":"one"} {"v":"one"}#one, 1 load; "##,
+        "forward 2: b loaded null null, 1 load; ",
+        r##"frame's back: a loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+        "length +3; ",
+        "whole page: c marked true, 0 load, 0 loaded again; ",
+        "back to the form's answer: 0 load; forward: e loaded null null, 1 load; ",
+        "after 204: g still shown; ",
+        "moved: moved loaded null null#one, 1 load; ",
+    );
+    let elsewhere = concat!(
+        r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+        "k loaded null null, 1 load",
+    );
+    let wanted = format!(
+        "{before}elsewhere: {elsewhere}; another process: {another_process}; \
+         q loaded null null, 1 load."
+    );
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            // The page pauses after each step for about 25 seconds in all.
+            let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
+                // The text is empty while the whole page is left for another one.
+                page.text.contains("frame history:") && !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains(&wanted) => {},
         Ok(page) => result
             .problems
             .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),

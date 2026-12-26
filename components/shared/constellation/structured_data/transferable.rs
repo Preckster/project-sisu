@@ -84,6 +84,15 @@ impl MessagePortImpl {
         self.message_buffer.iter().flatten()
     }
 
+    /// Call `visit` with the port's own number and with those of the ports that the messages
+    /// waiting inside it carry ([`StructuredSerializedData::for_each_port`]).
+    pub fn for_each_port(&self, visit: &mut dyn FnMut(MessagePortId)) {
+        visit(self.message_port_id);
+        for task in self.buffered_tasks() {
+            task.data.for_each_port(visit);
+        }
+    }
+
     /// Get the Id.
     pub fn message_port_id(&self) -> &MessagePortId {
         &self.message_port_id
