@@ -43,9 +43,8 @@ A WebM without an index (`Cues`, as what a browser records) cannot be sought by 
 
 - `seekable` is empty, and a seek leaves the video where it is, as the seek algorithm says;
 - the player is not told to seek, nor to change its rate, which is a seek too: `playbackRate` takes the new value and the video plays at the usual speed;
-- a player that stopped elsewhere than at the start is not given up, as a new one could not go there;
+- a player that stopped elsewhere than at the start or the end is not given up, as a new one could not go there;
 - `loop` does not start the video again at its end.
 
-Chromium and Firefox seek in such a file.
 
 A paused element of unknown length gives its player up like any other when others need it.
