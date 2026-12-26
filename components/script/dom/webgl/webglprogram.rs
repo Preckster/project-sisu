@@ -518,7 +518,7 @@ impl WebGLProgram {
                 name.into(),
                 sender,
             ));
-        Ok(self.upcast().answer(receiver).unwrap_or_default())
+        Ok(self.upcast().answer(receiver).unwrap_or(-1))
     }
 
     /// glGetUniformLocation
@@ -599,7 +599,10 @@ impl WebGLProgram {
                 name.into(),
                 sender,
             ));
-        Ok(self.upcast().answer(receiver).unwrap_or_default())
+        Ok(self
+            .upcast()
+            .answer(receiver)
+            .unwrap_or(constants2::INVALID_INDEX))
     }
 
     pub(crate) fn get_uniform_indices(&self, names: Vec<DOMString>) -> WebGLResult<Vec<u32>> {

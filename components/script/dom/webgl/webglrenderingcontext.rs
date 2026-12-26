@@ -3563,7 +3563,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
         let source_format = match self.read_framebuffer() {
             Some(fb) => fb.attachment_effective_format(fb.read_buffer()),
             None => {
-                let attrs = self.GetContextAttributes().unwrap();
+                // None if the context is lost, which this call may be the first to find.
+                let Some(attrs) = self.GetContextAttributes() else {
+                    return;
+                };
                 Some(if attrs.alpha {
                     TexFormat::RGBA8
                 } else {

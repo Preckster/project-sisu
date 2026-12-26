@@ -70,6 +70,7 @@ fn show(context: Rc<SoftwareRenderingContext>) -> (ServoTest, Rc<Told>, WebView)
         let mut preferences = Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_offscreen_canvas_enabled = true;
+        preferences.dom_webgl2_enabled = true;
         builder.preferences(preferences)
     });
     let told = Rc::new(Told::default());
@@ -177,6 +178,23 @@ fn test_a_window_with_webgl_is_renewed_and_its_contexts_are_lost() {
          c.addEventListener('webglcontextlost', () => events.push('shown')); \
          hidden.canvas.addEventListener('webglcontextlost', () => events.push('hidden'));");
     assert_eq!(run("shown.isContextLost()"), JSValue::Boolean(false));
+    // What three calls on a lost WebGL 2 context need: a bound texture and a linked program.
+    run(
+        "var two = document.createElement('canvas').getContext('webgl2'); \
+         two.bindTexture(two.TEXTURE_2D, two.createTexture()); \
+         var program = two.createProgram(); \
+         for (const [kind, source] of [ \
+           [two.VERTEX_SHADER, '#version 300 es\\nuniform B { float x; }; \
+             void main() { gl_Position = vec4(x); }'], \
+           [two.FRAGMENT_SHADER, '#version 300 es\\nprecision mediump float; out vec4 o; \
+             void main() { o = vec4(1); }']]) { \
+           var shader = two.createShader(kind); two.shaderSource(shader, source); \
+           two.compileShader(shader); two.attachShader(program, shader); } \
+         two.linkProgram(program); \
+         var sync = two.fenceSync(two.SYNC_GPU_COMMANDS_COMPLETE, 0);",
+    );
+    let block = "two.getActiveUniformBlockParameter(program, 0, two.UNIFORM_BLOCK_BINDING)";
+    assert_eq!(run(block), JSValue::Number(0.));
 
     context.lose_for_testing();
     webview.paint();
@@ -198,6 +216,19 @@ fn test_a_window_with_webgl_is_renewed_and_its_contexts_are_lost() {
               shown.getSupportedExtensions(), shown.getShaderPrecisionFormat( \
               shown.VERTEX_SHADER, shown.HIGH_FLOAT)].map(String).join()"),
         JSValue::String("true,true,37442,0,null,null,null,null,null,null".into())
+    );
+    run(
+        "two.blitFramebuffer(0, 0, 1, 1, 0, 0, 1, 1, two.COLOR_BUFFER_BIT, two.NEAREST); \
+         two.copyTexImage2D(two.TEXTURE_2D, 0, two.RGBA, 0, 0, 1, 1, 0);",
+    );
+    assert_eq!(
+        run(&format!(
+            "[{block}, two.getActiveUniformBlockParameter(program, 0, \
+              two.UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER), \
+              two.getFragDataLocation(program, 'o'), two.getUniformBlockIndex(program, 'B'), \
+              two.clientWaitSync(sync, 0, 0)].map(String).join()"
+        )),
+        JSValue::String("null,null,-1,4294967295,37149".into())
     );
     run("fill(shown, 0, 0, 1); shown.finish(); c.width = 60; \
          shown.readPixels(0, 0, 1, 1, shown.RGBA, shown.UNSIGNED_BYTE, new Uint8Array(4));");

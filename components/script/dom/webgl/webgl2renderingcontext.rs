@@ -3995,7 +3995,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         let Some(bits) = BlitFrameBufferFlags::from_bits(mask) else {
             return self.base.webgl_error(InvalidValue);
         };
-        let attributes = self.base.GetContextAttributes().unwrap();
+        // None if the context is lost, which this call may be the first to find.
+        let Some(attributes) = self.base.GetContextAttributes() else {
+            return;
+        };
 
         if bits.intersects(BlitFrameBufferFlags::DEPTH_STENCIL) {
             match filter {
@@ -4497,6 +4500,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
     fn ClientWaitSync(&self, sync: &WebGLSync, flags: u32, timeout: u64) -> u32 {
+        // Also without an answer: a page that polls would otherwise go on for ever.
+        if self.base.IsContextLost() {
+            return constants::WAIT_FAILED;
+        }
         if !sync.is_valid() {
             self.base.webgl_error(InvalidOperation);
             return constants::WAIT_FAILED;
@@ -5112,6 +5119,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 return retval.set(NullValue());
             },
         };
+        // No answer, as the context is lost. Each of these has a value or more.
+        if values.is_empty() {
+            return retval.set(NullValue());
+        }
         match pname {
             constants::UNIFORM_BLOCK_BINDING |
             constants::UNIFORM_BLOCK_DATA_SIZE |
