@@ -212,6 +212,11 @@ impl FileManager {
         self.handle_as(Some(process), msg);
     }
 
+    /// The number of files and blobs that the store keeps. For tests.
+    pub fn entry_count_for_testing(&self) -> usize {
+        self.store.entries.read().len()
+    }
+
     /// The content process `process` has ended: its blob URLs are revoked and its references
     /// given up. What another process holds, or has a token for, stays.
     pub fn process_ended(&self, process: u64) {

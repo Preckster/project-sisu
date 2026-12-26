@@ -233,6 +233,7 @@ fn test_files_chosen_for_an_ended_process_are_not_kept() {
         };
         if ended {
             assert!(files.is_none());
+            assert_eq!(filemanager.entry_count_for_testing(), 0);
         } else {
             let id = files.expect("the files")[0].id;
             assert!(has_entry_for_testing(&id.to_string()));
