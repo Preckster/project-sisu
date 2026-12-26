@@ -148,9 +148,7 @@ use crate::dom::trustedtypes::trustedscript::TrustedScript;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
 #[cfg(feature = "spidermonkey")]
-use crate::engine::handle::current_js_engine_handle;
-#[cfg(feature = "spidermonkey")]
-use crate::engine::handle::{runtime_destroyed, runtime_left, runtime_made};
+use crate::engine::handle::{CountedRuntime, leave_runtime};
 #[cfg(feature = "spidermonkey")]
 use crate::fetch::body::BodyMixin;
 #[cfg(feature = "spidermonkey")]
@@ -624,6 +622,26 @@ struct RuntimeCallbackData {
     script_thread: Option<Weak<ScriptThread>>,
 }
 
+/// What the `JSContext` holds pointers to: the job queue, and the data of the callbacks, one of
+/// which helper threads call to hand a task to the event loop. Freed only after the context is
+/// destroyed, and left with it otherwise.
+#[cfg(feature = "spidermonkey")]
+#[derive(JSTraceable, MallocSizeOf)]
+struct HeldByContext {
+    job_queue: JobQueue,
+    /// The data that is set on the SpiderMonkey runtime callbacks as a pointer.
+    callback_data: Box<RuntimeCallbackData>,
+    /// Set when the context is left, so that a debug build stops if this is freed all the same.
+    left: bool,
+}
+
+#[cfg(feature = "spidermonkey")]
+impl Drop for HeldByContext {
+    fn drop(&mut self) {
+        debug_assert!(!self.left, "freed under a context that was left");
+    }
+}
+
 #[cfg(feature = "spidermonkey")]
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) struct Runtime {
@@ -632,9 +650,12 @@ pub(crate) struct Runtime {
     rt: Option<RustRuntime>,
     /// Whether this is the runtime of a worker that a page's script started.
     has_parent: bool,
-    job_queue: JobQueue,
-    /// The data that is set on the SpiderMonkey runtime callbacks as a pointer.
-    runtime_callback_data: Box<RuntimeCallbackData>,
+    /// `None` only while the `Runtime` is dropped.
+    held: Option<HeldByContext>,
+    /// The last field: the count goes down when everything above is gone or left.
+    #[no_trace]
+    #[ignore_malloc_size_of = "Holds nothing"]
+    _counted: CountedRuntime,
 }
 
 #[cfg(feature = "spidermonkey")]
@@ -678,11 +699,13 @@ impl Runtime {
         parent: Option<ParentRuntime>,
         script_event_loop_sender: Option<ScriptEventLoopSender>,
     ) -> Runtime {
+        // First: the engine is not shut down while this thread makes its runtime.
+        let counted = CountedRuntime::count();
         let has_parent = parent.is_some();
         let mut runtime = if let Some(parent) = parent {
             unsafe { RustRuntime::create_with_parent(parent) }
         } else {
-            RustRuntime::new(current_js_engine_handle())
+            RustRuntime::new(counted.engine_handle())
         };
         let cx = runtime.cx();
 
@@ -939,17 +962,23 @@ impl Runtime {
                 JS_SetGCParameter(cx, JSGCParamKey::JSGC_URGENT_THRESHOLD_MB, val as u32);
             }
         }
-        runtime_made();
         Runtime {
             rt: Some(runtime),
             has_parent,
-            job_queue,
-            runtime_callback_data: unsafe { Box::from_raw(runtime_callback_data) },
+            held: Some(HeldByContext {
+                job_queue,
+                callback_data: unsafe { Box::from_raw(runtime_callback_data) },
+                left: false,
+            }),
+            _counted: counted,
         }
     }
 
     pub(crate) fn set_script_thread(&mut self, script_thread: Weak<ScriptThread>) {
-        self.runtime_callback_data
+        self.held
+            .as_mut()
+            .expect("there until the runtime is dropped")
+            .callback_data
             .script_thread
             .replace(script_thread);
     }
@@ -971,15 +1000,22 @@ impl Drop for Runtime {
 
         // A thread that ends by a panic may have left an object half made or half changed.
         // Destroying the `JSContext` would finalize every object, that one too, and end the
-        // process (issue #1816). So the context and all that is in it are left as they are.
+        // process (issue #1816). So the context, all that is in it and all that it points to
+        // are left as they are, a limited number of times in a process.
         // Not a runtime with a parent: SpiderMonkey does not let the parent be destroyed while
         // the child is there.
-        if thread::panicking() && !self.has_parent {
+        if thread::panicking() &&
+            !self.has_parent &&
+            leave_runtime(pref!(js_panicked_runtimes_left_max))
+        {
             std::mem::forget(self.rt.take());
-            runtime_left();
+            if let Some(mut held) = self.held.take() {
+                held.left = true;
+                std::mem::forget(held);
+            }
         } else {
+            // Before the fields that it points to.
             drop(self.rt.take());
-            runtime_destroyed();
         }
     }
 }

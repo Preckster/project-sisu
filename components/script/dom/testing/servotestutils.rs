@@ -106,6 +106,14 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         panic!("explicit panic with an unfinished object")
     }
 
+    fn PanickedRuntimes(_: &GlobalScope) -> DOMString {
+        #[cfg(feature = "spidermonkey")]
+        let (left, destroyed) = crate::engine::handle::runtimes_of_panicked_threads();
+        #[cfg(not(feature = "spidermonkey"))]
+        let (left, destroyed) = (0, 0);
+        format!("{left},{destroyed}").into()
+    }
+
     fn SpeakForAnotherPage(global: &GlobalScope, times: u32) {
         let another = ScriptToConstellationChan {
             sender: global.script_to_constellation_sender(),

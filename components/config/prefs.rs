@@ -388,6 +388,9 @@ pub struct Preferences {
     pub js_mem_gc_zeal_level: u64,
     pub js_mem_max: i64,
     pub js_native_regex_enabled: bool,
+    /// How many script threads of a process that end by a panic leave their `JSContext` and all
+    /// that is in it, instead of destroying it (SpiderMonkey only). Later ones destroy it.
+    pub js_panicked_runtimes_left_max: u64,
     pub js_offthread_compilation_enabled: bool,
     pub js_timers_minimum_duration: u64,
     pub js_wasm_baseline_enabled: bool,
@@ -680,6 +683,7 @@ impl Preferences {
             js_mem_gc_zeal_level: 0,
             js_mem_max: -1,
             js_native_regex_enabled: true,
+            js_panicked_runtimes_left_max: 8,
             js_offthread_compilation_enabled: true,
             js_timers_minimum_duration: 1000,
             js_wasm_baseline_enabled: true,

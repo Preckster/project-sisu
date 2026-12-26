@@ -5,7 +5,7 @@
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
 #[cfg(feature = "spidermonkey")]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -17,28 +17,64 @@ pub(crate) fn current_js_engine_handle() -> JSEngineHandle {
     JS_ENGINE.lock().unwrap().as_ref().unwrap().clone()
 }
 
-/// The runtimes that are neither destroyed nor left.
+/// The runtimes that are being made or are in use.
 #[cfg(feature = "spidermonkey")]
 static RUNTIMES: AtomicUsize = AtomicUsize::new(0);
-/// Whether a thread that ended by a panic left its runtime (issue #1816). Its handle to the engine
-/// is never given back, so `JSEngine` is not dropped.
+/// The runtimes that were left by a thread that ended by a panic (issue #1816). Their handles to
+/// the engine are never given back, so `JSEngine` is not dropped once there is one.
 #[cfg(feature = "spidermonkey")]
-static RUNTIME_LEFT: AtomicBool = AtomicBool::new(false);
+static RUNTIMES_LEFT: AtomicUsize = AtomicUsize::new(0);
+/// The runtimes that a thread that ended by a panic destroyed, because enough were left.
+#[cfg(feature = "spidermonkey")]
+static RUNTIMES_DESTROYED_BY_A_PANIC: AtomicUsize = AtomicUsize::new(0);
+
+/// A runtime in the count that the end of the engine waits for. Made before the runtime takes its
+/// handle to the engine, and dropped after the runtime is destroyed or left, or was not made.
+#[cfg(feature = "spidermonkey")]
+pub struct CountedRuntime(());
 
 #[cfg(feature = "spidermonkey")]
-pub(crate) fn runtime_made() {
-    RUNTIMES.fetch_add(1, Ordering::SeqCst);
+impl CountedRuntime {
+    pub fn count() -> Self {
+        RUNTIMES.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+
+    /// The handle for a runtime that has no parent. Only a counted runtime gets one.
+    pub fn engine_handle(&self) -> JSEngineHandle {
+        current_js_engine_handle()
+    }
 }
 
 #[cfg(feature = "spidermonkey")]
-pub(crate) fn runtime_destroyed() {
-    RUNTIMES.fetch_sub(1, Ordering::SeqCst);
+impl Drop for CountedRuntime {
+    fn drop(&mut self) {
+        RUNTIMES.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
+/// For a runtime whose thread panics: whether it is to be left, not destroyed. At most `max` are
+/// left in a process, for what a left runtime holds is not given back before the process ends.
 #[cfg(feature = "spidermonkey")]
-pub(crate) fn runtime_left() {
-    RUNTIME_LEFT.store(true, Ordering::SeqCst);
-    RUNTIMES.fetch_sub(1, Ordering::SeqCst);
+pub fn leave_runtime(max: u64) -> bool {
+    let left = RUNTIMES_LEFT
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            ((left as u64) < max).then_some(left + 1)
+        })
+        .is_ok();
+    if !left {
+        RUNTIMES_DESTROYED_BY_A_PANIC.fetch_add(1, Ordering::SeqCst);
+    }
+    left
+}
+
+/// How many runtimes of threads that panicked were left, and how many were destroyed.
+#[cfg(feature = "spidermonkey")]
+pub(crate) fn runtimes_of_panicked_threads() -> (usize, usize) {
+    (
+        RUNTIMES_LEFT.load(Ordering::SeqCst),
+        RUNTIMES_DESTROYED_BY_A_PANIC.load(Ordering::SeqCst),
+    )
 }
 
 pub struct JSEngineSetup(ManuallyDrop<JSEngine>);
@@ -58,7 +94,7 @@ impl Drop for JSEngineSetup {
 
         while !self.0.can_shutdown() {
             #[cfg(feature = "spidermonkey")]
-            if RUNTIME_LEFT.load(Ordering::SeqCst) && RUNTIMES.load(Ordering::SeqCst) == 0 {
+            if RUNTIMES_LEFT.load(Ordering::SeqCst) > 0 && RUNTIMES.load(Ordering::SeqCst) == 0 {
                 // The engine's handle is never given back, so `JSEngine` cannot be dropped. The
                 // engine must be shut down all the same: without that the end of the process
                 // destroys a lock that the helper threads still use, and crashes. SpiderMonkey

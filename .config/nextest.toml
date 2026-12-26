@@ -95,6 +95,12 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'test(check_1617_) | test(test_a_large_data_address)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
+# Twenty crashed pages in one process (issue #1816): 17 s on a Linux runner, and more than 25 s on
+# Windows.
+[[profile.default.overrides]]
+filter = 'test(test_a_panic_with_an_unfinished_object)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
 [profile.ci.junit]
 path = "junit.xml"
 
