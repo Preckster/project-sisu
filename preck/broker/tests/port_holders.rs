@@ -415,3 +415,53 @@ fn check_65_a_message_that_is_refused_gives_no_port_up() {
         sends(&record, message, true);
     }
 }
+
+/// A message that posts to `port`, and carries nothing.
+fn posting_to(port: MessagePortId) -> M {
+    M::RerouteMessagePort(
+        port,
+        PortMessageTask {
+            origin: address().origin(),
+            data: Default::default(),
+        },
+    )
+}
+
+#[test]
+fn check_65_a_process_posts_only_to_ports_that_are_its_business() {
+    let (_, another) = numbers_of(ANOTHERS);
+    let (_, its_other_end) = numbers_of(ANOTHERS + 1);
+    let record = process();
+    sends(&record, posting_to(made()), true);
+    sends(&record, posting_to(another), false);
+    sends(&record, posting_to(its_other_end), false);
+    assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
+
+    // Handed one end: it posts to both, also after it has passed its own on. The other end is
+    // not thereby its to take.
+    record.hand_port(another);
+    record.hand_other_end(its_other_end);
+    sends(&record, posting_to(its_other_end), true);
+    sends(&record, M::MessagePortShipped(its_other_end), false);
+    sends(&record, post(carrying(another)), true);
+    sends(&record, posting_to(another), true);
+    sends(&record, posting_to(its_other_end), true);
+    sends(&record, M::MessagePortShipped(another), false);
+}
+
+#[test]
+fn check_65_a_process_entangles_and_disentangles_only_its_own_ports() {
+    let port = made();
+    let (_, own) = numbers_of(OWN);
+    let (_, another) = numbers_of(ANOTHERS);
+    let record = process();
+    sends(&record, M::EntanglePorts(own, port), true);
+    sends(&record, M::EntanglePorts(own, another), false);
+    sends(&record, M::EntanglePorts(another, own), false);
+    sends(&record, M::DisentanglePorts(another, None), false);
+    sends(&record, M::DisentanglePorts(another, Some(own)), false);
+    // Whether the second port is the other end is the constellation's to say.
+    sends(&record, M::DisentanglePorts(own, Some(another)), true);
+    sends(&record, M::DisentanglePorts(own, None), true);
+    assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
+}
