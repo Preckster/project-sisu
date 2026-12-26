@@ -190,7 +190,12 @@ fn open_windows_from_sandboxed_frames(states_none: bool) {
         let titles = titles();
         !expected.iter().all(|title| titles.contains(title))
     });
-    assert!(!timed_out, "Expected {expected:?}, got {:?}", titles());
+    let titles = titles();
+    let missing: Vec<&String> = expected
+        .iter()
+        .filter(|title| !titles.contains(title))
+        .collect();
+    assert!(!timed_out, "No report from {missing:?}, got {titles:?}");
 
     let _ = server.close();
 }
