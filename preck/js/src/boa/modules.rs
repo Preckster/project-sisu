@@ -13,11 +13,12 @@
 
 use boa_engine::module::{Module, ModuleRequest};
 use boa_engine::object::builtins::JsPromise;
-use boa_engine::{JsError, JsNativeError, JsValue, NativeFunction};
+use boa_engine::{JsError, JsNativeError, JsString, JsValue, NativeFunction};
 use boa_gc::{Finalize, Trace};
 
 use super::context::JSContext;
 use super::jsapi::JSObject;
+use super::rust::HandleValue;
 
 /// A module record. A holder that is on the collector's heap traces it, as with
 /// [`CompiledScript`](super::rust::CompiledScript).
@@ -73,6 +74,31 @@ pub fn compile_module(
         return Err(());
     }
     Ok(CompiledModule(module))
+}
+
+/// `ParseJSONModule(source)`: a record whose default export is what `source` parses to, with the intrinsics of
+/// the current realm and none of the page's code.
+///
+/// # Errors
+///
+/// The `SyntaxError` is the pending exception.
+// The error is the pending exception of the context, as with `compile_module`.
+#[allow(clippy::result_unit_err)]
+pub fn compile_json_module(cx: &mut JSContext, source: &str) -> Result<CompiledModule, ()> {
+    match Module::parse_json(JsString::from(source), &mut cx.state().ctx) {
+        Ok(module) => Ok(CompiledModule(module)),
+        Err(error) => {
+            cx.set_pending(error);
+            Err(())
+        },
+    }
+}
+
+/// `CreateDefaultExportSyntheticModule(value)`, for the current realm: what a CSS and a text module are.
+pub fn create_default_export_module(cx: &mut JSContext, value: HandleValue) -> CompiledModule {
+    // SAFETY: what a handle points at is rooted.
+    let value = unsafe { super::value::from_jsval(value.get()) };
+    CompiledModule(Module::from_value_as_default(value, &mut cx.state().ctx))
 }
 
 impl CompiledModule {
