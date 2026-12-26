@@ -388,6 +388,8 @@ pub struct Hooks {
     /// in, if the host asked for them ([`track_promises`]); `None` keeps nothing. Held by the collector's handles
     /// outside its heap, which roots them until the host takes them.
     tracked: RefCell<Option<Vec<Tracked>>>,
+    /// The host's function that is called each time a promise was added to `tracked` ([`tell_of_promises`]).
+    told: Cell<Option<fn(&mut JSContext)>>,
     /// The files of the classic scripts with muted errors that were compiled on this thread.
     muted: RefCell<HashSet<String>>,
     /// An empty script that stands for the last muted one: what code belongs to that is made from a string while no
@@ -411,6 +413,22 @@ pub struct Hooks {
 }
 
 impl Hooks {
+    /// Keeps a promise that the host is to be told of, and calls the host's function at once, as SpiderMonkey
+    /// calls its tracker. Nothing if the host did not ask ([`track_promises`]).
+    fn track(&self, context: &mut Context, operation: Operation, promise: JsObject) {
+        {
+            let mut tracked = self.tracked.borrow_mut();
+            let Some(tracked) = tracked.as_mut() else {
+                return;
+            };
+            tracked.push((operation, promise, context.global_object()));
+        }
+        if let Some(told) = self.told.get() {
+            // An exception that the function leaves is not the script's, whose own stays as it was.
+            let _ = in_native_function(context, told);
+        }
+    }
+
     /// Every call of the rejection hook, in order.
     #[must_use]
     pub fn log(&self) -> Vec<Rejection> {
@@ -594,9 +612,7 @@ impl HostHooks for Hooks {
         if self.runs_muted(context) {
             return;
         }
-        if let Some(tracked) = self.tracked.borrow_mut().as_mut() {
-            tracked.push((operation, promise, context.global_object()));
-        }
+        self.track(context, operation, promise);
     }
 }
 
@@ -709,6 +725,15 @@ pub(crate) fn track_promises(cx: &mut JSContext) {
     tracked.get_or_insert_with(Vec::new);
 }
 
+/// Has `told` called each time there is a promise more to take (`js::rust::rejections::tell`). It runs inside the
+/// engine's call of the hook, in the realm of that moment.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub(crate) fn tell_of_promises(cx: &mut JSContext, told: fn(&mut JSContext)) {
+    runtime_jobs(cx).hooks.told.set(Some(told));
+}
+
 /// What the rejection hook was told about promises since the last call, in order, if [`track_promises`] was
 /// called.
 ///
@@ -727,11 +752,8 @@ pub(crate) fn take_tracked_promises(cx: &mut JSContext) -> Vec<Tracked> {
 /// Tells the hook's record that a promise that was rejected got a handler by another way than the engine's
 /// (`SetAnyPromiseIsHandled`), if the host asked for the promises: SpiderMonkey tells its tracker as well.
 pub(crate) fn record_handled(ctx: &mut Context, promise: &JsObject) {
-    let global = ctx.global_object();
-    if let Some(hooks) = ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone()) &&
-        let Some(tracked) = hooks.tracked.borrow_mut().as_mut()
-    {
-        tracked.push((Operation::Handle, promise.clone(), global));
+    if let Some(hooks) = ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone()) {
+        hooks.track(ctx, Operation::Handle, promise.clone());
     }
 }
 

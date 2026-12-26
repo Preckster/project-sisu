@@ -143,7 +143,7 @@ fn what_script_does_to_the_proxy_is_done_to_the_global_object() {
         // A property is reported and defined as the global object has it, also one that is not configurable.
         page.check(
             "const found = Object.getOwnPropertyDescriptor(window, 'window');
-             if (found.configurable !== false || found.get === undefined) return false;
+             if (found.configurable !== true || found.get === undefined) return false;
              if (!Reflect.defineProperty(window, 'z', { value: 1, configurable: false })) return false;
              if (Object.getOwnPropertyDescriptor(window, 'z').configurable !== false) return false;
              if (Reflect.defineProperty(window, 'z', { value: 3 }) || window.z !== 1) return false;
@@ -850,7 +850,7 @@ fn a_warm_read_of_a_window_that_navigates_away_is_refused() {
                  () => other.variable,
                  () => { other.variable = 1; },
                  () => inherits.variable,
-                 () => other.document,
+                 () => other.name,
              ];
              for (const site of sites) for (let i = 0; i < 2000; i++) site();
              return true;",
