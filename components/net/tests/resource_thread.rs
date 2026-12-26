@@ -38,7 +38,9 @@ use net_traits::{
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{self, GenericCallback};
-use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_PIPELINE_ID};
+use servo_base::id::{
+    HistoryStateId, Index, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
+};
 use servo_config::prefs::Preferences;
 use servo_url::ServoUrl;
 use tempfile::TempDir;
@@ -68,6 +70,52 @@ fn test_exit() {
         std::sync::Arc::new(ProtocolRegistry::default()),
     );
     resource_thread.send(CoreResourceMsg::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
+    // Workaround for https://github.com/servo/servo/issues/32912
+    #[cfg(windows)]
+    std::thread::sleep(std::time::Duration::from_millis(100));
+}
+
+/// With several processes, the state that a page stores and the constellation's deletion of it
+/// come by different channels, in either order.
+#[test]
+fn test_a_deleted_history_state_is_not_stored_again() {
+    let (tx, _rx) = generic_channel::channel().unwrap();
+    let (mtx, _mrx) = generic_channel::channel().unwrap();
+    let temporary_directory = TempDir::new().unwrap();
+    let (resource_thread, _private_resource_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(tx)),
+        MemProfilerChan(mtx),
+        create_generic_embedder_proxy(),
+        temporary_directory.path().to_owned(),
+        temporary_directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        std::sync::Arc::new(ProtocolRegistry::default()),
+    );
+    let send = |message| resource_thread.send(message).unwrap();
+    let set = |id| send(CoreResourceMsg::SetHistoryState(id, vec![1, 2, 3]));
+    let remove = |id| send(CoreResourceMsg::RemoveHistoryStates(vec![id]));
+    let get = |id| {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        send(CoreResourceMsg::GetHistoryState(id, sender));
+        receiver.recv().unwrap()
+    };
+
+    PipelineNamespace::install(PipelineNamespaceId(1));
+    let (stored_first, deleted_first) = (HistoryStateId::new(), HistoryStateId::new());
+    set(stored_first);
+    assert_eq!(get(stored_first), Some(vec![1, 2, 3]));
+    remove(stored_first);
+    set(stored_first);
+    assert_eq!(get(stored_first), None);
+    remove(deleted_first);
+    set(deleted_first);
+    assert_eq!(get(deleted_first), None);
+
+    let (sender, receiver) = generic_channel::oneshot().unwrap();
+    send(CoreResourceMsg::Exit(sender));
     receiver.recv().unwrap();
     // Workaround for https://github.com/servo/servo/issues/32912
     #[cfg(windows)]

@@ -316,8 +316,6 @@ pub enum ScriptThreadMessage {
         ServoUrl,
         Option<RestoredHistoryState>,
     ),
-    /// Removes inaccesible history states.
-    RemoveHistoryStates(PipelineId, Vec<HistoryStateId>),
     /// Focus a `Document` as part of the focusing steps which focuses all parent `Document`s of a
     /// newly focused `<iframe>`. Note that this is not used for the `Document` and `Element` that
     /// is gaining focus as that is handled locally in the originating `ScriptThread`.
