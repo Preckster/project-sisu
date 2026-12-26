@@ -203,6 +203,50 @@ fn a_private_window_has_no_part_in_the_tabs_of_last_time() {
     assert_eq!(written(), [["https://example.net/next"]]);
 }
 
+/// What a private window chose for blocking still judges what its pages send as the last
+/// private window goes and after it, and a new private window starts without it (rule PV4).
+#[test]
+fn the_choices_for_blocking_stay_for_late_requests_until_a_new_private_window() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let options = Options {
+        profile: Some(folder.path().to_owned()),
+        ..Options::default()
+    };
+    let (mut ordinary, _) = App::without_engine(options, system());
+    ordinary.site.set_blocker(SwitchBlocker::On);
+    let private_window = |ordinary: &App| {
+        App::window_as(
+            ordinary.program.clone(),
+            Options::default(),
+            system(),
+            WindowKind::Private,
+        )
+    };
+    // What the blocker of private pages asks.
+    let asked = ordinary.site.shared();
+
+    // Off in ordinary windows, and turned on again in a private one.
+    let _ = ordinary.site.turn(PAGE);
+    let mut private = private_window(&ordinary);
+    assert!(asked.is_off_for_private(PAGE));
+    let _ = private.site.turn(PAGE);
+    assert!(!asked.is_off_for_private(PAGE));
+
+    // A second private window joins the session; it does not start one.
+    let second = private_window(&ordinary);
+    assert!(!asked.is_off_for_private(PAGE));
+    drop(private);
+    drop(second);
+    assert!(!asked.is_off_for_private(PAGE), "for late requests");
+    assert!(asked.is_off_for(PAGE));
+
+    let _next = private_window(&ordinary);
+    assert!(
+        asked.is_off_for_private(PAGE),
+        "a new session has no choices"
+    );
+}
+
 // ---------- with the engine ----------
 
 const TEST: &str = "app::private_tests::what_a_page_finds_of_a_private_window_stays_apart";
@@ -273,6 +317,9 @@ fn page(path: &str) -> String {
         "<script>write('private')</script>"
     } else if path.ends_with("/read") {
         "<script>read()</script>"
+    } else if path.ends_with("/leave") {
+        // Sends a request that goes on when its tab is closed (`keepalive`).
+        "<script>fetch('held',{keepalive:true}).catch(()=>{});document.title='sent'</script>"
     } else if path.ends_with("/copy") {
         // A page copies only after a click on it.
         "<style>body{height:100vh}</style><script>onclick=()=>navigator.clipboard\

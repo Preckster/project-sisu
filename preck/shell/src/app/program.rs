@@ -113,6 +113,11 @@ impl Program {
     pub(super) fn open_window(&self, kind: WindowKind) -> u64 {
         self.windows.set(self.windows.get() + 1);
         if kind.is_private() {
+            // The choices for blocking outlive the private windows before this one, for what
+            // their pages still sent. A new private window starts with none (rule PV4).
+            if self.private_windows.get() == 0 {
+                self.site.forget_private();
+            }
             self.private_windows.set(self.private_windows.get() + 1);
         }
         self.opened.set(self.opened.get() + 1);

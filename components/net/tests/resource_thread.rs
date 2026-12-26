@@ -529,6 +529,12 @@ fn test_hosts_that_asked_for_https_are_kept_apart() {
                     header::STRICT_TRANSPORT_SECURITY,
                     header::HeaderValue::from_static("max-age=31536000"),
                 );
+                // The server has one connection at a time: the other kind's request would
+                // wait behind one that is kept open.
+                response.headers_mut().insert(
+                    header::CONNECTION,
+                    header::HeaderValue::from_static("close"),
+                );
                 *response.body_mut() = make_body(b"page".to_vec());
             },
         );
@@ -541,7 +547,10 @@ fn test_hosts_that_asked_for_https_are_kept_apart() {
         assert!(!answered(learns, &plain), "before the server asked");
         assert!(answered(learns, &encrypted));
         assert!(answered(learns, &plain), "the host is listed");
-        assert!(!answered(other, &plain), "the other kind has the list too");
+        assert!(
+            !answered(other, &plain),
+            "the other kind must not have the list"
+        );
 
         let _ = server.close();
         retire(&private);
