@@ -750,7 +750,8 @@ impl WebGLThread {
         source: String,
         extensions: ShaderExtensions,
     ) {
-        let Some(data) = self.contexts.get(&context_id) else {
+        // A context whose swap failed takes no commands, so it does not come to wait either.
+        let Some(data) = self.contexts.get(&context_id).filter(|data| !data.failed) else {
             return;
         };
         let shaders = &data.state.shaders;
