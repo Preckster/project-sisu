@@ -25,7 +25,7 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 pub use limits::{MODULE_BYTES, in_use};
-use wasmparser::Validator;
+use wasmparser::{Operator, Parser, Payload, Validator};
 use wasmtime::{Config, Engine, ExternType, OptLevel, WasmFeatures};
 
 use super::context::JSContext;
@@ -208,14 +208,45 @@ impl Module {
     }
 }
 
-/// `WebAssembly.validate`.
+/// The most targets that Cranelift translates of one `br_table`: `MAX_BR_TABLE_TARGETS` of
+/// `wasmtime-internal-cranelift`, which `preck-js` does not depend on. Look at it again when the
+/// version of `wasmtime` moves.
+const BR_TABLE_TARGETS: u32 = 65_520;
+
+/// `WebAssembly.validate`. A module over [`MODULE_BYTES`] is answered like any other: the cap is
+/// a limit of [`compile`], not of what a module is.
 #[must_use]
 pub fn validate(bytes: &[u8]) -> bool {
     // Not `wasmtime::Module::validate`: it reads the module with a parser that has every
     // feature on, so it accepts compact imports, which compiling refuses.
     Validator::new_with_features(FEATURES_ON)
         .validate_all(bytes)
-        .is_ok()
+        .is_ok() &&
+        !wasmtime_refuses(bytes)
+}
+
+/// What Wasmtime refuses to compile in a module that wasmparser accepts. `bytes` have been
+/// validated.
+fn wasmtime_refuses(bytes: &[u8]) -> bool {
+    Parser::new(0)
+        .parse_all(bytes)
+        .any(|payload| match payload.expect("a valid module") {
+            // `wasmtime-environ` takes these two names for interface types.
+            Payload::CustomSection(section) => {
+                matches!(section.name(), "webidl-bindings" | "wasm-interface-types")
+            },
+            Payload::CodeSectionEntry(body) => body
+                .get_operators_reader()
+                .expect("a valid body")
+                .into_iter()
+                .any(|operator| {
+                    matches!(
+                        operator.expect("a valid operator"),
+                        Operator::BrTable { targets } if targets.len() > BR_TABLE_TARGETS
+                    )
+                }),
+            _ => false,
+        })
 }
 
 /// Compiles a module. A `CompileError` is pending if it cannot be.

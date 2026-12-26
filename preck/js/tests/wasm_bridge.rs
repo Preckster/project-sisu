@@ -278,7 +278,56 @@ fn the_features_are_the_ones_written_down() {
     for (feature, module) in features_off() {
         assert!(!wasm::validate(&module), "{feature} is off");
         let compiled = in_native_function(&mut context, |cx| wasm::compile(cx, &module).is_err());
-        assert!(compiled.is_err(), "{feature} is off when compiling");
+        let error = compiled.expect_err("an error is pending").to_string();
+        assert!(error.contains("CompileError"), "{feature} is off: {error}");
+    }
+}
+
+/// A function whose `br_table` has `targets` targets besides the default one.
+fn of_br_table(targets: usize) -> Vec<u8> {
+    // `block`, `i32.const 0`, `br_table` with the block as every target and as the default,
+    // `end`.
+    let mut body = vec![0x02, 0x40, 0x41, 0, 0x0e];
+    body.extend(number(targets));
+    body.extend(vec![0; targets + 1]);
+    body.push(0x0b);
+    of_code(&body)
+}
+
+#[test]
+fn validate_agrees_with_compile() {
+    // An empty custom section of this name.
+    let named = |name: &str| {
+        let content = [number(name.len()), name.as_bytes().to_vec()].concat();
+        of_sections(&[(0, &content)])
+    };
+    // What, the module, and whether it is accepted.
+    let mut modules: Vec<(&str, Vec<u8>, bool)> = features_on()
+        .into_iter()
+        .map(|(feature, module)| (feature, module, true))
+        .collect();
+    modules.extend([
+        ("a br_table of 65,520 targets", of_br_table(65_520), true),
+        ("a br_table of 65,521 targets", of_br_table(65_521), false),
+        ("webidl-bindings", named("webidl-bindings"), false),
+        ("wasm-interface-types", named("wasm-interface-types"), false),
+        ("a section of another name", named("any other"), true),
+    ]);
+    let mut context = with_levels();
+    for (what, module, accepted) in modules {
+        let compiled =
+            in_native_function(&mut context, |cx| wasm::compile(cx, &module).map(|_| ()));
+        match compiled {
+            Ok(result) => assert!(accepted && result.is_ok(), "{what} compiled"),
+            Err(error) => {
+                let error = error.to_string();
+                assert!(
+                    !accepted && error.contains("CompileError"),
+                    "{what}: {error}"
+                );
+            },
+        }
+        assert_eq!(wasm::validate(&module), accepted, "{what}");
     }
 }
 
