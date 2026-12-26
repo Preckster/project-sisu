@@ -449,6 +449,10 @@ impl Window {
 }
 
 #[test]
+#[cfg_attr(
+    feature = "boa",
+    ignore = "on Boa a frame cannot answer with postMessage() yet (milestone 6d)"
+)]
 fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_answer_is_kept() {
     // A failed check ends the process at once: with the page waiting for an answer, stopping the
     // engine after a panic does not come back.

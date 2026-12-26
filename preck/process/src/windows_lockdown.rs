@@ -1668,7 +1668,7 @@ fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<OwnedHand
 mod tests {
     use std::process::Command;
 
-    use super::WindowsLockdown;
+    use super::{WindowsLockdown, require_that_new_machine_code_is_refused};
     use crate::{ChildKind, Lockdown};
 
     #[test]
