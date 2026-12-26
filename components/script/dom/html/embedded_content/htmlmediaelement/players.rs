@@ -368,11 +368,12 @@ impl HTMLMediaElement {
         }
         // Without ranges the new player could not go on where the old one was.
         if self.current_playback_position.get() != 0. &&
-            !self
+            (!self
                 .current_fetch_context
                 .borrow()
                 .as_ref()
-                .is_some_and(|context| context.is_seekable())
+                .is_some_and(|context| context.is_seekable()) ||
+                self.seekable().is_empty())
         {
             return false;
         }
