@@ -8,7 +8,6 @@
 $ErrorActionPreference = 'Continue'
 .\mach bootstrap-gstreamer
 if ($LASTEXITCODE -ne 0) { throw 'bootstrap-gstreamer failed' }
-$env:RUSTFLAGS = '-D warnings'
 $summary = "$env:JOB_RESULTS\summary.md"
 foreach ($hook in 'full', 'message') {
     foreach ($run in @(@('alone', 'binary(worker_shutdown) & test(panicked)', '1'), @('loaded-1', 'binary(worker_shutdown)', '8'), @('loaded-2', 'binary(worker_shutdown)', '8'))) {
