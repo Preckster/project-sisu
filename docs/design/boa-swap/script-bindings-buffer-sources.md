@@ -57,7 +57,6 @@ The bytes of a buffer are in a block that **moves** when script resizes the buff
 | A view over a `SharedArrayBuffer` | Reading its bytes asserts that it is not shared | `from` gives `Err`, so the argument is a `TypeError` (rule 5) |
 | `len()` of an `ArrayBufferView` | Bytes | Bytes (the same: the length of a `Float64Array` of 3 is 24) |
 | A buffer over memory that Boa does not own (`NewExternalArrayBuffer`) | Works | Works (topic `foreign-buffers` of the fork, milestone 6a). The memory must be aligned to 8 bytes |
-| `ArrayBuffer.prototype.transfer` in script | Works | Boa has no such method at the pinned revision; `transfer_array_buffer` in Rust (`StealArrayBufferContents` and `DetachArrayBuffer`) works |
 
 ## What the standard asks that neither engine does here
 
