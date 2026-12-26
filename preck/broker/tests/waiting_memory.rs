@@ -123,6 +123,18 @@ fn large_messages_wait_for_the_constellation_by_their_bytes() {
 }
 
 #[test]
+fn small_messages_wait_for_the_constellation_by_their_number() {
+    // Far more of these than 16 fit into the bound in bytes. A length that no other test maps.
+    const SMALL: usize = 37 * 4096;
+    flood(
+        "small shared memory",
+        (MESSAGES, MOST_AHEAD),
+        || GenericSharedMemory::from_byte(1, SMALL),
+        |_| mapped_regions(SMALL),
+    );
+}
+
+#[test]
 fn large_shared_memory_waits_for_the_constellation_by_its_bytes() {
     flood(
         "large shared memory",
@@ -360,6 +372,8 @@ fn large_messages_of_several_processes_for_the_window_share_one_room() {
     }
     // The room is given in the order in which it was asked for. Here and not in a test of its own:
     // there is one room for the whole test process.
+    // A marker comes just behind its message, and holds room until it is taken.
+    thread::sleep(Duration::from_secs(1));
     for window in &windows {
         while window.queue.try_recv().is_ok() {}
     }
@@ -373,9 +387,12 @@ fn large_messages_of_several_processes_for_the_window_share_one_room() {
             .expect("the gate takes it");
         thread::sleep(Duration::from_secs(1));
     };
+    // The whole queue is taken: the marker behind a message gives its room back.
     let said = |window: &Window| {
         std::iter::from_fn(|| window.queue.try_recv().ok())
-            .any(|message| matches!(message, EmbedderMsg::Status(..)))
+            .filter(|message| matches!(message, EmbedderMsg::Status(..)))
+            .count() >
+            0
     };
     // The first is not taken, the second is larger than the room, the third would fit.
     say(&windows[0], TEXT);

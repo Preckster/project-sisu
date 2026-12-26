@@ -567,7 +567,7 @@ where
     where
         T: Send + 'static,
     {
-        self.route_bounded_bytes(bound, usize::MAX)
+        self.route_waiting(bound, None)
     }
 
     /// As [`route_bounded`](Self::route_bounded), and **at most `bytes` wait in the queue**, shared
@@ -576,10 +576,23 @@ where
     where
         T: Send + 'static,
     {
+        self.route_waiting(bound, Some(bytes))
+    }
+
+    fn route_waiting(self, bound: usize, bytes: Option<usize>) -> RoutedReceiver<T>
+    where
+        T: Send + 'static,
+    {
         match self.0 {
             GenericReceiverVariants::Ipc(ipc_receiver) => {
-                let (crossbeam_sender, crossbeam_receiver) =
-                    crossbeam_channel::bounded(bound.max(1));
+                let bound = bound.max(1);
+                // With a bound in bytes, this thread waits for both bounds itself and the queue
+                // has none: only a queue without one is empty once its receiver is dropped, so
+                // that the wait ends. A bounded one keeps its messages and their number.
+                let (crossbeam_sender, crossbeam_receiver) = match bytes {
+                    Some(_) => crossbeam_channel::unbounded(),
+                    None => crossbeam_channel::bounded(bound),
+                };
                 let spawned = std::thread::Builder::new()
                     .name("RouteBounded".to_owned())
                     .spawn(move || {
@@ -600,20 +613,27 @@ where
                                 // does, and the next one is read.
                                 Err(error) => Err(error.into()),
                             };
-                            // A queue that is dropped discards what waits in it, so this ends.
-                            let mut pause = Duration::from_millis(1);
-                            loop {
-                                while sizes.len() > crossbeam_sender.len() {
-                                    sizes.pop_front();
+                            if let Some(bytes) = bytes {
+                                // A queue that is dropped discards what waits in it, so this ends.
+                                let mut pause = Duration::from_micros(20);
+                                loop {
+                                    while sizes.len() > crossbeam_sender.len() {
+                                        sizes.pop_front();
+                                    }
+                                    let waiting: usize = sizes.iter().sum();
+                                    let full_of_bytes =
+                                        waiting != 0 && waiting.saturating_add(size) > bytes;
+                                    if sizes.len() < bound && !full_of_bytes {
+                                        break;
+                                    }
+                                    std::thread::sleep(pause);
+                                    // A reader takes a few small messages in a moment, and waits
+                                    // for more if this thread sleeps long.
+                                    let longest = if full_of_bytes { 16_000 } else { 1_000 };
+                                    pause = (pause * 2).min(Duration::from_micros(longest));
                                 }
-                                let waiting: usize = sizes.iter().sum();
-                                if waiting == 0 || waiting.saturating_add(size) <= bytes {
-                                    break;
-                                }
-                                std::thread::sleep(pause);
-                                pause = (pause * 2).min(Duration::from_millis(16));
+                                sizes.push_back(size);
                             }
-                            sizes.push_back(size);
                             if crossbeam_sender.send(message).is_err() {
                                 break;
                             }
