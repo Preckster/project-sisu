@@ -23,6 +23,8 @@ pub(crate) struct WebGLObject {
     #[no_trace]
     webgl_sender: WebGLMsgSender,
     context: WeakRef<WebGLRenderingContext>,
+    /// How often the context had been restored when the object was made.
+    generation: u32,
     label: DomRefCell<USVString>,
 }
 
@@ -32,6 +34,7 @@ impl WebGLObject {
             reflector_: Reflector::new(),
             webgl_sender: context.sender().clone(),
             context: WeakRef::new(context),
+            generation: context.generation(),
             label: DomRefCell::new(USVString::default()),
         }
     }
@@ -41,6 +44,10 @@ impl WebGLObject {
     /// If `None` is returned the [`WebGLRenderingContext`] has already been garbage collected.
     pub(crate) fn context(&self) -> Option<DomRoot<WebGLRenderingContext>> {
         self.context.root()
+    }
+
+    pub(crate) fn generation(&self) -> u32 {
+        self.generation
     }
 
     #[inline]

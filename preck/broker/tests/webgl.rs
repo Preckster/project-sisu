@@ -127,6 +127,12 @@ impl Gl {
                             let _ = reply.send(Ok(()));
                             let _ = size_returner.send(size);
                         },
+                        WebGLMsg::RestoreContext(id, reply) => {
+                            if known(&id) {
+                                note(id.0, "RestoreContext");
+                            }
+                            let _ = reply.send(Ok(()));
+                        },
                         WebGLMsg::RemoveContext(id) => {
                             if known(&id) {
                                 live.lock()
@@ -298,11 +304,17 @@ fn resize(id: WebGLContextId, width: u32, height: u32) -> WebGLMsg {
     WebGLMsg::ResizeContext(id, Size2D::new(width, height), reply, size_returner)
 }
 
+fn restore(id: WebGLContextId) -> WebGLMsg {
+    let (reply, _) = channel().expect("a channel");
+    WebGLMsg::RestoreContext(id, reply)
+}
+
 /// One message of each kind that names a context, for `id`.
 fn messages_for(id: WebGLContextId, key: ImageKey) -> Vec<WebGLMsg> {
     vec![
         WebGLMsg::SetImageKey(id, key),
         resize(id, 10, 10),
+        restore(id),
         WebGLMsg::WebGLCommand(id, WebGLCommand::SetViewport(0, 0, 1, 1), backtrace()),
         WebGLMsg::SwapBuffers(vec![id], None, 0),
     ]
@@ -312,6 +324,7 @@ fn name_of(message: &WebGLMsg) -> &'static str {
     match message {
         WebGLMsg::SetImageKey(..) => "SetImageKey",
         WebGLMsg::ResizeContext(..) => "ResizeContext",
+        WebGLMsg::RestoreContext(..) => "RestoreContext",
         WebGLMsg::WebGLCommand(..) => "WebGLCommand",
         WebGLMsg::SwapBuffers(..) => "SwapBuffers",
         _ => unreachable!("not a message of this table"),

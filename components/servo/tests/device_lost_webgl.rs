@@ -242,3 +242,121 @@ fn test_a_window_with_webgl_is_renewed_and_its_contexts_are_lost() {
     let drawn = picture(&servo_test, &webview).expect("a picture");
     assert_eq!(drawn.get_pixel(110, 110).0, [255, 0, 0, 255]);
 }
+
+/// A page that cancels `webglcontextlost` gets its contexts back, with the state of new ones;
+/// after the fourth loss within two minutes it does not (#1416).
+#[cfg(not(windows))]
+#[test]
+fn test_a_lost_webgl_context_is_restored_if_the_page_asks() {
+    use dpi::PhysicalSize;
+    use servo::JSValue;
+
+    use crate::common::evaluate_javascript;
+
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    let context = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(200, 200)).expect("a rendering context"),
+    );
+    let (servo_test, told, webview) = show(context.clone());
+    picture(&servo_test, &webview).expect("a picture");
+
+    let run = |script: &str| {
+        evaluate_javascript(&servo_test, webview.clone(), script).expect("the script")
+    };
+    let text = |script: &str, expected: &str| {
+        assert_eq!(
+            run(&format!("{script}.map(String).join()")),
+            JSValue::String(expected.into()),
+            "{script}"
+        )
+    };
+    // A context that asks to be restored keeps count; `deaf` does not ask.
+    run("var lost = 0, restored = []; \
+         function ask(canvas, name) { \
+           canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost++; }); \
+           canvas.addEventListener('webglcontextrestored', () => restored.push(name)); } \
+         var two = document.createElement('canvas').getContext('webgl2'); \
+         var deaf = document.createElement('canvas').getContext('webgl'); \
+         ask(c, 'shown'); ask(hidden.canvas, 'hidden'); ask(two.canvas, 'two'); \
+         function make(gl, sources) { \
+           var program = gl.createProgram(); \
+           [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].forEach((kind, i) => { \
+             var shader = gl.createShader(kind); gl.shaderSource(shader, sources[i]); \
+             gl.compileShader(shader); gl.attachShader(program, shader); }); \
+           gl.linkProgram(program); gl.useProgram(program); return program; } \
+         var sources = ['void main() { gl_Position = vec4(0); }', \
+           'precision mediump float; uniform vec4 u; void main() { gl_FragColor = u; }']; \
+         var program = make(shown, sources); \
+         var location = shown.getUniformLocation(program, 'u'); \
+         var buffer = shown.createBuffer(); shown.bindBuffer(shown.ARRAY_BUFFER, buffer); \
+         shown.enable(shown.SCISSOR_TEST); shown.getExtension('OES_element_index_uint'); \
+         two.bindBuffer(two.UNIFORM_BUFFER, two.createBuffer()); \
+         two.pixelStorei(two.PACK_ROW_LENGTH, 7); two.readBuffer(two.NONE);");
+
+    let lose = |expected_lost: u32| {
+        context.lose_for_testing();
+        webview.paint();
+        let asked = Instant::now();
+        while run("lost") != JSValue::Number(expected_lost.into()) && asked.elapsed() < WITHIN {}
+        assert_eq!(run("lost"), JSValue::Number(expected_lost.into()));
+    };
+    let await_restored = |expected: u32| {
+        let asked = Instant::now();
+        while run("restored.length") != JSValue::Number(expected.into()) && asked.elapsed() < WITHIN
+        {
+        }
+        assert_eq!(run("restored.length"), JSValue::Number(expected.into()));
+    };
+
+    // The canvas is wider by the time the context is restored.
+    run("c.addEventListener('webglcontextlost', () => { c.width = 60; }, { once: true });");
+    lose(3);
+    await_restored(3);
+    text(
+        "[restored.slice().sort(), shown.isContextLost(), deaf.isContextLost(), \
+          shown.getError(), shown.drawingBufferWidth, \
+          shown.getParameter(shown.ARRAY_BUFFER_BINDING), \
+          shown.getParameter(shown.CURRENT_PROGRAM), shown.isEnabled(shown.SCISSOR_TEST), \
+          two.getParameter(two.UNIFORM_BUFFER_BINDING), \
+          two.getParameter(two.PACK_ROW_LENGTH), two.getParameter(two.READ_BUFFER) == two.BACK]",
+        "hidden,shown,two,false,true,0,60,null,null,false,null,0,true",
+    );
+    // What was made before is of no use, also where GL gives the same names again.
+    run(
+        "var program2 = make(shown, sources); var buffer2 = shown.createBuffer(); \
+         shown.bindBuffer(shown.ARRAY_BUFFER, buffer2);",
+    );
+    text(
+        "[shown.isBuffer(buffer), shown.isProgram(program), shown.getError(), \
+          (shown.uniform4f(location, 1, 0, 0, 1), shown.getError()), \
+          (shown.bindBuffer(shown.ARRAY_BUFFER, buffer), shown.getError()), \
+          (shown.deleteBuffer(buffer), shown.getError()), shown.isBuffer(buffer2)]",
+        "false,false,0,1282,1282,1282,true",
+    );
+    // The canvas draws again, in the image that it had.
+    run("fill(shown, 0, 0, 1);");
+    let drawn = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(drawn.get_pixel(55, 10).0, BLUE);
+    run("fill(hidden, 0, 0, 1); var p = new Uint8Array(4); \
+         hidden.readPixels(0, 0, 1, 1, hidden.RGBA, hidden.UNSIGNED_BYTE, p);");
+    text("[p]", "0,0,255,255");
+
+    // The second and third loss are like the first, the fourth is one too many.
+    lose(6);
+    await_restored(6);
+    lose(9);
+    await_restored(9);
+    lose(12);
+    // Nothing is to be waited for: give a restore that must not come the time to come.
+    let asked = Instant::now();
+    while asked.elapsed() < Duration::from_secs(2) {
+        run("0");
+    }
+    text(
+        "[restored.length, shown.isContextLost(), \
+          document.createElement('canvas').getContext('webgl')]",
+        "9,true,null",
+    );
+    assert_eq!((told.stopped.get(), told.by_processor.get()), (0, 0));
+}

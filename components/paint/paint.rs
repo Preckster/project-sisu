@@ -8,6 +8,10 @@ use std::env;
 use std::fs::create_dir_all;
 use std::rc::Rc;
 #[cfg(feature = "webgl")]
+use std::sync::Arc;
+#[cfg(feature = "webgl")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "webgl")]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -224,6 +228,7 @@ impl Paint {
             webgl_threads,
             swap_chains,
             busy_webgl_context_map,
+            no_more_contexts,
             #[cfg(feature = "webxr")]
             webxr_layer_grand_manager,
             join_handle: webgl_join_handle,
@@ -246,6 +251,7 @@ impl Paint {
         #[cfg(feature = "webgl")]
         let webgl_paint = WebGLPaint {
             busy_webgl_contexts_map: busy_webgl_context_map,
+            no_more_contexts,
             webgl_threads,
             webgl_join_handle: Cell::new(Some(webgl_join_handle)),
             swap_chains,
@@ -332,7 +338,24 @@ impl Paint {
         painter_id: PainterId,
         rendering_context: &Rc<dyn RenderingContext>,
     ) -> bool {
-        self.painter_surfman_details_map.remove(painter_id);
+        // In place before the WebGL thread is asked: what it does from then on, a restore of a
+        // lost context among it, is on the new adapter.
+        let replaced = match (rendering_context.connection(), rendering_context.adapter()) {
+            (Some(connection), Some(adapter)) => {
+                self.painter_surfman_details_map.insert(
+                    painter_id,
+                    PainterSurfmanDetails {
+                        connection,
+                        adapter,
+                    },
+                );
+                true
+            },
+            _ => {
+                self.painter_surfman_details_map.remove(painter_id);
+                false
+            },
+        };
         // The WebGL thread keeps a device for each painter.
         #[cfg(feature = "webgl")]
         match self
@@ -351,19 +374,8 @@ impl Paint {
             Some(_) => {},
             None => warn!("Could not clear {painter_id:?} resources in WebGLThread"),
         }
-        let (Some(connection), Some(adapter)) =
-            (rendering_context.connection(), rendering_context.adapter())
-        else {
-            return false;
-        };
-        self.painter_surfman_details_map.insert(
-            painter_id,
-            PainterSurfmanDetails {
-                connection,
-                adapter,
-            },
-        );
-        true
+
+        replaced
     }
 
     fn remove_painter(&mut self, removed: &Rc<RefCell<Painter>>) {
@@ -1107,6 +1119,14 @@ impl Paint {
         self.drawing_stopped.take()
     }
 
+    /// For the rest of the run, no WebGL context is made or restored.
+    pub(crate) fn end_new_webgl_contexts(&self) {
+        #[cfg(feature = "webgl")]
+        self.webgl_paint
+            .no_more_contexts
+            .store(true, Ordering::Relaxed);
+    }
+
     /// For the test of what follows when WebRender's drawing thread ends (#968).
     pub fn break_drawing_thread_for_testing(&self, webview_id: WebViewId) {
         self.painter_of_mut(webview_id)
@@ -1356,6 +1376,9 @@ fn take_frame_reports(
 /// More losses of the graphics device than this within [`LOSSES_COUNTED_FOR`] and the
 /// processor is asked to draw: a page may be bringing them about.
 const MOST_LOSSES: usize = 6;
+/// More than this many, and no WebGL context is restored or made any more, where WebGL is on
+/// the device that is lost.
+pub(crate) const MOST_LOSSES_WITH_WEBGL: usize = 3;
 const LOSSES_COUNTED_FOR: Duration = Duration::from_secs(120);
 
 /// Notes, at `now`, the loss of a device that was taken at `device_since`. A device that is

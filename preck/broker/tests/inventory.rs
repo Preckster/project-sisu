@@ -242,7 +242,7 @@ inventory! {
 
 inventory! {
     webgl: servo_canvas_traits::webgl::WebGLMsg;
-    Checked("34") => [CreateContext, SetImageKey, ResizeContext, RemoveContext, SwapBuffers],
+    Checked("34") => [CreateContext, SetImageKey, ResizeContext, RemoveContext, RestoreContext, SwapBuffers],
     Checked("the commands, below") => [WebGLCommand],
     Refused("34") => [WebXRCommand, FinishedRenderingToContext, ClearPainterResources, Exit],
 }
