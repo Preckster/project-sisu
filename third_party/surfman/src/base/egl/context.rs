@@ -26,6 +26,9 @@ const RGB_CHANNEL_BIT_DEPTH: EGLint = 8;
 /// `EGL_EXT_create_context_robustness`.
 const EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT: EGLint = 0x3138;
 const EGL_LOSE_CONTEXT_ON_RESET_EXT: EGLint = 0x31BF;
+/// `EGL_KHR_create_context`, for desktop GL, which does not take the attribute above. The
+/// value to set is the same.
+const EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_KHR: EGLint = 0x31BD;
 
 pub(crate) struct EGLBackedContext {
     pub(crate) egl_context: EGLContext,
@@ -552,7 +555,10 @@ pub(crate) unsafe fn create_context(
     // A change of ours, see `PRECK.md`.
     if descriptor.reset_notification {
         egl_context_attributes.extend(&[
-            EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT,
+            match gl_api {
+                GLApi::GL => EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_KHR,
+                GLApi::GLES => EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT,
+            },
             EGL_LOSE_CONTEXT_ON_RESET_EXT,
         ]);
     }
