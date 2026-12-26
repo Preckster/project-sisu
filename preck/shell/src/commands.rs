@@ -97,6 +97,8 @@ pub enum Command {
     NewWindow,
     /// Close this window, with its tabs (rule WN7).
     CloseWindow,
+    /// Open a private window (rule WN9).
+    NewPrivateWindow,
 }
 
 /// A key that is not a letter or a digit.
@@ -248,6 +250,10 @@ const DOWNLOADS_KEYS: [Shortcut; 1] = [ctrl(Key::Char('j'))];
 // The keys of windows (`docs/design/ux/windows.md`, rule WN9).
 const NEW_WINDOW_KEYS: [Shortcut; 1] = [ctrl(Key::Char('n'))];
 const CLOSE_WINDOW_KEYS: [Shortcut; 1] = [ctrl_shift(Key::Char('w'))];
+/// Chrome's key and Firefox's: a person who presses the key of their old browser must not end up
+/// typing into an ordinary window.
+const NEW_PRIVATE_WINDOW_KEYS: [Shortcut; 2] =
+    [ctrl_shift(Key::Char('n')), ctrl_shift(Key::Char('p'))];
 
 /// How many tabs have a command of their own by number: the first eight (rule TB6). The last tab
 /// has one more.
@@ -255,7 +261,7 @@ pub const NUMBERED_TABS: u8 = 8;
 
 impl Command {
     /// Every command, in the order the document lists them.
-    pub const ALL: [Command; 43] = [
+    pub const ALL: [Command; 44] = [
         Command::Back,
         Command::Forward,
         Command::Reload,
@@ -299,6 +305,7 @@ impl Command {
         Command::OpenDownloads,
         Command::NewWindow,
         Command::CloseWindow,
+        Command::NewPrivateWindow,
     ];
 
     /// The name the code uses, which is also the name of the control that sends it.
@@ -349,6 +356,7 @@ impl Command {
             Command::OpenDownloads => "downloads.open",
             Command::NewWindow => "window.new",
             Command::CloseWindow => "window.close",
+            Command::NewPrivateWindow => "window.new_private",
         }
     }
 
@@ -391,6 +399,7 @@ impl Command {
             Command::OpenDownloads => strings::OPEN_DOWNLOADS,
             Command::NewWindow => strings::menu::NEW_WINDOW,
             Command::CloseWindow => strings::CLOSE_WINDOW_COMMAND,
+            Command::NewPrivateWindow => strings::menu::NEW_PRIVATE_WINDOW,
         }
     }
 
@@ -440,6 +449,7 @@ impl Command {
             Command::OpenDownloads => &DOWNLOADS_KEYS,
             Command::NewWindow => &NEW_WINDOW_KEYS,
             Command::CloseWindow => &CLOSE_WINDOW_KEYS,
+            Command::NewPrivateWindow => &NEW_PRIVATE_WINDOW_KEYS,
         }
     }
 
@@ -490,7 +500,10 @@ impl Command {
             Command::ZoomIn |
             Command::ZoomOut |
             Command::ZoomReset => true,
-            Command::OpenDownloads | Command::NewWindow | Command::CloseWindow => true,
+            Command::OpenDownloads |
+            Command::NewWindow |
+            Command::CloseWindow |
+            Command::NewPrivateWindow => true,
         }
     }
 

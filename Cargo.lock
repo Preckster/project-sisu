@@ -8444,6 +8444,8 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "accesskit_windows",
+ "arboard",
+ "clipboard-win",
  "dpi",
  "euclid",
  "gleam",

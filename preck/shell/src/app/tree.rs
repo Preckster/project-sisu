@@ -25,6 +25,9 @@ impl App {
         }
         let mut state = access::State {
             title: self.title(),
+            private: self.kind.is_private(),
+            private_page: self.kind.is_private() &&
+                tab.content == Content::Start(StartPage::NewTab),
             tabs,
             active_tab: self.tabs.active_index(),
             groups: self.group_facts(),
