@@ -7,6 +7,7 @@
 //! Messages for a port that has not arrived yet (check 56, #728).
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -95,15 +96,17 @@ fn test_messages_for_a_port_on_its_way() {
         builder.opts(opts)
     });
     // After Servo: the server takes its async runtime, which only Servo may start.
-    let sent_flags: [(&str, AtomicBool); 4] =
-        ["pictures", "frames", "large", "small"].map(|name| (name, AtomicBool::new(false)));
+    let sent_flags: Arc<[(&str, AtomicBool); 4]> = Arc::new(
+        ["pictures", "frames", "large", "small"].map(|name| (name, AtomicBool::new(false))),
+    );
+    let server_flags = sent_flags.clone();
     let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             let path = request.uri().path();
             let flag = |prefix: &str| {
                 let name = path.strip_prefix(prefix)?;
-                sent_flags.iter().find(|(flag, _)| *flag == name)
+                server_flags.iter().find(|(flag, _)| *flag == name)
             };
             let (kind, body) = if path == "/worker.js" {
                 ("text/javascript", WORKER.to_owned())
@@ -142,7 +145,19 @@ fn test_messages_for_a_port_on_its_way() {
     }
     // All the pictures, with the message after them, and of the small messages as many as may
     // wait.
-    assert_eq!(title, "300 61 17 16384");
+    // This once ran into the limit above with the title still "starting" (issue #1808). The
+    // flags tell how far the page came.
+    let sent: Vec<&str> = sent_flags
+        .iter()
+        .filter(|(_, sent)| sent.load(Ordering::SeqCst))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        title,
+        "300 61 17 16384",
+        "the page had sent {sent:?}, crashes: {}",
+        delegate.crashes.get()
+    );
     assert_eq!(delegate.crashes.get(), 0);
     drop(server);
 }
