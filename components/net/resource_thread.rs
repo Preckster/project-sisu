@@ -384,6 +384,12 @@ fn refuse_to_keep(msg: CoreResourceMsg) -> Option<CoreResourceMsg> {
             FileManagerThreadMsg::PromoteMemory(..) |
             FileManagerThreadMsg::SetBlobURLPolicy(..) |
             FileManagerThreadMsg::SelectFiles(..),
+        ) |
+        CoreResourceMsg::FileManagerForProcess(
+            _,
+            FileManagerThreadMsg::PromoteMemory(..) |
+            FileManagerThreadMsg::SetBlobURLPolicy(..) |
+            FileManagerThreadMsg::SelectFiles(..),
         ) => None,
         // The request is cancelled before it starts, but its preload would still be noted.
         CoreResourceMsg::Fetch(mut request_builder, channels) => {
@@ -1062,6 +1068,14 @@ impl ResourceChannelManager {
             CoreResourceMsg::ToFileManager(msg) => {
                 self.resource_manager.filemanager(is_private).handle(msg)
             },
+            CoreResourceMsg::FileManagerForProcess(process, msg) => self
+                .resource_manager
+                .filemanager(is_private)
+                .handle_for_process(process, msg),
+            CoreResourceMsg::ProcessFilesEnded(process) => self
+                .resource_manager
+                .filemanager(is_private)
+                .process_ended(process),
             CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline_id, sender) => {
                 let total = self
                     .resource_manager
