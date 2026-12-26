@@ -262,7 +262,7 @@ RETRY_PAUSES = [10, 30, 90]
 def run_until_clarified(command: list, run: Callable = subprocess.run, sleep: Callable = time.sleep) -> None:
     """Run `cargo about generate`, and again while it says that it could not use an entry of about.toml."""
     for pause in [*RETRY_PAUSES, None]:
-        done = run(command, cwd=ROOT, capture_output=True, text=True)
+        done = run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
         if done.returncode != 0:
             raise Failure(f"cargo about failed (exit {done.returncode}):\n{done.stdout}{done.stderr}")
         warnings = "\n".join(line for line in done.stderr.splitlines() if CLARIFY_FAILED in line)
@@ -306,7 +306,7 @@ def run_cargo_about(manifest: str, features: str, default_features: bool = True)
 
 def check_version() -> None:
     try:
-        done = subprocess.run(["cargo", "about", "--version"], capture_output=True, text=True)
+        done = subprocess.run(["cargo", "about", "--version"], capture_output=True, text=True, encoding="utf-8")
     except FileNotFoundError:
         done = None
     if done is None or done.returncode != 0:
@@ -470,7 +470,7 @@ def build_packages(manifest: str, features: str, target: str, default_features: 
         command.append("--no-default-features")
     if features:
         command += ["--features", features]
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     if done.returncode != 0:
         raise Failure(f"cargo metadata failed for {manifest} (exit {done.returncode}):\n{done.stderr[-2000:]}")
     meta = json.loads(done.stdout)
