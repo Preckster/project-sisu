@@ -316,7 +316,7 @@ pub fn compile_script(
 }
 
 /// `source` behind the newlines that put its first line on line `first_line`.
-fn start_on_line(source: &str, first_line: u32) -> Cow<'_, str> {
+pub(super) fn start_on_line(source: &str, first_line: u32) -> Cow<'_, str> {
     if first_line <= 1 {
         return Cow::Borrowed(source);
     }
@@ -330,6 +330,16 @@ fn start_on_line(source: &str, first_line: u32) -> Cow<'_, str> {
         None => padded.push_str(source),
     }
     Cow::Owned(padded)
+}
+
+/// The `SyntaxError` of [`parse_error`] alone, for a module (`js::modules`).
+pub(super) fn syntax_error(
+    error: JsError,
+    padded: &str,
+    filename: &str,
+    first_line: u32,
+) -> JsError {
+    parse_error(error, padded, filename, first_line).error
 }
 
 /// The error to keep for a text that Boa could not parse: the `SyntaxError` without the place in its message, and

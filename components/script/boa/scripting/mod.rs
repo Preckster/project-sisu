@@ -9,6 +9,8 @@
 //!
 //! What a page's `import()` is told until modules are ported (issue 8 of `docs/design/boa-swap/milestone-5.md`).
 
+pub(crate) mod modules;
+
 use js::context::JSContext;
 use js::realm::CurrentRealm;
 
