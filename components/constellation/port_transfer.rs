@@ -55,24 +55,57 @@ impl MessagePortInfo {
         }
     }
 
-    /// The global of `router` is gone. What it was sent it will not answer for, and a request of
-    /// it that waits is for nothing.
-    pub(crate) fn router_removed(&mut self, router: MessagePortRouterId) {
-        match &mut self.state {
+    /// The global of `router` is gone. As in [`Self::answerer_gone`], and what it was sent for a
+    /// port that it has not sent on it will not answer for either.
+    pub(crate) fn router_removed(
+        &mut self,
+        router: MessagePortRouterId,
+    ) -> Option<(Asker, PortBacklog)> {
+        match self.state {
             // Nobody is left to answer: nothing more is kept, and what comes is dropped, as for
             // any port of a global that is gone.
-            TransferState::CompletionInProgress(sent_to, _) if *sent_to == router => {
+            TransferState::CompletionInProgress(sent_to, _) if sent_to == router => {
                 self.state = TransferState::Managed(router);
                 self.sent_off_by = None;
                 self.keeper = None;
+                None
             },
-            TransferState::CompletionRequested(asker, sent_to, buffer)
-                if asker.router == router =>
-            {
-                self.state = TransferState::CompletionFailed(*sent_to, std::mem::take(buffer));
+            _ => self.answerer_gone(|gone| gone == router),
+        }
+    }
+
+    /// The globals of the routers that `is_gone` names answer no more. A port that had already
+    /// been sent on does not wait for them: only what such a global was sent is lost. A request
+    /// of one that is gone is for nothing. If another global asks, it is now the one that was
+    /// sent what waited, and is returned with what it is to be sent.
+    pub(crate) fn answerer_gone(
+        &mut self,
+        is_gone: impl Fn(MessagePortRouterId) -> bool,
+    ) -> Option<(Asker, PortBacklog)> {
+        match &mut self.state {
+            TransferState::CompletionFailed(sent_to, buffer) if is_gone(*sent_to) => {
+                self.state = TransferState::TransferInProgress(std::mem::take(buffer));
+            },
+            TransferState::CompletionRequested(asker, sent_to, buffer) => {
+                let (asker, sent_to) = (asker.clone(), *sent_to);
+                let buffer = std::mem::take(buffer);
+                match (is_gone(asker.router), is_gone(sent_to)) {
+                    (false, false) => {
+                        self.state = TransferState::CompletionRequested(asker, sent_to, buffer);
+                    },
+                    (true, false) => {
+                        self.state = TransferState::CompletionFailed(sent_to, buffer);
+                    },
+                    (false, true) => {
+                        *self = Self::handed_over(asker.clone(), self.entangled_with);
+                        return Some((asker, buffer));
+                    },
+                    (true, true) => self.state = TransferState::TransferInProgress(buffer),
+                }
             },
             _ => {},
         }
+        None
     }
 
     /// A message of `sent_off_by`, whose process is `keeper`, carries the port. If messages are
@@ -489,6 +522,61 @@ mod tests {
             TransferState::CompletionInProgress(..)
         ));
         assert!(info.keeper.is_some());
+    }
+
+    #[test]
+    fn a_port_sent_on_does_not_wait_for_a_global_that_is_gone() {
+        PipelineNamespace::install(PipelineNamespaceId(8));
+        let (first, second) = (MessagePortRouterId::new(), MessagePortRouterId::new());
+        let (sender, receiver) = (ScriptEventLoopId::new(), ScriptEventLoopId::new());
+        let asker = Asker {
+            router: second,
+            event_loop: Some(receiver),
+            keeper: None,
+        };
+        let info = |state| MessagePortInfo {
+            state,
+            entangled_with: None,
+            sent_off_by: Some(sender),
+            keeper: None,
+        };
+        let failed = || TransferState::CompletionFailed(first, PortBacklog::default());
+        let requested =
+            || TransferState::CompletionRequested(asker.clone(), first, PortBacklog::default());
+
+        // Nobody asks yet: whoever does is sent what waits.
+        let mut port = info(failed());
+        assert!(port.router_removed(first).is_none());
+        assert!(matches!(port.state, TransferState::TransferInProgress(_)));
+        assert_eq!(port.sent_off_by, Some(sender));
+
+        // One asks: it is sent what waits now.
+        let mut port = info(requested());
+        let handed = port.router_removed(first);
+        assert_eq!(handed.map(|(asker, _)| asker.router), Some(second));
+        assert!(port.state.may_answer(second));
+        assert_eq!(port.sent_off_by, Some(receiver));
+
+        // As when the process of both ends, or of one of them.
+        let mut port = info(requested());
+        assert!(port.answerer_gone(|_| true).is_none());
+        assert!(matches!(port.state, TransferState::TransferInProgress(_)));
+        for mut port in [info(failed()), info(requested())] {
+            assert!(port.answerer_gone(|router| router == second).is_none());
+            assert!(
+                matches!(port.state, TransferState::CompletionFailed(router, _) if router == first)
+            );
+        }
+        // A port that a global was sent and has not sent on is left to end with its process.
+        let mut port = info(TransferState::CompletionInProgress(
+            first,
+            PortBacklog::default(),
+        ));
+        assert!(port.answerer_gone(|_| true).is_none());
+        assert!(matches!(
+            port.state,
+            TransferState::CompletionInProgress(..)
+        ));
     }
 
     #[cfg(feature = "multiprocess")]

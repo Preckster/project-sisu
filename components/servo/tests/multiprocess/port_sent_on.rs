@@ -24,6 +24,10 @@ tests![
     test_a_port_passed_to_and_fro_arrives_in_one_process,
     test_a_port_passed_to_and_fro_arrives_in_several_processes,
     test_a_port_sent_on_while_its_request_waits_arrives,
+    test_what_a_waiting_page_took_in_stays_first,
+    test_a_port_sent_on_by_a_worker_that_closes_arrives_in_one_process,
+    test_a_port_sent_on_by_a_worker_that_closes_arrives_in_several_processes,
+    test_a_frame_with_no_port_left_gives_back_what_it_is_sent,
 ];
 
 /// What the page, the frame and the worker share. A message with a port names those that are to
@@ -184,6 +188,84 @@ const BUSY_FRAME: &str = r#"<!doctype html><script>
     };
     </script>"#;
 
+/// The page gets the port and, before its completion, posts "L" to it from the other end, which
+/// it holds too; then posts "U" and sends the port on.
+const LOCAL_PAGE: &str = r#"<!doctype html><title>starting</title><script>
+    const channel = new MessageChannel();
+    const kept = channel.port1;
+    let held;
+    let passes = 0;
+    onmessage = event => {
+        if (event.data == "on") {
+            kept.postMessage("U");
+            postMessage("port", "*", [held]);
+            return;
+        }
+        held = event.ports[0];
+        if (!passes++) {
+            kept.postMessage("L");
+            postMessage("on", "*");
+            return;
+        }
+        const got = [];
+        held.onmessage = message => {
+            got.push(message.data);
+            if (got.length == 2) document.title = "got " + got.join();
+        };
+    };
+    postMessage("port", "*", [channel.port2]);
+    </script>"#;
+
+/// A worker sends the port back before it has had its completion, and closes.
+const CLOSING_PAGE: &str = r#"<!doctype html><title>starting</title><script>
+    const worker = new Worker("closing.js");
+    const channel = new MessageChannel();
+    worker.onmessage = event => {
+        event.ports[0].onmessage = message => { document.title = "got " + message.data; };
+        channel.port1.postMessage("after");
+    };
+    worker.postMessage("port", [channel.port2]);
+    </script>"#;
+
+const CLOSING_WORKER: &str = r#"
+    const own = new MessageChannel();
+    let held;
+    own.port2.onmessage = () => { postMessage("port", [held]); close(); };
+    onmessage = event => { held = event.ports[0]; own.port1.postMessage("go"); };
+    "#;
+
+/// The frame has no port but the one that it is given. It sends it back before it has had its
+/// completion, and has to give back what it is sent after that.
+const EMPTY_PAGE: &str = r#"<!doctype html><title>starting</title>
+    <iframe></iframe>
+    <script>
+    const frame = document.querySelector("iframe");
+    onmessage = event => {
+        const got = [];
+        event.ports[0].onmessage = message => {
+            got.push(message.data);
+            if (got.length == 2) document.title = "got " + got.join();
+        };
+    };
+    frame.onload = () => {
+        const channel = new MessageChannel();
+        window.kept = channel.port1;
+        kept.postMessage(0);
+        frame.contentWindow.postMessage("port", "*", [channel.port2]);
+        kept.postMessage(1);
+    };
+    frame.src = "/empty-frame.html";
+    </script>"#;
+
+const EMPTY_FRAME: &str = r#"<!doctype html><script>
+    let held;
+    onmessage = event => {
+        if (event.data == "on") return parent.postMessage("port", "*", [held]);
+        held = event.ports[0];
+        postMessage("on", "*");
+    };
+    </script>"#;
+
 fn pass_a_port_to_and_fro(multiprocess: bool, path: &str, title: &str) {
     let servo_test = ServoTest::new_with_builder(move |builder| {
         let mut opts = opts::Opts::default();
@@ -197,6 +279,11 @@ fn pass_a_port_to_and_fro(multiprocess: bool, path: &str, title: &str) {
             let (kind, body) = match request.uri().path() {
                 "/step.js" => ("text/javascript", STEP),
                 "/worker.js" => ("text/javascript", WORKER),
+                "/local.html" => ("text/html", LOCAL_PAGE),
+                "/closing.html" => ("text/html", CLOSING_PAGE),
+                "/closing.js" => ("text/javascript", CLOSING_WORKER),
+                "/empty.html" => ("text/html", EMPTY_PAGE),
+                "/empty-frame.html" => ("text/html", EMPTY_FRAME),
                 "/frame.html" => ("text/html", FRAME),
                 "/busy.html" => ("text/html", BUSY_PAGE),
                 "/busy-frame.html" => ("text/html", BUSY_FRAME),
@@ -233,4 +320,20 @@ fn test_a_port_passed_to_and_fro_arrives_in_several_processes() {
 
 fn test_a_port_sent_on_while_its_request_waits_arrives() {
     pass_a_port_to_and_fro(true, "/busy.html", "done 0,1");
+}
+
+fn test_what_a_waiting_page_took_in_stays_first() {
+    pass_a_port_to_and_fro(true, "/local.html", "got L,U");
+}
+
+fn test_a_frame_with_no_port_left_gives_back_what_it_is_sent() {
+    pass_a_port_to_and_fro(true, "/empty.html", "got 0,1");
+}
+
+fn test_a_port_sent_on_by_a_worker_that_closes_arrives_in_one_process() {
+    pass_a_port_to_and_fro(false, "/closing.html", "got after");
+}
+
+fn test_a_port_sent_on_by_a_worker_that_closes_arrives_in_several_processes() {
+    pass_a_port_to_and_fro(true, "/closing.html", "got after");
 }

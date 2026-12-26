@@ -30,6 +30,11 @@ impl PortCompletions {
         self.0.entry(port).or_default().unanswered += 1;
     }
 
+    /// Whether every request has been answered.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The global sends `port` on.
     pub fn sent_on(&mut self, port: MessagePortId) {
         if let Some(requests) = self.0.get_mut(&port) {
@@ -65,8 +70,11 @@ mod tests {
         let (port, other) = (MessagePortId::new(), MessagePortId::new());
         let mut completions = PortCompletions::default();
 
+        assert!(completions.is_empty());
         completions.asked(port);
+        assert!(!completions.is_empty());
         assert!(completions.answered(port));
+        assert!(completions.is_empty());
 
         // Sent on, come back and asked for again before the first answer: then twice.
         completions.asked(port);

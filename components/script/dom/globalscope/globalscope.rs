@@ -1052,7 +1052,11 @@ impl GlobalScope {
                         .expect("Managed port doesn't have a port-impl.")
                 })
                 .expect("mark_port_as_transferred called on a global not managing the port.");
-            port_impl.set_has_been_shipped();
+            // Before the constellation hears that the port is sent off, so that these are kept
+            // ahead of what is posted to the port from now on (#1760).
+            for task in port_impl.set_has_been_shipped() {
+                self.re_route_port_task(*port_id, task);
+            }
             self.port_completions.borrow_mut().sent_on(*port_id);
             let _ = self
                 .script_to_constellation_chan()
@@ -1554,7 +1558,9 @@ impl GlobalScope {
         } else {
             false
         };
-        if is_empty {
+        // A global that still has to answer keeps its router: to the constellation a router
+        // that is removed is one whose global will answer no more.
+        if is_empty && self.port_completions.borrow().is_empty() {
             self.remove_message_ports_router();
         }
     }

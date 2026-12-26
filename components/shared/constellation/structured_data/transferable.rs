@@ -125,13 +125,21 @@ impl MessagePortImpl {
 
     /// Mark this port as having been shipped.
     /// <https://html.spec.whatwg.org/multipage/#has-been-shipped>
-    pub fn set_has_been_shipped(&mut self) {
-        // A global that still waits for the transfer to be completed has added nothing that
-        // is older than what waits.
-        if !matches!(
+    ///
+    /// Returns what a global that still waits for the transfer to be completed has taken in
+    /// meanwhile. That is newer than what waits for the port elsewhere, which the next global
+    /// is sent only on arrival, so it cannot travel in the port: the caller sends it there too.
+    #[must_use]
+    pub fn set_has_been_shipped(&mut self) -> VecDeque<PortMessageTask> {
+        let mut taken_in = VecDeque::new();
+        if matches!(
             self.state,
             MessagePortState::Enabled(true) | MessagePortState::Disabled(true)
         ) {
+            if let Some(buffer) = self.message_buffer.as_mut() {
+                taken_in = buffer.split_off(self.carried.min(buffer.len()));
+            }
+        } else {
             self.carried = self.message_buffer.as_ref().map_or(0, VecDeque::len);
         }
         match self.state {
@@ -141,6 +149,7 @@ impl MessagePortImpl {
             MessagePortState::Enabled(_) => self.state = MessagePortState::Enabled(true),
             MessagePortState::Disabled(_) => self.state = MessagePortState::Disabled(true),
         }
+        taken_in
     }
 
     /// Handle the completion of the transfer,
@@ -250,7 +259,7 @@ mod tests {
         let mut port = MessagePortImpl::new(MessagePortId::new());
 
         assert!(port.handle_incoming(message("first")).is_none());
-        port.set_has_been_shipped();
+        assert!(port.set_has_been_shipped().is_empty());
         assert!(port.handle_incoming(message("newer")).is_none());
         port.complete_transfer(VecDeque::from([message("waited")]));
 
@@ -262,5 +271,25 @@ mod tests {
             .collect();
         let expected = ["first", "waited", "newer"].map(|host| message(host).origin);
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn what_a_global_took_in_while_it_waited_does_not_travel_in_the_port() {
+        PipelineNamespace::install(PipelineNamespaceId(2));
+        let mut port = MessagePortImpl::new(MessagePortId::new());
+        let origins = |tasks: VecDeque<PortMessageTask>| -> Vec<_> {
+            tasks.into_iter().map(|task| task.origin).collect()
+        };
+
+        assert!(port.handle_incoming(message("first")).is_none());
+        assert!(port.set_has_been_shipped().is_empty());
+        // The next global, which waits for its completion, takes one in and sends the port on.
+        assert!(port.handle_incoming(message("local")).is_none());
+        let taken_in = port.set_has_been_shipped();
+        assert_eq!(origins(taken_in), [message("local").origin]);
+
+        port.complete_transfer(VecDeque::from([message("waited")]));
+        let got = origins(port.start().unwrap_or_default());
+        assert_eq!(got, ["first", "waited"].map(|host| message(host).origin));
     }
 }
