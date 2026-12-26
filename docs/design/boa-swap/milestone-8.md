@@ -44,7 +44,11 @@ The WebIDL parser does not know `[LegacyNamespace]`, and `Module` and `Instance`
 ## 3. Store and engine
 
 - **One `Engine` for the process,** with the target `pulley64`. Cranelift runs, and writes bytecode only. `signals_based_traps` is off: Pulley checks its bounds itself, and Wasmtime then installs no signal handler in a process that has its own. There is no `WebAssembly` where pointers are 32 bits: Boa's DOM is not built there.
-- **What a module may use is written down,** because Wasmtime's defaults change between versions: multi-value, bulk memory, multiple memories, tail calls, SIMD and relaxed SIMD are on (`v128` cannot cross into script); `memory64` and custom page sizes are off; threads, exceptions, function references and garbage collection are not built in. Reference types are not set: Wasmtime offers that switch only where garbage collection is built in.
+- **The engine names every feature, on or off,** and leaves none to Wasmtime's defaults: they turn on more than the switches suggest and change between versions.
+  - On: mutable globals that are imported or exported, sign extension, saturating conversion from floating point, multi-value, bulk memory, reference types, multiple memories, tail calls, extended constant expressions, SIMD and relaxed SIMD (`v128` cannot cross into script).
+  - Off: function references (`call_ref`, `(ref $t)`), garbage collection, `externref`, exceptions (the legacy ones too), threads and shared memory, `memory64`, custom page sizes, and the proposals beyond them (stack switching, wide arithmetic, memory control, custom descriptors, compact imports, shared-everything threads, the component model). Branch hints are not read.
+  - `externref` belongs to reference types, but Wasmtime accepts it only where garbage collection is built in, which it is not: see section 8.
+  - Test: `preck/js/tests/wasm_bridge.rs`, `the_features_are_the_ones_written_down`, one small module for each, refused by `validate` and by `compile`. `validate` checks against the same list itself: Wasmtime's `Module::validate` accepts compact imports, which compiling refuses. A feature that an update of Wasmtime adds fails `every_feature_is_on_or_off` until it is put on one of the two lists.
 - **One `Store` for each realm,** made at the first use. The realm's host data holds a counted handle to the realm's state, and the state **owns** the store. Nothing drops a store while something holds its state: not the teardown of its global, not the removal of its frame. It is freed by the collector when the last holder is gone. A buffer of another realm therefore keeps a whole store alive, which is accepted. **A limit:** Wasmtime frees no instance before its store, so a page that instantiates again and again grows until it is left or reaches the limits of section 7.
 - **The store holds no JavaScript value.** The functions that are imported, and the function objects of exports, are in the realm's state, which Boa's collector traces; the store knows them by their index.
 - **An object of another store never reaches Wasmtime,** which panics on one. A function of another realm that is imported is called as any JavaScript function. An exported function of the same store is linked directly, and a signature that differs is a `LinkError`. From 8-3 on, the bridge asks which store a memory, table or global is of before it hands it over: of another, an import is a `LinkError`, and `Table.prototype.set` or `grow` with an exported function of another store is a `TypeError`. That is a known difference from the standard. Test (8-3): `preck/js/tests/wasm_memory.rs`, `an_object_of_another_store_is_refused`.
@@ -154,7 +158,8 @@ Cranelift's optimisations are off (`OptLevel::None`): with them the shapes a rea
 - `compile` and `instantiate` copy the bytes at the call. `instantiate(bytes, …)` reads the imports in a job after the call, as the standard orders it.
 - `is_wasm_evaluation_allowed` of the content security policy is asked before compiling; refused is a `CompileError`.
 - **A known difference:** `instantiate(module, imports)` runs the start function during the call; the standard does it in a task after the call.
-- `v128`, `funcref` and `externref` cannot cross: a `TypeError` at the call. A module that uses what section 3 leaves out does not compile.
+- `v128` and `funcref` cannot cross: a `TypeError` at the call. A module that uses what section 3 leaves off does not compile.
+- **A known difference:** a module that names `externref` does not compile; in the standard it does.
 
 ## 9. Checks
 
