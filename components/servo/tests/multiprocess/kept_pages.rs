@@ -10,14 +10,16 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
 use servo::{
@@ -61,6 +63,38 @@ fn server() -> (Server, Url) {
     (server, url)
 }
 
+/// The body of a picture, which does not end while the flag is set. The handler of a request must
+/// not wait itself: that holds up a thread of the runtime that the engine loads pages on.
+struct HeldBody {
+    hold: Arc<AtomicBool>,
+    begun: Instant,
+    ended: bool,
+}
+
+impl Body for HeldBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        if self.hold.load(Ordering::SeqCst) && self.begun.elapsed() < Duration::from_secs(8) {
+            let waker = context.waker().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                waker.wake();
+            });
+            return Poll::Pending;
+        }
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        self.ended = true;
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"no picture")))))
+    }
+}
+
 /// As [`server`]. `/slow` has a picture, which is not answered while the flag is set. Each answer
 /// names a picture of its own: one that the engine has already would not be waited for.
 fn holding_server() -> (Server, Url, Arc<AtomicBool>) {
@@ -72,10 +106,12 @@ fn holding_server() -> (Server, Url, Arc<AtomicBool>) {
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             let path = request.uri().path();
             if path == "/picture" {
-                let begun = Instant::now();
-                while held.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(8) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                *response.body_mut() = BoxBody::new(HeldBody {
+                    hold: held.clone(),
+                    begun: Instant::now(),
+                    ended: false,
+                });
+                return;
             }
             let picture = if path == "/slow" {
                 let number = pictures.fetch_add(1, Ordering::SeqCst);
