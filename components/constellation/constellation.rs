@@ -2446,11 +2446,7 @@ where
                 succeeded,
                 failed,
             ) => {
-                self.handle_message_port_transfer_completed(
-                    router_id,
-                    succeeded,
-                    source_pipeline_id,
-                );
+                self.handle_message_port_transfer_completed(router_id, succeeded);
                 self.handle_message_port_transfer_failed(router_id, failed, source_pipeline_id);
             },
             ScriptToConstellationMessage::RerouteMessagePort(port_id, task) => {
@@ -3689,7 +3685,6 @@ where
         &mut self,
         router_id: MessagePortRouterId,
         ports: Vec<MessagePortId>,
-        source_pipeline_id: PipelineId,
     ) {
         for port_id in ports.into_iter() {
             if let Some(info) = self.message_ports.get(&port_id) &&

@@ -27,7 +27,8 @@ tests![
 
 /// The frame is of another site. The first port goes to it, and then the page closes what it has
 /// left of it. The second goes to it, and the frame posts through it and gives it back in the
-/// same task: what was posted goes out after the port has.
+/// same task: what was posted goes out after the port has. The page then closes the object that
+/// it sent off, which must not end the port that came back under the same number.
 const PAGE: &str = r#"<!doctype html><title>starting</title>
     <iframe></iframe>
     <script>
@@ -51,6 +52,7 @@ const PAGE: &str = r#"<!doctype html><title>starting</title>
     onmessage = event => {
         const back = event.ports[0];
         back.onmessage = message => say(message.data);
+        returned.port2.close();
         returned.port1.postMessage("again");
     };
     frame.src = other + "/frame.html";
