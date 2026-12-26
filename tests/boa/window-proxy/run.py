@@ -38,7 +38,7 @@ PAGES = [
     ("leaving.html", "W1449", 1, ["--multiprocess", "--exit"]),
     ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled"]),
     ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled", "--multiprocess"]),
-    # 40 without the worker's 20: Boa cannot start one yet.
+    # 40 without the worker's 20: Boa cannot hear from one yet.
     (
         "blobs.html",
         "W1392",

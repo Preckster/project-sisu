@@ -1381,6 +1381,13 @@ jobs:
         timeout-minutes: 10
         run: python3 tests/boa/tab-close/run.py target/debug/servoshell
 
+      # Dedicated workers (issue #1827): one starts and imports a script, an endless one ends at terminate() and when
+      # its page is closed, and a thousand leave no thread. The program that the step above built.
+      - name: Dedicated workers on the Boa build (tests/boa/worker)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: python3 tests/boa/worker/run.py target/debug/servoshell
+
       # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
       # through WebDriver by the program that the build step made. tests/boa/wpt/failures/ lists what fails; the
       # step fails on a new failure, a new crash, a listed line that passes and a run that did not end (docs/checks.md,
