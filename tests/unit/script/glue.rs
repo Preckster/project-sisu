@@ -781,6 +781,12 @@ fn a_value_of_the_language_is_cloned() {
         page.check(
             "try { structuredClone(() => 1); } catch (error) { return error.name === 'DataCloneError'; }",
         );
+        for platform_object in ["window", "document"] {
+            page.check(&format!(
+                "try {{ structuredClone({platform_object}); }} \
+                 catch (error) {{ return error.name === 'DataCloneError'; }}"
+            ));
+        }
     });
 }
 
