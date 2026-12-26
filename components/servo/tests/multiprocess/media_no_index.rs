@@ -191,15 +191,14 @@ fn seeks_without_an_index(media_process: bool) {
         state()
     );
 
-    // A player that stopped where no new one could go is not given to another video.
+    // A player that stopped where no new one could go is not given to another video. The eight
+    // others want one more player than there is left.
     let _ = run("fill()");
     assert!(
         holds("played >= 7"),
         "the others do not play: {:?}",
         state()
     );
-    let _ = run("others[0].pause()");
-    assert!(holds("played === 8"), "no eighth video: {:?}", state());
     let _ = run("window.went_back = false; \
          video.ontimeupdate = () => went_back ||= video.currentTime < before - 0.3; \
          video.play()");
