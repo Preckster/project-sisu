@@ -150,9 +150,9 @@ impl Gl {
                         WebGLMsg::FinishedRenderingToContext(_) => {
                             note(0, "FinishedRenderingToContext")
                         },
-                        WebGLMsg::ClearPainterResources(_, reply) => {
+                        WebGLMsg::ClearPainterResources(_, _, reply) => {
                             note(0, "ClearPainterResources");
-                            let _ = reply.send(());
+                            let _ = reply.send(Vec::new());
                         },
                         WebGLMsg::Exit => note(0, "Exit"),
                         WebGLMsg::WebXRCommand(_) => note(0, "WebXRCommand"),
@@ -403,7 +403,7 @@ fn check_34_what_only_the_first_process_sends_is_refused() {
         vec![
             WebGLMsg::Exit,
             WebGLMsg::FinishedRenderingToContext(id),
-            WebGLMsg::ClearPainterResources(mine.webview.into(), clear_reply),
+            WebGLMsg::ClearPainterResources(mine.webview.into(), true, clear_reply),
         ],
     );
     assert_eq!(

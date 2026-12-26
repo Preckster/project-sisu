@@ -69,7 +69,7 @@ Neither uses a third-party action.
   Closing a tab or a window does not send that: the painter removes no document while it draws.
   Not seen: a panic in a content process of `--multiprocess`, and the page tests (`cargo test`).
 - **The call stacks of a unit test that stands still (Windows, issue #879).** nextest ends a test that stands still, and a test that was ended leaves nothing to look at.
-  In the profile `ci` it does so on Windows after 60 seconds, not after 20 as elsewhere (`.config/nextest.toml`): reading a test program takes more than the 8 seconds that would be left.
+  In the profile `ci` it does so on Windows after 60 seconds, not after 20 as elsewhere (the tests with a longer rule in `.config/nextest.toml` have more): reading a test program takes more than the 8 seconds that would be left.
   So the step `Unit tests` runs `etc/ci/hang_stacks.ps1 -Watch -Tests` beside `mach test-unit`.
   A test program that has run for 12 seconds is read with `cdb -pv`, together with the processes it started (the content processes of a multiprocess test), all at once.
   Only the symbols beside the program are used, so Windows' own frames are named by the nearest exported function.

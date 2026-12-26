@@ -743,10 +743,15 @@ impl WebGLThread {
             WebGLMsg::FinishedRenderingToContext(context_id) => {
                 self.handle_finished_rendering_to_context(context_id);
             },
-            WebGLMsg::ClearPainterResources(painter_id, sender) => {
+            WebGLMsg::ClearPainterResources(painter_id, lose_contexts, sender) => {
+                let lost = if lose_contexts {
+                    self.lose_contexts(painter_id, webgl_chan)
+                } else {
+                    Vec::new()
+                };
                 self.device_map.remove(&painter_id);
                 self.waiting.forget_painter(painter_id);
-                if let Err(error) = sender.send(()) {
+                if let Err(error) = sender.send(lost) {
                     warn!("Failed to send response to WebGLMsg::ClearPainterResources ({error})");
                 }
             },
@@ -761,6 +766,48 @@ impl WebGLThread {
         }
 
         false
+    }
+
+    /// The graphics device under the contexts of this painter is lost. They go, and what is
+    /// known of their pictures stays until the page removes them: a command for one of them is
+    /// dropped, with the sender of its answer.
+    fn lose_contexts(
+        &mut self,
+        painter_id: PainterId,
+        webgl_chan: &WebGLChan,
+    ) -> Vec<(WebViewId, u64)> {
+        let lost: Vec<(WebViewId, WebGLContextId)> = self
+            .contexts
+            .iter()
+            .filter(|(_, data)| PainterId::from(data.webview_id) == painter_id)
+            .map(|(id, data)| (data.webview_id, *id))
+            .collect();
+        for (_, context_id) in &lost {
+            let held = self.waiting.stop_waiting(*context_id);
+            self.bound_context_id = None;
+            if let Some(mut data) = self.contexts.remove(context_id) {
+                // Nothing may be deleted in another context.
+                if data.device.make_context_current(&data.ctx).is_err() {
+                    let _ = data.device.make_no_context_current();
+                }
+                let destroyed = self
+                    .webrender_swap_chains
+                    .destroy(*context_id, &data.device, &mut data.ctx)
+                    .and_then(|()| data.device.destroy_context(&mut data.ctx));
+                if let Err(error) = destroyed {
+                    warn!("Could not free a lost WebGL context: {error:?}");
+                    // surfman panics on the drop of a context that was not destroyed.
+                    std::mem::forget(data);
+                }
+            }
+            // What waited for a shader: a swap among it still has to be answered.
+            if let Some(GoesOn { queue, .. }) = held {
+                self.go_on(*context_id, queue, webgl_chan);
+            }
+        }
+        lost.into_iter()
+            .map(|(webview, id)| (webview, id.0))
+            .collect()
     }
 
     pub(crate) fn get_or_create_device_for_painter(
@@ -825,14 +872,8 @@ impl WebGLThread {
         self.webxr_bridge.replace(webxr_bridge);
     }
 
-    fn device_for_context(&self, context_id: WebGLContextId) -> Rc<Device> {
-        self.maybe_device_for_context(context_id)
-            .expect("Should be called with a valid WebGLContextId")
-    }
-
-    /// A function like `Self::device_for_context`, except that it does not panic if the context
-    /// cannot be found. This is useful for WebXR, which might try to access WebGL contexts after
-    /// they have been cleaned up.
+    /// The device of a context, or `None` if the context is gone. WebXR might ask after it has
+    /// been cleaned up.
     pub(crate) fn maybe_device_for_context(
         &self,
         context_id: WebGLContextId,
@@ -1051,6 +1092,12 @@ impl WebGLThread {
         state.restore_invariant(&gl);
         debug_assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR);
 
+        // Kept, as the image of a lost context is described when its device is gone.
+        let image_buffer_kind = match device.surface_gl_texture_target() {
+            gl::TEXTURE_RECTANGLE => ImageBufferKind::TextureRect,
+            _ => ImageBufferKind::Texture2D,
+        };
+
         self.contexts.insert(
             context_id,
             GLContextData {
@@ -1071,6 +1118,7 @@ impl WebGLThread {
                 image_key: None,
                 size: size.to_i32(),
                 alpha: has_alpha,
+                image_buffer_kind,
             },
         );
 
@@ -1216,6 +1264,15 @@ impl WebGLThread {
     ) {
         debug!("handle_swap_buffers()");
         for context_id in context_ids {
+            // Lost, and the page has not heard of it yet. A display list may wait for the
+            // canvas of this epoch, which is given its image as it is.
+            if !self.contexts.contains_key(&context_id) {
+                if let Some(info) = self.cached_context_info.get(&context_id) {
+                    let (size, alpha) = (info.size, info.alpha);
+                    self.update_webrender_image_for_context(context_id, size, alpha, canvas_epoch);
+                }
+                continue;
+            }
             self.make_current_if_needed(context_id)
                 .expect("Where's the GL data?");
 
@@ -1376,7 +1433,6 @@ impl WebGLThread {
         has_alpha: bool,
         canvas_epoch: Option<Epoch>,
     ) {
-        let image_data = self.external_image_data(context_id);
         let info = self.cached_context_info.get_mut(&context_id).unwrap();
         info.size = size;
         info.alpha = has_alpha;
@@ -1385,28 +1441,10 @@ impl WebGLThread {
             self.paint_api.update_image(
                 image_key,
                 info.image_descriptor(),
-                image_data,
+                info.external_image_data(context_id),
                 canvas_epoch,
             );
         }
-    }
-
-    /// Helper function to create a `ImageData::External` instance.
-    fn external_image_data(&self, context_id: WebGLContextId) -> SerializableImageData {
-        // TODO(pcwalton): Add `GL_TEXTURE_EXTERNAL_OES`?
-        let device = self.device_for_context(context_id);
-        let image_buffer_kind = match device.surface_gl_texture_target() {
-            gl::TEXTURE_RECTANGLE => ImageBufferKind::TextureRect,
-            _ => ImageBufferKind::Texture2D,
-        };
-
-        let data = ExternalImageData {
-            id: ExternalImageId(context_id.0),
-            channel_index: 0,
-            image_type: ExternalImageType::TextureHandle(image_buffer_kind),
-            normalized_uvs: false,
-        };
-        SerializableImageData::External(data)
     }
 
     /// Gets the GLSL Version supported by a GLContext.
@@ -1427,13 +1465,14 @@ impl WebGLThread {
     }
 
     fn handle_set_image_key(&mut self, context_id: WebGLContextId, image_key: ImageKey) {
-        let external_image_data = self.external_image_data(context_id);
+        // The context may be lost: nothing here asks its device.
         let Some(info) = self.cached_context_info.get_mut(&context_id) else {
             self.paint_api.delete_image(image_key);
             return;
         };
 
-        info.set_image_key(&self.paint_api, image_key, external_image_data);
+        let image_data = info.external_image_data(context_id);
+        info.set_image_key(&self.paint_api, image_key, image_data);
     }
 }
 
@@ -1442,9 +1481,22 @@ struct WebGLContextInfo {
     image_key: Option<ImageKey>,
     size: Size2D<i32>,
     alpha: bool,
+    image_buffer_kind: ImageBufferKind,
 }
 
 impl WebGLContextInfo {
+    /// Helper function to create a `ImageData::External` instance.
+    fn external_image_data(&self, context_id: WebGLContextId) -> SerializableImageData {
+        // TODO(pcwalton): Add `GL_TEXTURE_EXTERNAL_OES`?
+        let data = ExternalImageData {
+            id: ExternalImageId(context_id.0),
+            channel_index: 0,
+            image_type: ExternalImageType::TextureHandle(self.image_buffer_kind),
+            normalized_uvs: false,
+        };
+        SerializableImageData::External(data)
+    }
+
     /// Give the context an image of its own in WebRender, in place of the one that it has. The
     /// new one is always added: the next swap of buffers updates it.
     fn set_image_key(
@@ -4808,6 +4860,7 @@ mod tests {
             image_key: None,
             size: Size2D::new(4, 4),
             alpha: true,
+            image_buffer_kind: ImageBufferKind::Texture2D,
         };
         let [first, second] = [1, 2].map(|key| ImageKey::new(IdNamespace(1), key));
         for key in [first, second] {
@@ -5447,6 +5500,102 @@ mod tests {
                 "{format:?} HALF_FLOAT"
             );
         }
+    }
+
+    /// A swap and a new image for a context that is lost do not ask its device, which is gone:
+    /// the thread goes on, for this page and for every other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swap_and_an_image_key_for_a_lost_context_leave_the_thread_running() {
+        use paint_api::PainterSurfmanDetails;
+        use servo_base::generic_channel::channel;
+        use servo_base::id::{TEST_PAINTER_ID, TEST_WEBVIEW_ID};
+        use servo_canvas_traits::webgl::WebGLCommandBacktrace;
+
+        let connection = surfman::Connection::new().expect("a connection");
+        let adapter = connection
+            .create_software_adapter()
+            .expect("a software adapter");
+        let painters = PainterSurfmanDetailsMap::default();
+        painters.insert(
+            TEST_PAINTER_ID,
+            PainterSurfmanDetails {
+                connection,
+                adapter,
+            },
+        );
+        let comm = crate::WebGLComm::new(
+            CrossProcessPaintApi::dummy(),
+            WebRenderExternalImageIdManager::default(),
+            painters,
+        );
+        let threads = comm.webgl_threads;
+        let send = |msg| threads.0.send(msg).expect("the thread is there");
+
+        let create = || {
+            let (sender, receiver) = channel().expect("a channel");
+            send(WebGLMsg::CreateContext(
+                TEST_WEBVIEW_ID,
+                WebGLVersion::WebGL1,
+                Size2D::new(4, 4),
+                GLContextAttributes {
+                    alpha: true,
+                    depth: false,
+                    stencil: false,
+                    antialias: false,
+                    premultiplied_alpha: true,
+                    preserve_drawing_buffer: false,
+                },
+                sender,
+            ));
+            let created = receiver.recv().expect("the thread answers");
+            created.expect("a context").sender.context_id()
+        };
+
+        let lost = create();
+        send(WebGLMsg::SetImageKey(
+            lost,
+            ImageKey::new(IdNamespace(1), 1),
+        ));
+        let (sender, receiver) = channel().expect("a channel");
+        send(WebGLMsg::ClearPainterResources(
+            TEST_PAINTER_ID,
+            true,
+            sender,
+        ));
+        assert_eq!(
+            receiver.recv().expect("the thread answers"),
+            vec![(TEST_WEBVIEW_ID, lost.0)]
+        );
+
+        send(WebGLMsg::SwapBuffers(vec![lost], None, 0));
+        send(WebGLMsg::SetImageKey(
+            lost,
+            ImageKey::new(IdNamespace(1), 2),
+        ));
+
+        let new = create();
+        let command = |command| {
+            send(WebGLMsg::WebGLCommand(
+                new,
+                command,
+                WebGLCommandBacktrace {},
+            ))
+        };
+        command(WebGLCommand::ClearColor(1., 0., 0., 1.));
+        command(WebGLCommand::Clear(gl::COLOR_BUFFER_BIT));
+        let (sender, receiver) = channel().expect("a channel");
+        command(WebGLCommand::ReadPixels(
+            euclid::default::Rect::new(euclid::default::Point2D::new(0, 0), Size2D::new(1, 1)),
+            gl::RGBA,
+            gl::UNSIGNED_BYTE,
+            sender,
+        ));
+        let (pixels, _) = receiver.recv().expect("the thread answers");
+        assert_eq!(&pixels[..], &[255, 0, 0, 255]);
+
+        send(WebGLMsg::Exit);
+        comm.join_handle.join().expect("the thread ends well");
     }
 
     // ---------------------------------------------------------------------------------------
