@@ -120,9 +120,6 @@ pub struct Pipeline {
     /// The active history state for this pipeline.
     pub history_state_id: Option<HistoryStateId>,
 
-    /// The history has shown this page again after it was left, and so after it was unloaded.
-    pub brought_back: bool,
-
     /// For a page that history loaded again: the history states that the document before
     /// stored. This one cannot read them itself, so it is sent their data.
     pub inherited_history_states: FxHashSet<HistoryStateId>,
@@ -273,7 +270,6 @@ impl Pipeline {
             load_data,
             document_origin_details: None,
             history_state_id: None,
-            brought_back: false,
             inherited_history_states: Default::default(),
             sandboxing_flags,
             completely_loaded: false,

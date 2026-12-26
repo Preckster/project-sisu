@@ -124,6 +124,7 @@ mod location;
 mod menu;
 mod motion;
 mod notices;
+mod open_tabs;
 mod page_area;
 mod page_input;
 mod permissions;
@@ -850,6 +851,12 @@ struct App {
     /// Once the engine draws no more: the tabs that were kept for the next start, and whether
     /// the window may say that they come back (issue #1032).
     after_restart: Option<(SavedTabs, bool)>,
+    /// The id that this window's tabs are known by among those of the program's windows
+    /// (`app/open_tabs.rs`).
+    row: u64,
+    /// The tabs of the other windows of last time, which the start still has to open, and whether
+    /// their pages wait until they are gone to (`app/windows.rs`).
+    more_windows: Vec<(SavedTabs, bool)>,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
@@ -871,6 +878,8 @@ struct App {
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Which window this is, for what it shares with the others (`Program::open_window`).
+    number: u64,
     /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
     /// panel over the page until the next key.
     kept_said: Option<String>,
@@ -1630,6 +1639,7 @@ impl Drop for App {
             self.loaded.borrow_mut().keep(&page.profile);
         }
         // The downloads are the program's: they go on while another window is open.
+        self.downloads.borrow_mut().window_gone(self.number);
         if self.program.close_window() {
             self.downloads.borrow_mut().stop_all();
         }

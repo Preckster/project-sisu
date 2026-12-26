@@ -16,6 +16,7 @@ use super::events::subscription;
 use super::*;
 
 mod check;
+mod tabs_check;
 
 /// A message, and whom it is for.
 #[derive(Clone, Debug)]
@@ -42,6 +43,8 @@ pub(super) struct Windows {
     /// told nothing more.
     ended: bool,
     check: Option<check::Run>,
+    /// The page test of the tabs of last time with two windows.
+    tabs_check: Option<tabs_check::Run>,
 }
 
 /// How a window is opened, at `size` logical pixels.
@@ -83,16 +86,45 @@ impl Windows {
         let check = options
             .check_windows
             .then(|| check::Run::start(options.screenshot.take()));
+        let tabs_check = options.check_tabs_windows.and_then(|which| {
+            let pictures = options.screenshot.take();
+            tabs_check::Run::start(which, &mut options, pictures)
+                // The run goes on with no test, and ends at its time limit with an error.
+                .inspect_err(|why| eprintln!("preck-shell: the check failed: {why}"))
+                .ok()
+        });
         let (mut app, started) = App::boot(options);
+        if tabs_check.as_ref().is_some_and(tabs_check::Run::is_first) {
+            let profile = crate::settings::profile::change(
+                &app.context,
+                &app.loaded.borrow().profile,
+                "startup.open",
+                "last_tabs",
+            )
+            .after;
+            app.loaded.borrow_mut().keep(&profile);
+        }
+        let mut more = std::mem::take(&mut app.more_windows);
+        // Without an engine no further window can show anything: the file keeps them.
+        if app.engine_failed() {
+            more.clear();
+        }
         let (id, opened) = window::open(settings);
         app.access.window = Some(id);
-        let windows = Windows {
+        let mut windows = Windows {
             open: vec![(id, app)],
             front: id,
             ended: false,
             check,
+            tabs_check,
         };
-        (windows, when_open(id, opened, started))
+        let mut tasks = vec![when_open(id, opened, started)];
+        // The other windows of last time (rule WN8), each after the one before it.
+        for (saved, unloaded) in more {
+            let (app, started) = windows.open[0].1.another_with(saved, unloaded);
+            tasks.push(windows.add(app, started));
+        }
+        (windows, Task::batch(tasks))
     }
 
     fn at(&self, id: window::Id) -> Option<usize> {
@@ -114,9 +146,9 @@ impl Windows {
         self.open.first().map(|(window, app)| (*window, app))
     }
 
-    /// Whether the page test of a second window runs.
+    /// Whether a page test of several windows runs.
     pub(super) fn checks(&self) -> bool {
-        self.check.is_some()
+        self.check.is_some() || self.tabs_check.is_some()
     }
 
     fn title(&self, id: window::Id) -> String {
@@ -151,7 +183,11 @@ impl Windows {
             Routed::One(id, message) => self.one(id, message),
             Routed::Every(message) => self.every(&message),
             Routed::Closed(id) => self.closed(id),
+            Routed::Check if self.tabs_check.is_some() => self.tabs_check_step(),
             Routed::Check => self.check_step(),
+            Routed::Picture(picture) if self.tabs_check.is_some() => {
+                self.tabs_check_picture(&picture)
+            },
             Routed::Picture(picture) => self.check_picture(&picture),
         }
     }
@@ -207,7 +243,12 @@ impl Windows {
         else {
             return Task::none();
         };
-        let (mut app, started) = asked.another();
+        let (app, started) = asked.another();
+        self.add(app, started)
+    }
+
+    /// Opens a window for `app`, which then does what it `started` with.
+    fn add(&mut self, mut app: App, started: Task<Message>) -> Task<Routed> {
         let (id, opened) = window::open(settings(&app.options));
         app.access.window = Some(id);
         self.open.push((id, app));
@@ -224,17 +265,15 @@ impl Windows {
             self.ended = true;
             return exit();
         }
-        drop(self.open.remove(at));
+        let (_, mut gone) = self.open.remove(at);
+        gone.put_tabs_away();
+        drop(gone);
         bridge::remove(id);
         frame::remove(id);
         if self.front == id &&
             let Some((last, _)) = self.open.last()
         {
             self.front = *last;
-        }
-        // The tabs kept for the next start are those of a window that is still open.
-        for (_, app) in &mut self.open {
-            app.remembered = SavedTabs::default();
         }
         self.follow(None)
     }
@@ -405,5 +444,55 @@ mod tests {
                 .is_focused()
         });
         assert_eq!(focused, [true, false]);
+    }
+
+    /// The window whose tabs were written last is closed: those of the window that is left are
+    /// written at once, without a message to it.
+    #[test]
+    fn closing_a_window_writes_the_tabs_of_the_one_left() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let options = Options {
+            profile: Some(folder.path().to_owned()),
+            ..Options::default()
+        };
+        let system = look::System {
+            dark: false,
+            contrast: None,
+        };
+        let (mut left, _) = App::without_engine(options, system);
+        let mut closed = App::window(left.program.clone(), Options::default(), system);
+        let change = crate::settings::profile::change(
+            &left.context,
+            &left.loaded.borrow().profile,
+            "startup.open",
+            "last_tabs",
+        );
+        left.apply_profile(&change.after);
+        for (app, address) in [
+            (&mut left, "https://left.example/"),
+            (&mut closed, "https://closed.example/"),
+        ] {
+            let tab = app.tabs.active_mut();
+            tab.content = Content::Web;
+            tab.page.url = Some(address.to_owned());
+            app.remember_tabs();
+        }
+        let ids = [window::Id::unique(), window::Id::unique()];
+        let mut windows = Windows {
+            open: vec![(ids[0], left), (ids[1], closed)],
+            front: ids[1],
+            ended: false,
+            check: None,
+            tabs_check: None,
+        };
+        let written = || {
+            let store = crate::settings::store::Store::new(folder.path());
+            format!("{:?}", store.last_tabs())
+        };
+        assert!(written().contains("closed.example"), "{}", written());
+
+        let _ = windows.closed(ids[1]);
+        assert!(written().contains("left.example"), "{}", written());
+        assert!(!written().contains("closed.example"), "{}", written());
     }
 }

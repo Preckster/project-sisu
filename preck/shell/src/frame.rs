@@ -21,6 +21,9 @@ pub use platform::{events, install, open_menu, remove, set_row};
 
 use crate::title_bar::WindowButton;
 
+#[cfg(any(windows, test))]
+mod marks;
+
 #[cfg(not(windows))]
 mod platform {
     use iced::futures::Stream;
@@ -47,7 +50,6 @@ mod platform {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
     use std::mem::size_of;
-    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -71,6 +73,7 @@ mod platform {
         WM_SYSCOMMAND,
     };
 
+    use super::marks::Marks;
     use super::{Window, WindowButton, window};
     use crate::title_bar::{Bar, Hit, Side};
 
@@ -86,10 +89,8 @@ mod platform {
 
     /// The windows that were subclassed, by their handles.
     static WINDOWS: Mutex<BTreeMap<isize, Kept>> = Mutex::new(BTreeMap::new());
-    /// The button under the pointer, and the one that the left button went down on: the code
-    /// that Windows has for it, or 0.
-    static HOVER: AtomicU32 = AtomicU32::new(0);
-    static PRESSED: AtomicU32 = AtomicU32::new(0);
+    /// The pointer and pressed marks of the buttons of each window, by its handle.
+    static MARKS: Mutex<Marks<isize>> = Mutex::new(Marks::new());
 
     type Hovered = (window::Id, Option<WindowButton>);
     type Channel = (
@@ -252,7 +253,10 @@ mod platform {
 
     fn hover(hwnd: HWND, code: u32) {
         let code = if button_of(code).is_some() { code } else { 0 };
-        if HOVER.swap(code, Ordering::Relaxed) != code {
+        if MARKS
+            .lock()
+            .is_ok_and(|mut marks| marks.hover(hwnd.0 as isize, code))
+        {
             let id = WINDOWS
                 .lock()
                 .ok()
@@ -261,6 +265,19 @@ mod platform {
                 let _ = channel().0.unbounded_send((id, button_of(code)));
             }
         }
+    }
+
+    fn press(hwnd: HWND, code: u32) {
+        if let Ok(mut marks) = MARKS.lock() {
+            marks.press(hwnd.0 as isize, code);
+        }
+    }
+
+    /// Ends the press that was begun on a button of this window, and answers which.
+    fn release(hwnd: HWND) -> u32 {
+        MARKS
+            .lock()
+            .map_or(0, |mut marks| marks.release(hwnd.0 as isize))
     }
 
     /// The window's messages, before the window library sees them.
@@ -302,18 +319,20 @@ mod platform {
             // the left button is let go elsewhere: a later release on that button, pressed
             // somewhere else, must do nothing.
             WM_NCMOUSELEAVE => {
-                PRESSED.store(0, Ordering::Relaxed);
+                release(hwnd);
                 hover(hwnd, 0);
             },
-            WM_LBUTTONUP => PRESSED.store(0, Ordering::Relaxed),
+            WM_LBUTTONUP => {
+                release(hwnd);
+            },
             // The press is kept from Windows, which would draw a button of its own, and the
             // release on the same button does what the button says.
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if button_of(code).is_some() => {
-                PRESSED.store(code, Ordering::Relaxed);
+                press(hwnd, code);
                 return LRESULT(0);
             },
             WM_NCLBUTTONUP => {
-                let pressed = PRESSED.swap(0, Ordering::Relaxed);
+                let pressed = release(hwnd);
                 if let Some(button) = button_of(code) {
                     if pressed == code {
                         let command = match button {
@@ -347,6 +366,9 @@ mod platform {
                 // Windows may give the handle to another window: nothing is posted to it now.
                 if let Ok(mut windows) = WINDOWS.lock() {
                     windows.remove(&(hwnd.0 as isize));
+                }
+                if let Ok(mut marks) = MARKS.lock() {
+                    marks.forget(hwnd.0 as isize);
                 }
                 // SAFETY: takes off what `install` put on, from the window's own thread.
                 let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
