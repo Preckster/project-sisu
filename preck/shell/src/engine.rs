@@ -1326,18 +1326,21 @@ pub fn draw_pages_on_the_card(high_performance: bool) {
 /// Set if the card draws the pages because its driver is on the list (`card_list.rs`).
 static ONLY_LISTED: OnceLock<()> = OnceLock::new();
 
-/// Has the engine follow the window to another adapter only if that one's driver is on the
-/// list too. For a card that was taken from the list, and not asked for. Call it before the
+/// Has the engine draw only on an adapter whose driver is on the list too: when it follows the
+/// window, and when it gets a new device after a loss. For a card that was taken from the list, and not asked for. Call it before the
 /// engine is started.
 pub fn follow_only_listed_adapters() {
     let _ = ONLY_LISTED.set(());
+    SoftwareRenderingContext::draw_only_on(Some(is_listed));
 }
 
 /// Whether the pages may go to the adapter `luid`.
 fn may_follow(luid: (u32, i32)) -> bool {
-    if ONLY_LISTED.get().is_none() {
-        return true;
-    }
+    ONLY_LISTED.get().is_none() || is_listed(luid)
+}
+
+/// Whether the driver of the adapter `luid` is on the list.
+fn is_listed(luid: (u32, i32)) -> bool {
     SoftwareRenderingContext::driver_of_adapter(luid).is_some_and(|(vendor_id, version)| {
         let driver = crate::card_list::Driver::of_windows(vendor_id, version, "");
         crate::card_list::compare(

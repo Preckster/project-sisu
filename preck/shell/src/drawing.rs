@@ -165,6 +165,7 @@ pub fn run_probe_if_asked() -> Option<std::process::ExitCode> {
 }
 
 /// What the process that tries the card writes, and [`driver_of_answer`] reads.
+#[cfg(any(feature = "window", test))]
 fn probe_answer(vendor: &str, renderer: &str, version: &str) -> String {
     format!("{PROBE_MARK}{vendor}\t{renderer}\t{version}")
 }

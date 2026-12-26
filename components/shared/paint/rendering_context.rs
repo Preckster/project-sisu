@@ -829,6 +829,14 @@ impl SoftwareRenderingContext {
         window_adapter::want(adapter);
     }
 
+    /// Has every context on a card in this process be on an adapter that `rule` permits,
+    /// also where the named one cannot be had and the system chooses another. Where none is
+    /// permitted, making or renewing such a context fails. Only Windows with ANGLE can tell
+    /// adapters apart; elsewhere the rule is not asked.
+    pub fn draw_only_on(rule: Option<fn(AdapterLuid) -> bool>) {
+        window_adapter::only(rule);
+    }
+
     /// Whether this context was made to draw on a card, and not in software.
     pub fn draws_on_card(&self) -> bool {
         !self.software.get()
