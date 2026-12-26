@@ -47,6 +47,8 @@ fn first_run_is_due(options: &Options) -> bool {
 /// it has ended with a mode, this program writes nothing, starts no engine and sends nothing
 /// (rule FR2).
 fn show_first_run() -> std::io::Result<std::process::ExitStatus> {
+    // A screen that is open already is another program's, and this start asks it to the front.
+    preck_shell::first_run_window::allow_the_next_window_to_the_front();
     std::process::Command::new(std::env::current_exe()?)
         .args(std::env::args_os().skip(1))
         .arg(first_run::SCREEN_OPTION)
@@ -146,7 +148,8 @@ fn run() -> ExitCode {
         match show_first_run() {
             Ok(status) => match status.code().and_then(first_run::mode_of_exit) {
                 Some(mode) => finished = Some(mode),
-                // The person quit: an address that was given is dropped (rule FN10).
+                // The person quit: an address that was given is dropped (rule FN10). Or the
+                // screen is another start's, which was asked to the front (rule FR12).
                 None if status.success() => return ExitCode::SUCCESS,
                 None => {
                     eprintln!("preck-shell: the first-run screen ended with {status}");

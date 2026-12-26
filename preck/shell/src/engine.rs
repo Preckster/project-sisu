@@ -29,6 +29,7 @@ use accesskit::{ActionRequest, TreeId, TreeUpdate};
 use dpi::PhysicalSize;
 use euclid::Scale;
 use preck_blocker::hook::Hook;
+pub use servo::PrivateSession;
 use servo::{
     AuthenticationRequest, ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate,
     DeviceIntRect, DeviceIntSize, DevicePoint, DeviceVector2D, Download, DownloadEvent,
@@ -61,7 +62,7 @@ use crate::shared_picture::{Picture, Sender, Way};
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
-use crate::switch::WindowKind;
+use crate::window_kind::WindowKind;
 use crate::{keep_awake, limit};
 
 mod clear;
@@ -1092,13 +1093,16 @@ pub struct Offered {
     /// The place of the tab whose navigation it was (the places of the views and of the tabs
     /// are the same).
     pub view: usize,
+    /// The private session of the page, if it is a private one.
+    pub private: Option<PrivateSession>,
     download: Download,
 }
 
 impl Offered {
-    fn from_engine(view: usize, download: Download) -> Offered {
+    fn from_engine(view: usize, download: Download, private: Option<PrivateSession>) -> Offered {
         Offered {
             head: head_of(&download.head),
+            private,
             view,
             download,
         }
@@ -1119,6 +1123,8 @@ impl Offered {
 struct View {
     webview: WebView,
     shared: Rc<Shared>,
+    /// A page of the private session.
+    private: bool,
 }
 
 impl View {
@@ -1210,6 +1216,8 @@ pub struct Core {
     /// Set until a window has taken note that the processor draws the pages now.
     pages_on_processor: Rc<Cell<bool>>,
     blocker: Option<Hook>,
+    /// The blocker as private pages have it: with what was chosen in private windows.
+    private_blocker: RefCell<Option<Hook>>,
     /// The pages of the tabs that have been closed, for the blocker.
     closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
     /// Whether the engine draws no more: the window says that it has to be started again.
@@ -1249,6 +1257,11 @@ pub struct Engine {
     keyboard: Cell<bool>,
     /// Whether the window is minimised: no page is shown then ([`Engine::set_minimised`]).
     minimised: Cell<bool>,
+    /// The kind of the pages that are made from now on.
+    kind: WindowKind,
+    /// Set when the last private window goes: what is kept of closed private pages goes with
+    /// it (rule PV4).
+    forget_private: Cell<bool>,
     /// What times the pictures (issue #1224).
     clock: Clock,
     /// The pointer and the wheel, taken together for each picture.
@@ -1280,6 +1293,9 @@ impl Drop for Engine {
     fn drop(&mut self) {
         for view in &self.views {
             self.remember_closed(view);
+        }
+        if self.forget_private.get() {
+            self.closed.borrow_mut().forget_private();
         }
     }
 }
@@ -1495,8 +1511,40 @@ impl Engine {
         less_motion: bool,
         storage: Option<PathBuf>,
     ) -> Result<Self, EngineError> {
+        Engine::with_storage_of(
+            WindowKind::Ordinary,
+            blocker.clone(),
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            proxy,
+            less_motion,
+            storage,
+        )
+    }
+
+    /// [`Engine::with_storage`] for a window of this `kind`: the first page is of it from its
+    /// first request. `private_blocker` is the blocker as private pages have it, which lets go
+    /// what was turned off in a private window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_storage_of(
+        kind: WindowKind,
+        private_blocker: Option<Hook>,
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+    ) -> Result<Self, EngineError> {
         let keeper = keep_awake::of_this_system();
         Engine::build(
+            kind,
+            private_blocker,
             wake,
             size,
             scale,
@@ -1521,6 +1569,8 @@ impl Engine {
         keeper: Option<Box<dyn servo::WakeLockDelegate>>,
     ) -> Result<Self, EngineError> {
         Engine::build(
+            WindowKind::Ordinary,
+            blocker.clone(),
             wake,
             size,
             scale,
@@ -1535,6 +1585,8 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)]
     fn build(
+        kind: WindowKind,
+        private_blocker: Option<Hook>,
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
@@ -1607,6 +1659,7 @@ impl Engine {
 
         let core = Rc::new(Core {
             servo,
+            private_blocker: RefCell::new(private_blocker),
             blocker,
             closed,
             drawing_stopped,
@@ -1617,7 +1670,8 @@ impl Engine {
             wake,
             websites,
         });
-        let engine = Engine::over(core, context, clock, scale, 1.0);
+        let mut engine = Engine::over(core, context, clock, scale, 1.0);
+        engine.kind = kind;
         engine.set_less_motion(less_motion);
         limit::step("making the first page");
         Ok(engine.with_first_page(url))
@@ -1651,6 +1705,8 @@ impl Engine {
             zoom: Cell::new(zoom),
             keyboard: Cell::new(true),
             minimised: Cell::new(false),
+            kind: WindowKind::Ordinary,
+            forget_private: Cell::new(false),
             clock,
             gather: RefCell::default(),
             adapters: Cell::default(),
@@ -1713,7 +1769,15 @@ impl Engine {
         let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale.get()))
-            .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
+            .private(self.kind.is_private())
+            .delegate(Rc::new(Delegate(
+                shared.clone(),
+                if self.kind.is_private() {
+                    self.private_blocker.borrow().clone()
+                } else {
+                    self.blocker.clone()
+                },
+            )))
             .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
             // Positions come from the window's own place and from nowhere else (issue #372,
             // LO3): the engine's own source is never reached.
@@ -1730,7 +1794,23 @@ impl Engine {
         }
         // A page that is not shown is not in what the engine paints.
         webview.hide();
-        View { webview, shared }
+        View {
+            webview,
+            shared,
+            private: self.kind.is_private(),
+        }
+    }
+
+    /// The last private window is going: what closed private pages left is
+    /// forgotten as this window's engine goes.
+    pub fn forget_private_at_close(&self) {
+        self.forget_private.set(true);
+    }
+
+    /// The kind of the pages that are opened from now on: a private page has the cookies,
+    /// storage and cache of the private session (`docs/design/ux/windows.md`, PV2).
+    pub fn set_window_kind(&mut self, kind: WindowKind) {
+        self.kind = kind;
     }
 
     /// The page that is shown.
@@ -1793,13 +1873,17 @@ impl Engine {
     }
 
     /// Keeps what the blocker needs of a page that is going: what it sent may still be on the
-    /// way. There are no private windows yet.
+    /// way.
     fn remember_closed(&self, view: &View) {
         if let Some(url) = view.webview.url() {
             self.closed.borrow_mut().remember(
                 view.webview.id(),
                 url.to_string(),
-                WindowKind::Ordinary,
+                if view.private {
+                    WindowKind::Private
+                } else {
+                    WindowKind::Ordinary
+                },
                 Instant::now(),
             );
         }
@@ -1930,11 +2014,15 @@ impl Engine {
             .iter()
             .enumerate()
             .flat_map(|(place, view)| {
+                // Taken while the private page is there, so that it is this page's session.
+                let private = view
+                    .private
+                    .then(|| self.servo.network_manager().private_session());
                 view.shared
                     .downloads
                     .take()
                     .into_iter()
-                    .map(move |download| Offered::from_engine(place, download))
+                    .map(move |download| Offered::from_engine(place, download, private))
             })
             .collect()
     }
@@ -1948,13 +2036,13 @@ impl Engine {
         referrer: Option<&str>,
         from_byte: Option<u64>,
         validator: Option<&str>,
+        private: Option<PrivateSession>,
     ) -> Result<Source, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
         let file = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
-            // The window has no private pages yet (issue #554).
-            private_session: None,
+            private_session: private,
             referrer,
             from_byte,
             validator: validator.map(str::to_owned),

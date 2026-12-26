@@ -256,23 +256,28 @@ fn check_63_owed_answers_take_their_descriptors_from_the_budget() {
 
     let errors = Arc::new(AtomicUsize::new(0));
     let before = record.refused();
-    for txn in 0..100 {
-        threads
-            .send(commit(&origin, txn, &errors))
-            .expect("the gate takes it");
-    }
-    wait_until("each commit to be turned away", || {
-        record.refused() - before == 100
+    // From a thread of its own, as the process is: its send can wait.
+    let sender = thread::spawn({
+        let errors = Arc::clone(&errors);
+        move || {
+            for txn in 0..100 {
+                threads
+                    .send(commit(&origin, txn, &errors))
+                    .expect("the gate takes it");
+            }
+        }
     });
+    // 40 with their descriptors, and the one in hand, at which the gate stops.
+    wait_until("the gate to stop", || record.refused() - before >= 41);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(record.refused() - before, 41);
     assert_eq!(record.answers().descriptors(), 88);
 
     drop(release);
-    wait_until("the owed answers to be written", || {
-        record.answers().descriptors() == 48 && errors.load(Ordering::SeqCst) == 40
+    wait_until("every commit to be answered", || {
+        record.answers().descriptors() == 48 && errors.load(Ordering::SeqCst) == 100
     });
-    // The others were dropped: nothing more comes.
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(errors.load(Ordering::SeqCst), 40);
+    sender.join().expect("every commit was sent");
     drop(held);
 }
 

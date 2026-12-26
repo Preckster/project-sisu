@@ -30,9 +30,12 @@ impl App {
                 // What was asked of the old document is gone with it (rules PQ9 and PG6).
                 self.new_document = true;
             }
-            self.blocked_days
-                .borrow_mut()
-                .see(&seen, blocked_days::today());
+            // A private window adds nothing to the count (rule PV2).
+            if !self.kind.is_private() {
+                self.blocked_days
+                    .borrow_mut()
+                    .see(&seen, blocked_days::today());
+            }
             self.site.see(seen);
         }
         self.blocked_days.borrow_mut().save_soon();

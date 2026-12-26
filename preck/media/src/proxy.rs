@@ -247,12 +247,14 @@ impl Connection {
             Event::MetadataUpdated(metadata) => {
                 let mut local = proxy.local();
                 local.duration = metadata.duration;
-                // The element asks at once what it can seek in, and a short clip ends before
-                // the first `Buffered` message (issue #1270). This is what the player answers.
-                if metadata.is_seekable &&
-                    let Some(duration) = metadata.duration
-                {
-                    local.seekable = vec![(0., duration.as_secs_f64())];
+                // The ranges come only with the next `Buffered`. A page may seek as soon as it
+                // has the metadata (issue #1488), and a short clip ends before that message
+                // (issue #1270). The GStreamer player's own rule.
+                if metadata.is_seekable {
+                    let end = metadata
+                        .duration
+                        .map_or(f64::INFINITY, |duration| duration.as_secs_f64());
+                    local.seekable = vec![(0.0, end)];
                 }
                 drop(local);
                 PlayerEvent::MetadataUpdated(metadata)

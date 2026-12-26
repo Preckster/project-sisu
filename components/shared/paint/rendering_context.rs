@@ -4,7 +4,7 @@
 
 #![deny(unsafe_code)]
 
-use std::cell::{Cell, RefCell, RefMut};
+use std::cell::{Cell, OnceCell, RefCell, RefMut};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -107,6 +107,11 @@ pub trait RenderingContext {
     /// taken from the context before ([`Self::gleam_gl_api`], textures) is of no use then.
     fn renew(&self) -> Result<(), Error> {
         Err(Error::UnsupportedOnThisPlatform)
+    }
+    /// Whether WebGL is on devices that [`Self::renew`] does not take away, so that its
+    /// contexts and pictures are still there afterwards.
+    fn webgl_outlives_renewal(&self) -> bool {
+        false
     }
     /// Whether the window has gone to another graphics adapter than the one that this
     /// context's device was chosen for, so that [`Self::renew`] would follow it.
@@ -513,19 +518,36 @@ pub struct SoftwareRenderingContext {
 /// software renderer: Direct3D does not share a surface between two adapters, so the picture
 /// goes through the processor.
 struct WebGlCopier {
-    /// On the software adapter, as WebGL is, so that it can open WebGL's surfaces.
-    reader: SurfmanRenderingContext,
+    connection: Connection,
+    /// On the software adapter, as WebGL is, so that it can open WebGL's surfaces. Made for
+    /// the first picture: a window without WebGL needs no device for it.
+    reader: OnceCell<SurfmanRenderingContext>,
     /// For each locked picture, the reader's name of it and the card's texture with the copy.
     copies: RefCell<Vec<(u32, u32)>>,
 }
 
 impl WebGlCopier {
-    fn new(connection: &Connection) -> Result<Self, Error> {
-        let adapter = connection.create_software_adapter()?;
-        Ok(WebGlCopier {
-            reader: SurfmanRenderingContext::new(connection, &adapter, None)?,
+    fn new(connection: Connection) -> Self {
+        WebGlCopier {
+            connection,
+            reader: OnceCell::new(),
             copies: RefCell::new(Vec::new()),
-        })
+        }
+    }
+
+    /// The adapter that WebGL is to take its devices from.
+    fn adapter(&self) -> Option<Adapter> {
+        self.connection.create_software_adapter().ok()
+    }
+
+    /// The reader, made now if there is none yet. Making it changes the current context.
+    fn reader(&self) -> Result<&SurfmanRenderingContext, Error> {
+        if let Some(reader) = self.reader.get() {
+            return Ok(reader);
+        }
+        let adapter = self.connection.create_software_adapter()?;
+        let reader = SurfmanRenderingContext::new(&self.connection, &adapter, None)?;
+        Ok(self.reader.get_or_init(|| reader))
     }
 
     /// Like [`SurfmanRenderingContext::create_texture`], with the texture a copy that `card`
@@ -536,13 +558,24 @@ impl WebGlCopier {
         card: &SurfmanRenderingContext,
         surface: Surface,
     ) -> Option<(SurfaceTexture, u32, UntypedSize2D<i32>)> {
-        if let Err(error) = self.reader.make_current() {
+        let reader = match self.reader() {
+            Ok(reader) => reader,
+            Err(error) => {
+                warn!("Could not read a picture of WebGL: {error:?}");
+                // surfman panics when a surface is dropped, and there is nothing that could
+                // destroy this one.
+                std::mem::forget(surface);
+                let _ = card.make_current();
+                return None;
+            },
+        };
+        if let Err(error) = reader.make_current() {
             warn!("Could not read a picture of WebGL: {error:?}");
         }
-        let (surface_texture, name, size) = self.reader.create_texture(surface)?;
+        let (surface_texture, name, size) = reader.create_texture(surface)?;
         // Making the surface texture can change which context is current.
-        let pixels = self.reader.make_current().is_ok().then(|| {
-            let gl = &self.reader.gleam_gl;
+        let pixels = reader.make_current().is_ok().then(|| {
+            let gl = &reader.gleam_gl;
             let framebuffer = gl.gen_framebuffers(1)[0];
             gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
             gl.framebuffer_texture_2d(
@@ -570,8 +603,9 @@ impl WebGlCopier {
         card: &SurfmanRenderingContext,
         surface_texture: SurfaceTexture,
     ) -> Option<Surface> {
-        let name = self
-            .reader
+        // There is no surface texture without the reader that made it.
+        let reader = self.reader.get()?;
+        let name = reader
             .device
             .borrow()
             .surface_texture_object(&surface_texture)
@@ -586,10 +620,13 @@ impl WebGlCopier {
         {
             card.gleam_gl.delete_textures(&[copy]);
         }
-        if let Err(error) = self.reader.make_current() {
+        if let Err(error) = reader.make_current() {
             warn!("Could not give back a picture of WebGL: {error:?}");
+            // surfman deletes the reader's name of the texture in whatever context is
+            // current, which would be the card's.
+            let _ = reader.make_no_context_current();
         }
-        let surface = self.reader.destroy_texture(surface_texture);
+        let surface = reader.destroy_texture(surface_texture);
         let _ = card.make_current();
         surface
     }
@@ -665,10 +702,8 @@ impl DrawnWith {
             let renderer = surfman_rendering_info.gleam_gl.get_string(gl::RENDERER);
             require_software(ON_MESA, &renderer)?;
         }
-        // Before the context of the pages is made current: making the copier changes that.
-        let webgl_copier = (cfg!(windows) && !software)
-            .then(|| WebGlCopier::new(&connection))
-            .transpose()?;
+        let webgl_copier =
+            (cfg!(windows) && !software).then(|| WebGlCopier::new(connection.clone()));
 
         let surfman_size = Size2D::new(size.width as i32, size.height as i32);
         let surface =
@@ -1017,9 +1052,15 @@ impl RenderingContext for SoftwareRenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         let drawn = self.drawn.borrow();
         match &drawn.webgl_copier {
-            Some(copier) => copier.reader.adapter(),
+            Some(copier) => copier.adapter(),
             None => drawn.surfman_rendering_info.adapter(),
         }
+    }
+
+    /// On Windows WebGL is on the software adapter, with devices of its own, whatever draws
+    /// the pages.
+    fn webgl_outlives_renewal(&self) -> bool {
+        cfg!(all(windows, feature = "no-wgl"))
     }
 
     fn is_device_lost(&self) -> bool {
@@ -1865,7 +1906,16 @@ mod test {
         let gl = context.gleam_gl_api();
         let bound_before = gl.gen_textures(1)[0];
         gl.bind_texture(gl::TEXTURE_2D, bound_before);
+        let has_reader = || {
+            let drawn = context.drawn.borrow();
+            drawn
+                .webgl_copier
+                .as_ref()
+                .map(|c| c.reader.get().is_some())
+        };
+        assert_eq!(has_reader(), Some(false), "made before there is a picture");
         let (surface_texture, copy, size) = context.create_texture(surface).expect("a texture");
+        assert_eq!(has_reader(), Some(true));
         assert_eq!((size.width, size.height), (4, 2));
         assert_eq!(
             context

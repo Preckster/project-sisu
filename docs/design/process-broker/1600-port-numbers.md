@@ -23,9 +23,10 @@ A service worker sends through the channel of the process whose page registered 
 of a namespace that its manager's process asked for. Such a number passes for a process that has
 registered a service worker and holds the site of the manager's origin.
 
-**Not covered here:** the ports that a message names and that the sender did not just make (who may
-complete a transfer, send a port on, send into it, entangle or disentangle it). How a transfer ends
-is [held to the router that was sent the messages](1600-port-returns.md).
+**Not covered here:** the ports that a message names and that the sender did not just make. Who
+may send one on, take it or pass it on is [check 65](1600-port-holders.md), and how a transfer ends
+is [held to the router that was sent the messages](1600-port-returns.md). Who may send into a port,
+entangle or disentangle it is not held yet.
 
 Code: `constellation::its_own_port_numbers`, `ProcessRecord::note_namespace`. Tests:
 `preck/broker/tests/port_numbers.rs` (the rule), and

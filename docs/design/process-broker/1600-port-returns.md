@@ -17,7 +17,7 @@ the messages that are not held yet (below) can change a port's record, so that a
 answer is refused through nothing that it did. It is to count towards that once they are held. An answer about a port that no longer exists is ignored, not counted.
 A global always names the router that the messages came to, also when it manages no port any more.
 
-**Not covered here:** who may ask to take a port (`CompleteMessagePortTransfer`), and the other
+**Not covered here:** who may ask to take a port ([check 65](1600-port-holders.md)), and the other
 messages that name a port.
 
 Code: `components/constellation/port_transfer.rs`. Tests: its unit tests (the rule, and that a

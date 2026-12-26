@@ -111,6 +111,7 @@ pub mod check_stop;
 pub mod check_tabs;
 pub mod check_typing;
 pub mod cli;
+pub mod close_question;
 pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
@@ -145,6 +146,8 @@ pub mod menu;
 pub mod motion;
 pub mod notice;
 pub mod notification;
+#[cfg(feature = "window")]
+pub mod one_screen;
 pub mod pace;
 pub mod page;
 pub mod page_tree;
@@ -152,6 +155,7 @@ pub mod panel;
 pub mod panics;
 pub mod permission;
 pub mod picture_slots;
+pub mod private_parts;
 pub mod report_page;
 pub mod resting;
 pub mod scroll;
@@ -181,6 +185,7 @@ pub mod tab_row;
 pub mod title_bar;
 pub mod toolbar;
 pub mod version;
+pub mod window_kind;
 pub mod zoom;
 
 #[cfg(feature = "window")]
