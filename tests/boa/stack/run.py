@@ -14,13 +14,16 @@ a stack that is too small one of them ends the process of the page.
 """
 
 import http.server
+import os
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 
-TIMEOUT = 600
+TIMEOUT = 300
+# The end of a content process is told in a warning of the constellation, which is not in the log by default.
+LOG = "error,servo_constellation=warn"
 
 PAGE = b"""<!doctype html>
 <title>Stack</title>
@@ -83,6 +86,7 @@ def main() -> int:
             [sys.argv[1], "--headless", *sys.argv[2:], f"http://127.0.0.1:{server.server_port}/"],
             stdout=log,
             stderr=subprocess.STDOUT,
+            env={**os.environ, "RUST_LOG": LOG},
         )
         problem = ""
         deadline = time.monotonic() + TIMEOUT
@@ -90,7 +94,7 @@ def main() -> int:
             while not problem and "done" not in SAID:
                 log.seek(0)
                 # A content process that ends does not end the program.
-                if b"content process ended unexpectedly" in log.read():
+                if b"content process of this page ended unexpectedly" in log.read():
                     problem = "the content process ended"
                 elif any(said.startswith("error-") for said in SAID):
                     problem = "the page failed"
