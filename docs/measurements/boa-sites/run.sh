@@ -13,23 +13,25 @@
 #
 # OUT_DIR holds pages and names of other people's sites: keep it out of the repository and of public logs.
 
-set -euo pipefail
+set -o errexit
+set -o nounset
+set -o pipefail
 
 out=$(realpath -m "${1:?usage: run.sh OUT_DIR [options of visit.py]}")
 shift
-mkdir -p "$out/bin"
+mkdir -p "${out}/bin"
 
 ./mach build --release --locked
-cp target/release/servoshell "$out/bin/servoshell-sm"
+cp target/release/servoshell "${out}/bin/servoshell-sm"
 # After servoshell: `mach build` ends with an error while there is no servoshell to be found.
 ./mach build --release --locked -p preck-headless
-cp target/release/preck-headless "$out/bin/preck-headless"
+cp target/release/preck-headless "${out}/bin/preck-headless"
 ./mach build --release --locked --features boa
-cp target/release/servoshell "$out/bin/servoshell-boa"
+cp target/release/servoshell "${out}/bin/servoshell-boa"
 
-export PRECK_HEADLESS="$out/bin/preck-headless"
-export SERVOSHELL_SM="$out/bin/servoshell-sm"
-export SERVOSHELL_BOA="$out/bin/servoshell-boa"
+export PRECK_HEADLESS="${out}/bin/preck-headless"
+export SERVOSHELL_SM="${out}/bin/servoshell-sm"
+export SERVOSHELL_BOA="${out}/bin/servoshell-boa"
 here=$(dirname "$0")
-python3 "$here/visit.py" "$out/sites" "$@"
-python3 "$here/visit.py" "$out/sites" --report > "$out/report.tsv"
+python3 "${here}/visit.py" "${out}/sites" "$@"
+python3 "${here}/visit.py" "${out}/sites" --report > "${out}/report.tsv"

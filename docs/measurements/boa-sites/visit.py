@@ -207,18 +207,26 @@ def site(out: Path, position: int, url: str, rounds: int) -> str:
     return f"{position}: " + ", ".join(said)
 
 
-def messages(log: Path) -> set[str]:
-    """The console messages and the errors of the engine in a log, without what differs between visits."""
-    found = set()
+def messages(log: Path) -> dict[str, bool]:
+    """The console messages and the errors of the engine in a log, without what differs between visits,
+    each with whether it is an error.
+
+    servoshell prints a console message and then logs it too: the two are one message here.
+    """
+    found: dict[str, bool] = {}
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         if line.startswith("[") or line.startswith("preck-"):
             if " ERROR " not in line and "panicked" not in line:
                 continue
-            line = re.sub(r"^\[[^\]]*?(ERROR|WARN) ", r"\1 [", line)
+        line = re.sub(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z ", "", line)
+        line, copy = re.subn(r"^\[ERROR servoshell::desktop::headless_window\] ", "", line)
+        line = re.sub(r"^\[[^\]]*?(ERROR|WARN) ", r"\1 [", line)
         line = re.sub(r"(https?|blob|data|wss?):[^ )\"']+", "<url>", line)
         line = re.sub(r"0x[0-9a-f]+|\b[0-9]+\b", "N", line)  # keeps a milestone's name, such as 6d
-        if line.strip():
-            found.add(line.strip()[:240])
+        line = line.strip()
+        if line:
+            key = line[:240]
+            found[key] = found.get(key, False) or bool(copy) or line.startswith(("Error at", "ERROR"))
     return found
 
 
@@ -228,10 +236,13 @@ def report(out: Path) -> None:
     only: dict[str, set[int]] = {}
     for folder in sorted(path for path in out.iterdir() if path.name.isdigit()):
         position = int(folder.name)
-        said: dict[str, set[str]] = {}
+        said: dict[str, dict[str, bool]] = {}
         for engine in ENGINES:
             visits = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob(f"{engine}-?.json"))]
-            said[engine] = set().union(*(messages(path) for path in folder.glob(f"{engine}-?.log")), set())
+            said[engine] = {}
+            for log in folder.glob(f"{engine}-?.log"):
+                for message, error in messages(log).items():
+                    said[engine][message] = said[engine].get(message, False) or error
             logs = [path.with_suffix(".log") for path in sorted(folder.glob(f"{engine}-?.json"))]
             crashed = [p.exists() and bool(CRASH.search(p.read_text(encoding="utf-8", errors="replace"))) for p in logs]
             values = []
@@ -242,12 +253,12 @@ def report(out: Path) -> None:
                 values.append("-" if middle > LIMIT else f"{middle:.1f}")
             first = visits[0] if visits else {}
             figures = first.get("figures") or {}
-            errors = sum(line.startswith(("Error at", "ERROR")) for line in said[engine])
+            errors = sum(said[engine].values())
             dead = sum(not v.get("alive", False) for v in visits)
             values += [figures.get("text", "-"), figures.get("elements", "-"), errors]
             values += [first.get("linkWorked", "-"), dead, sum(crashed)]
             print("\t".join(str(value) for value in (position, engine, *values)))
-        for message in said["boa"] - said["sm"]:
+        for message in said["boa"].keys() - said["sm"].keys():
             only.setdefault(message, set()).add(position)
     print("\nMessages that only the Boa build had, with the positions:\n")
     for message, where in sorted(only.items(), key=lambda item: (-len(item[1]), item[0])):
