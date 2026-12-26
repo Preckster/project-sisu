@@ -22,8 +22,7 @@ use servo_config::opts;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 use crate::{
-    CONTENT_PROCESS_LIST_VARIABLE, comes_true, content_processes, kill, spin_for_at_most,
-    wait_for_title,
+    CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_most, wait_for_title,
 };
 
 tests![test_what_an_ended_process_kept_in_the_file_manager_is_given_back];
@@ -87,12 +86,14 @@ fn test_what_an_ended_process_kept_in_the_file_manager_is_given_back() {
          window.held = new Request(window.lone); window.lone",
     );
     let shared = text(&tab_a, "URL.createObjectURL(new Blob(['shared']))");
-    // Two requests in B: one to read with, and one that B holds until it ends.
+    // B opens two requests for it, and each takes a token: one to read with later, and one
+    // that B holds until it ends. (`XMLHttpRequest.open` keeps its claim on the blob;
+    // `fetch` of a `Request` resolves the address again, which is revoked by then.)
     text(
         &tab_b,
         &format!(
-            "window.held = new Request('{shared}'); window.kept = new Request('{shared}'); \
-             window.held.url"
+            "window.later = new XMLHttpRequest(); window.later.open('GET', '{shared}', false); \
+             window.held = new Request('{shared}'); window.held.url"
         ),
     );
     let (lone, shared) = (file_of(&lone), file_of(&shared));
@@ -111,13 +112,10 @@ fn test_what_an_ended_process_kept_in_the_file_manager_is_given_back() {
         "the blob of the ended process is still there"
     );
     assert!(has_entry_for_testing(&shared));
-    assert!(comes_true(
-        &servo_test,
-        &tab_b,
-        "window.got === undefined && (window.got = '', \
-         fetch(window.held).then(answer => answer.text()).then(text => window.got = text)), \
-         window.got === 'shared'"
-    ));
+    assert_eq!(
+        text(&tab_b, "window.later.send(); window.later.responseText"),
+        "shared"
+    );
 
     // And what B held goes with B.
     kill(process_b);

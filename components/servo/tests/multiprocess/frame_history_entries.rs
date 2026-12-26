@@ -9,7 +9,7 @@
 //! Only the initial `about:blank` is replaced (issue #1719).
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
@@ -21,7 +21,7 @@ use servo::{Preferences, WebViewBuilder};
 use servo_config::opts;
 
 use crate::common::{ServoTest, WebViewDelegateImpl};
-use crate::spin_for_at_most;
+use crate::{FIRST_PAGE_LIMIT, spin_for_at_most};
 
 tests![
     test_a_sandboxed_frame_keeps_its_srcdoc_entries_in_one_process,
@@ -107,7 +107,7 @@ fn a_frame_keeps_its_entries(multiprocess: bool, given: Given) {
     // One limit for all the waits: `nextest` ends a test after 20 seconds, without its message.
     let start = Instant::now();
     let wait_for = |wanted: &str| {
-        let left = Duration::from_secs(15).saturating_sub(start.elapsed());
+        let left = FIRST_PAGE_LIMIT.saturating_sub(start.elapsed());
         spin_for_at_most(&servo_test, left, || {
             webview.page_title().as_deref() != Some(wanted)
         });

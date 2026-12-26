@@ -22,7 +22,7 @@ use servo::{JSValue, LoadStatus, WebView, WebViewBuilder};
 use servo_config::opts;
 
 use crate::common::{ServoTest, evaluate_javascript};
-use crate::spin_for_at_most;
+use crate::{first_page_seen, page_limit, spin_for_at_most};
 
 tests![
     test_whole_history_state_in_one_process,
@@ -500,9 +500,10 @@ fn test_whole_history_state(
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
             .url(address)
             .build();
-        spin_for_at_most(&servo_test, Duration::from_secs(15), || {
+        spin_for_at_most(&servo_test, page_limit(Duration::from_secs(15)), || {
             webview.load_status() != LoadStatus::Complete
         });
+        first_page_seen();
         let case = Case {
             servo_test: &servo_test,
             webview,
@@ -655,9 +656,10 @@ fn test_no_state_across_sandboxing(multiprocess: bool) {
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
             .url(address)
             .build();
-        spin_for_at_most(&servo_test, Duration::from_secs(15), || {
+        spin_for_at_most(&servo_test, page_limit(Duration::from_secs(15)), || {
             webview.load_status() != LoadStatus::Complete
         });
+        first_page_seen();
         let case = Case {
             servo_test: &servo_test,
             webview,

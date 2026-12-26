@@ -30,7 +30,10 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
-use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_most};
+use crate::{
+    CONTENT_PROCESS_LIST_VARIABLE, FIRST_PAGE_LIMIT, content_processes, first_page_seen, kill,
+    page_limit, spin_for_at_most,
+};
 
 tests![
     test_a_typed_address_over_a_crashed_page_cuts_its_ties,
@@ -112,7 +115,7 @@ impl Test {
             builder.opts(opts)
         });
         // `nextest` ends a test after 20 seconds, without its message.
-        servo_test.set_deadline(Duration::from_secs(16));
+        servo_test.set_deadline(FIRST_PAGE_LIMIT + Duration::from_secs(4));
         let server = Arc::new(ServerState::default());
         let state = server.clone();
         let (http, url) = make_server(
@@ -183,21 +186,24 @@ impl Test {
     }
 
     fn until(&self, what: &str, done: impl Fn() -> bool) {
-        let timed_out = spin_for_at_most(&self.servo_test, Duration::from_secs(10), || !done());
+        let timed_out = spin_for_at_most(
+            &self.servo_test,
+            page_limit(Duration::from_secs(10)),
+            || !done(),
+        );
         assert!(!timed_out, "gave up waiting for {what}");
     }
 
     fn comes_true(&self, webview: &WebView, script: &str) {
         let start = Instant::now();
+        let limit = page_limit(Duration::from_secs(10));
         while evaluate_javascript(&self.servo_test, webview.clone(), script) !=
             Ok(JSValue::Boolean(true))
         {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "never true: {script}"
-            );
+            assert!(start.elapsed() < limit, "never true: {script}");
             spin_for_at_most(&self.servo_test, Duration::from_millis(50), || true);
         }
+        first_page_seen();
     }
 
     fn shows(&self, webview: &WebView, host: &str, path: &str) {

@@ -110,6 +110,8 @@ use crate::{
 mod address;
 mod autoscroll;
 mod bookmarks_page;
+#[cfg(test)]
+mod card_tests;
 mod chrome;
 mod command;
 mod downloads;
@@ -124,6 +126,7 @@ mod location;
 mod menu;
 mod motion;
 mod notices;
+mod open_tabs;
 mod page_area;
 mod page_input;
 mod permissions;
@@ -850,6 +853,12 @@ struct App {
     /// Once the engine draws no more: the tabs that were kept for the next start, and whether
     /// the window may say that they come back (issue #1032).
     after_restart: Option<(SavedTabs, bool)>,
+    /// The id that this window's tabs are known by among those of the program's windows
+    /// (`app/open_tabs.rs`).
+    row: u64,
+    /// The tabs of the other windows of last time, which the start still has to open, and whether
+    /// their pages wait until they are gone to (`app/windows.rs`).
+    more_windows: Vec<(SavedTabs, bool)>,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
@@ -876,6 +885,9 @@ struct App {
     /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
     /// panel over the page until the next key.
     kept_said: Option<String>,
+    /// That the processor draws the pages now, since a lost graphics card (issue #1416): said
+    /// in the panel over the page until the next key.
+    card_said: Option<&'static str>,
     /// Whether the window has the keyboard. A tab of a window without it is behind, for what a
     /// page asks (rules WN4 and PG4).
     focused: bool,
@@ -1267,6 +1279,7 @@ impl App {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
                 self.kept_said = None;
+                self.card_said = None;
                 self.tabs_said = None;
                 self.key(shortcut)
             },

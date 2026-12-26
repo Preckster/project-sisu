@@ -28,9 +28,10 @@ use crossbeam_channel::{Receiver, bounded};
 use net_traits::CoreResourceMsg;
 use net_traits::blob_url_store::BlobUrlTransferGuard;
 use preck_media::MediaProcessRequest;
+use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use profile_traits::mem;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, AnswerJob, GenericSender};
+use servo_base::generic_channel::{self, AnswerJob, GenericCallback, GenericSender};
 use servo_canvas_traits::canvas::{CanvasCommand, CanvasMsg};
 use servo_canvas_traits::webgl::WebGLMsg;
 use webxr_api::RegistryMsg;
@@ -38,7 +39,6 @@ use webxr_api::RegistryMsg;
 use crate::answers::PROCESS_HAS_ENDED;
 use crate::budget::HeldDescriptors;
 use crate::record::ProcessRecord;
-use crate::storage::INDEXED_DB;
 
 /// Whether `message`, once its rule has passed it, has to reach its target even from a process
 /// that has broken the rules since (#1334): the rule has taken something off the record, so the
@@ -156,10 +156,71 @@ where
 /// What a gate does with a message that a sender in it turned away (the process already has as
 /// many senders that the first process answers into as it may, F31): the answer that the process
 /// is owed for it, or `None` if nobody waits (the channel of the process closes when the message
-/// is dropped). The answer is written by the thread that serves the process's answers, never by
-/// the gate's own thread. With the job comes what it holds, in bytes, which the queue of answers
-/// counts it as.
-pub type TurnedAway<T> = fn(T, &str) -> Option<(AnswerJob, usize)>;
+/// is dropped). See [`Owed`].
+pub type TurnedAway<T> = fn(T, &str) -> Option<Owed>;
+
+/// **What waits for a message that was turned away** (#1628, #1731), for every gate that answers
+/// one: the one sender that the answer is written into, and the answer. The rest of the message
+/// is dropped before this is made. The queue of answers counts it as the size of what is written,
+/// and the gate takes the sender's descriptor from the budget ([`gate_direct_inner`]). The
+/// answer is written by the thread that serves the process's answers, never by the gate's own.
+pub struct Owed {
+    job: AnswerJob,
+    bytes: usize,
+}
+
+impl Owed {
+    /// `answers`, to be written into `sender`, one after the other.
+    pub(crate) fn new<S, T, const N: usize>(sender: S, answers: [T; N]) -> Owed
+    where
+        S: SendAnswer<T> + Send + 'static,
+        T: Serialize + Send + 'static,
+    {
+        let bytes = answers.iter().map(generic_channel::answer_size).sum();
+        let job = Box::new(move || {
+            for answer in answers {
+                sender.send_answer(answer);
+            }
+        });
+        Owed { job, bytes }
+    }
+
+    /// Write it here and now: for a message that a rule refuses, whose sender is one that was
+    /// admitted, so that the send does not wait for the process.
+    pub(crate) fn write(self) {
+        (self.job)()
+    }
+}
+
+/// The kinds of sender that a message answered by a gate carries. A send that fails has nobody
+/// left to tell.
+pub(crate) trait SendAnswer<T> {
+    fn send_answer(&self, answer: T);
+}
+
+impl<T: Serialize + Send + 'static> SendAnswer<T> for GenericSender<T> {
+    fn send_answer(&self, answer: T) {
+        let _ = self.send(answer);
+    }
+}
+
+impl<T> SendAnswer<T> for GenericCallback<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    fn send_answer(&self, answer: T) {
+        let _ = self.send(answer);
+    }
+}
+
+impl<T> SendAnswer<T> for ProfileCallback<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    fn send_answer(&self, answer: T) {
+        let _ = self.send(answer);
+    }
+}
 
 /// [`gate`], and a message that a sender in it turns away is answered with `turned_away` (a fetch
 /// gets a network error). See [`TurnedAway`].
@@ -346,8 +407,8 @@ pub(crate) fn failed<T: Serialize>(record: &ProcessRecord, why: String) -> Gener
     GenericSender::dead()
 }
 
-/// How many answers to IndexedDB messages that were turned away may wait to be written (#1628).
-/// The gate reads no further until the process takes them. This limit is for this gate only.
+/// How many answers to messages that were turned away may wait to be written, for each gate
+/// (#1628). The gate reads no further until the process takes them.
 const MOST_OWED_ANSWERS: usize = 256;
 
 /// What such an answer holds open in the first process: the one sender that it is written into.
@@ -355,7 +416,7 @@ const DESCRIPTORS_OF_AN_OWED_ANSWER: usize = 1;
 
 /// The place of an owed answer and its descriptor in the budget, given back when the answer's
 /// job has run, or is dropped without running.
-struct Place(Receiver<()>, #[expect(dead_code)] HeldDescriptors);
+struct Place(Receiver<()>, #[expect(dead_code)] Option<HeldDescriptors>);
 
 impl Drop for Place {
     fn drop(&mut self) {
@@ -387,11 +448,8 @@ where
     })?;
     let record = Arc::clone(record);
     let answers = record.answers().channel(channel);
-    // A place for each answer that is owed for a message turned away and not written yet. Its
-    // job holds the sender that the process wrote, and so a descriptor of the first process,
-    // which is taken from the budget.
+    // A place for each answer that is owed for a message turned away and not written yet.
     let (owe, written) = bounded::<()>(MOST_OWED_ANSWERS);
-    let owes_boundedly = channel == INDEXED_DB;
     thread::Builder::new()
         .name(format!("Gate:{channel}"))
         .spawn(move || {
@@ -431,29 +489,40 @@ where
                             // Read whole, so every descriptor of it is held by `message`. Refused
                             // whole: nothing of it is passed on, and what is owed for it is
                             // written by the process's writer.
-                            let owed = turned_away
-                                .and_then(|answer| answer(message, &why))
-                                .and_then(|(job, bytes)| {
-                                    if !owes_boundedly {
-                                        return Some((job, bytes));
-                                    }
-                                    // No descriptor left in the process's share: the job is
-                                    // dropped, and the sender in it with it.
+                            let mut wait_for = None;
+                            let owed = turned_away.and_then(|answer| answer(message, &why)).map(
+                                |Owed { job, bytes }| {
+                                    // The job holds a sender that the process wrote, and so a
+                                    // descriptor of the first process.
                                     let held = record
                                         .answers()
                                         .hold_descriptors(DESCRIPTORS_OF_AN_OWED_ANSWER)
-                                        .ok()?;
+                                        .ok();
+                                    let (answered, gone) = bounded::<()>(0);
+                                    // No descriptor left in the process's share: this one is
+                                    // the descriptor of the message in hand, which the
+                                    // budget's reserve allows for. So the gate reads no
+                                    // further until it is written.
+                                    if held.is_none() {
+                                        wait_for = Some(gone);
+                                    }
                                     // Waits while the process has not taken the ones before:
                                     // only this process's gate.
                                     let _ = owe.send(());
                                     let place = Place(written.clone(), held);
                                     let job: AnswerJob = Box::new(move || {
-                                        let _place = place;
+                                        let (_place, _answered) = (place, answered);
                                         job();
                                     });
-                                    Some((job, bytes))
-                                });
+                                    (job, bytes)
+                                },
+                            );
                             answers.refuse_whole(&record, "(turned away)", &why, owed);
+                            // Nothing is sent on it: it closes when the job has run, or has
+                            // been dropped.
+                            if let Some(gone) = wait_for {
+                                let _ = gone.recv();
+                            }
                             continue;
                         },
                         (received, _) => received,

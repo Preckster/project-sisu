@@ -26,8 +26,10 @@ pub mod display_list;
 pub mod rendering_context;
 pub mod scene_work;
 pub mod viewport_description;
+mod window_adapter;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bitflags::bitflags;
 use display_list::{DisplayListDepth, PaintDisplayListInfo};
@@ -36,8 +38,8 @@ use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, RouterGroup,
-    SendError,
+    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, ReceiveResult,
+    RouterGroup, SendError, TryReceiveError,
 };
 pub use webrender_api::ExternalImageSource;
 use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
@@ -112,7 +114,7 @@ pub enum PaintMessage {
     /// WebRender has produced a new frame. This message informs `Paint` that
     /// the frame is ready. It contains a bool to indicate if it needs to composite, the
     /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-    /// The last is the number of the painter's WebRender instance, one higher at each renewal.
+    /// The last is the number of the painter's WebRender instance. No two have the same.
     NewWebRenderFrameReady(PainterId, DocumentId, bool, u32),
     /// Script or the Constellation is notifying the renderer that a Pipeline has finished
     /// shutting down. The renderer will not discard the Pipeline until both report that
@@ -162,8 +164,8 @@ pub enum PaintMessage {
         display_list_descriptor: BuiltDisplayListDescriptor,
         /// A [`GenericReceiver`] used to send the [`PaintDisplayListInfo`].
         display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
-        /// A [`GenericReceiver`] used to send the serialized  version of `DisplayListPayload.
-        display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
+        /// Used to send the serialized  version of `DisplayListPayload.
+        display_list_data_receiver: DisplayListDataReceiver,
     },
     /// A [`PaintMessage::SendDisplayList`] with its data in the place of the channels: what the
     /// first process makes of one that a content process sent, once it has read the data, so
@@ -263,11 +265,121 @@ pub struct CompositionPipeline {
 #[derive(Serialize, Deserialize)]
 pub struct SerializableDisplayListPayload {
     /// Serde encoded bytes of the display list' `DisplayItems` and their supporting data.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "items_bytes")]
     pub items_data: Vec<u8>,
 
     #[serde(with = "serde_bytes")]
     pub spatial_tree: Vec<u8>,
+}
+
+/// The receiving end of the data of a display list.
+///
+/// The data of a long list is in shared memory. On Windows the handle of that memory is in the
+/// first process from the moment the data is sent, and if the message is never read it stays
+/// there until the sender ends. So a receiver that is dropped takes a message that has arrived and
+/// closes what it brought, without copying the shared memory and without waiting for more.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DisplayListDataReceiver(Option<GenericReceiver<SerializableDisplayListPayload>>);
+
+impl From<GenericReceiver<SerializableDisplayListPayload>> for DisplayListDataReceiver {
+    fn from(receiver: GenericReceiver<SerializableDisplayListPayload>) -> Self {
+        Self(Some(receiver))
+    }
+}
+
+impl DisplayListDataReceiver {
+    fn receiver(&self) -> &GenericReceiver<SerializableDisplayListPayload> {
+        self.0.as_ref().expect("only taken when it is dropped")
+    }
+
+    /// As [`GenericReceiver::recv`].
+    pub fn recv(&self) -> ReceiveResult<SerializableDisplayListPayload> {
+        self.receiver().recv()
+    }
+
+    /// As [`GenericReceiver::try_recv_timeout`].
+    pub fn try_recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<SerializableDisplayListPayload, TryReceiveError> {
+        self.receiver().try_recv_timeout(timeout)
+    }
+
+    /// Drop the receiver, but on Windows wait up to `wait` for the data first: a list that is
+    /// not wanted may be given up while its sender is about to write the data.
+    pub fn discard_within(mut self, wait: Duration) {
+        #[cfg(windows)]
+        if let Some(receiver) = self.0.take().and_then(GenericReceiver::into_ipc) {
+            // As `()`, nothing of the message is read, and its shared memory is closed with it.
+            let _ = receiver.to_opaque().to::<()>().try_recv_timeout(wait);
+        }
+        #[cfg(not(windows))]
+        let _ = (&mut self, wait);
+    }
+}
+
+/// Elsewhere the system closes what is in a message that is never read.
+#[cfg(windows)]
+impl Drop for DisplayListDataReceiver {
+    fn drop(&mut self) {
+        if let Some(receiver) = self.0.take().and_then(GenericReceiver::into_ipc) {
+            // Never waits for the sender: the gate drops lists on the thread that all processes
+            // share. `try_recv` would wait for the rest of a message that has begun.
+            receiver.discard();
+        }
+    }
+}
+
+/// Above this many bytes, the items of a display list go to another process in shared memory.
+const ITEMS_IN_SHARED_MEMORY_ABOVE: usize = 64 * 1024;
+
+/// The most bytes of items that are taken from shared memory. The receiver copies them, and a
+/// sender can name a large region without having written it. The lists of the very long page of
+/// issue #1285 have 8.1 MB.
+pub const MOST_SHARED_ITEMS_BYTES: usize = 256 * 1024 * 1024;
+
+/// How the items of a display list are written for another process. A very long page has megabytes
+/// of them, several times for each letter that is typed, and copying those through the channel is
+/// slow ([#1285](https://github.com/preck-dev/project-sisu/issues/1285)). The receiver copies
+/// them out of the shared memory before it reads them: the sender can still write into it.
+mod items_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use servo_base::generic_channel::GenericSharedMemory;
+
+    #[derive(Serialize)]
+    enum Written<'a> {
+        Inline(#[serde(with = "serde_bytes")] &'a [u8]),
+        Shared(GenericSharedMemory),
+    }
+
+    #[derive(Deserialize)]
+    enum Read {
+        Inline(#[serde(with = "serde_bytes")] Vec<u8>),
+        Shared(GenericSharedMemory),
+    }
+
+    pub(super) fn serialize<S: Serializer>(items: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        if items.len() > super::ITEMS_IN_SHARED_MEMORY_ABOVE {
+            Written::Shared(GenericSharedMemory::from_bytes(items))
+        } else {
+            Written::Inline(items)
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        Ok(match Read::deserialize(deserializer)? {
+            Read::Inline(items) => items,
+            Read::Shared(items) if items.len() <= super::MOST_SHARED_ITEMS_BYTES => items.to_vec(),
+            Read::Shared(_) => {
+                return Err(serde::de::Error::custom(
+                    "a display list has too many bytes of items",
+                ));
+            },
+        })
+    }
 }
 
 /// The most image keys that a pipeline gets for one request because images wait for them.
@@ -510,7 +622,7 @@ impl CrossProcessPaintApi {
             webview_id,
             display_list_descriptor,
             display_list_info_receiver,
-            display_list_data_receiver,
+            display_list_data_receiver: display_list_data_receiver.into(),
         }) {
             warn!("Error sending display list: {}", e);
         }
@@ -917,7 +1029,7 @@ pub fn check_image_descriptor(
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 /// Serializable image updates that must be performed by WebRender.
 pub enum ImageUpdate {
     /// Register a new image.
@@ -989,7 +1101,7 @@ impl Debug for ImageUpdate {
 /// Between processes every [`GenericSharedMemory`] takes a file descriptor, and the receiving
 /// process holds it until the message is handled. A message cannot have more than 64 of them,
 /// and a process often not more than 1024, so many small images must not take one each.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ImageBundle {
     /// The images with the number of their bytes, in the order in which these are in `bytes`.
     images: Vec<(ImageKey, ImageDescriptor, usize)>,
@@ -1026,7 +1138,7 @@ impl ImageBundle {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 /// Serialized `ImageData`.
 pub enum SerializableImageData {
     /// A simple series of bytes, provided by the embedding and owned by WebRender.

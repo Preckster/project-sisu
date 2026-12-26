@@ -47,6 +47,8 @@ fn first_run_is_due(options: &Options) -> bool {
 /// it has ended with a mode, this program writes nothing, starts no engine and sends nothing
 /// (rule FR2).
 fn show_first_run() -> std::io::Result<std::process::ExitStatus> {
+    // A screen that is open already is another program's, and this start asks it to the front.
+    preck_shell::first_run_window::allow_the_next_window_to_the_front();
     std::process::Command::new(std::env::current_exe()?)
         .args(std::env::args_os().skip(1))
         .arg(first_run::SCREEN_OPTION)
@@ -146,7 +148,8 @@ fn run() -> ExitCode {
         match show_first_run() {
             Ok(status) => match status.code().and_then(first_run::mode_of_exit) {
                 Some(mode) => finished = Some(mode),
-                // The person quit: an address that was given is dropped (rule FN10).
+                // The person quit: an address that was given is dropped (rule FN10). Or the
+                // screen is another start's, which was asked to the front (rule FR12).
                 None if status.success() => return ExitCode::SUCCESS,
                 None => {
                     eprintln!("preck-shell: the first-run screen ended with {status}");
@@ -173,6 +176,7 @@ fn run() -> ExitCode {
         });
     if on_the_card {
         preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+        drawing::draw_pages_beside_the_window();
     }
     if options.share_picture {
         preck_shell::engine::share_the_picture();
@@ -305,6 +309,10 @@ fn run() -> ExitCode {
         preck_shell::panics::card_is_lost_on_purpose();
         iced_wgpu::loss::lose_after(2);
     }
+    let lose_pages_card = lose_card && options.card_for_pages;
+    if lose_pages_card {
+        preck_shell::engine::lose_pages_card();
+    }
 
     limit::step("starting the window");
     if let Err(error) = preck_shell::app::run(options) {
@@ -315,6 +323,10 @@ fn run() -> ExitCode {
     let code = preck_shell::app::exit_code() as u8;
     if lose_card && code == 0 && !iced_wgpu::loss::recovered() {
         eprintln!("preck-shell: no frame was shown after the graphics card was lost");
+        return ExitCode::from(1);
+    }
+    if lose_pages_card && code == 0 && !preck_shell::engine::pages_card_replaced() {
+        eprintln!("preck-shell: no page was drawn after its graphics device was lost");
         return ExitCode::from(1);
     }
     ExitCode::from(code)

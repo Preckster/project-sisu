@@ -356,8 +356,7 @@ impl HTMLMediaElement {
             self.in_error_state() ||
             self.ready_state.get() < ReadyState::HaveCurrentData ||
             self.eligible_for_autoplay() ||
-            !self.pending_play_promises.borrow().is_empty() ||
-            !self.duration.get().is_finite()
+            !self.pending_play_promises.borrow().is_empty()
         {
             return false;
         }
@@ -367,8 +366,10 @@ impl HTMLMediaElement {
         {
             return false;
         }
-        // Without ranges the new player could not go on where the old one was.
+        // Without ranges the new player could not go on where the old one was. One that has
+        // ended need not go on: playing it again starts at the beginning (issue #1660).
         if self.current_playback_position.get() != 0. &&
+            !self.Ended() &&
             !self
                 .current_fetch_context
                 .borrow()
