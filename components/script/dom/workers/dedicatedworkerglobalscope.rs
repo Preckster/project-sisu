@@ -71,7 +71,7 @@ use crate::dom::types::DebuggerGlobalScope;
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::worker::{TrustedWorkerAddress, Worker};
 #[cfg(not(feature = "spidermonkey"))]
-use crate::dom::workerglobalscope::shut_down_worker_heap;
+use crate::dom::workerglobalscope::ShutDownWorkerHeapOnDrop;
 use crate::dom::workerglobalscope::{
     ClearJsRuntimeOnDrop, ScriptFetchContext, WorkerDevtoolsControlMsg, WorkerGlobalScope,
 };
@@ -507,6 +507,14 @@ impl DedicatedWorkerGlobalScope {
                     main_thread_worker: worker.clone(),
                 };
 
+                // On Boa the heap is freed when this body is left, also by a panic. Locals are
+                // dropped from the last to the first, so this one comes before all that hold a
+                // handle to the heap.
+                // SAFETY: it is declared before them, and nothing the closure holds besides its
+                // locals is a handle to this heap.
+                #[cfg(not(feature = "spidermonkey"))]
+                let _shut_down_heap = unsafe { ShutDownWorkerHeapOnDrop::new() };
+
                 let runtime = unsafe {
                     Runtime::new_with_parent(Some(parent), Some(event_loop_sender.clone()))
                 };
@@ -599,7 +607,7 @@ impl DedicatedWorkerGlobalScope {
                 );
                 let worker_global_scope =
                     dedicated_worker_global_scope.upcast::<WorkerGlobalScope>();
-                let clear_js_runtime = ClearJsRuntimeOnDrop(worker_global_scope);
+                let _clear_js_runtime = ClearJsRuntimeOnDrop(worker_global_scope);
 
                 #[cfg(feature = "devtools")]
                 if devtools_enabled && let Some(debugger_global) = &debugger_global {
@@ -672,20 +680,6 @@ impl DedicatedWorkerGlobalScope {
                         event_loop_sender,
                         CommonScriptMsg::CollectReports,
                     );
-                }
-
-                // The order of the end: the runtime, with the global torn down, then on Boa the
-                // roots of the global, and only then the heap.
-                drop(clear_js_runtime);
-                #[cfg(not(feature = "spidermonkey"))]
-                {
-                    drop(dedicated_worker_global_scope);
-                    #[cfg(feature = "devtools")]
-                    drop(debugger_global);
-                    // SAFETY: the worker's thread is at its end. Its runtime and the roots of
-                    // its global are dropped, and nothing that stays on the thread holds a
-                    // handle to its heap.
-                    unsafe { shut_down_worker_heap() };
                 }
             })
             .expect("Thread spawning failed")

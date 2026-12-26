@@ -19,7 +19,8 @@ threads of the program and of the processes it started (a worker's begins with "
 4. A thousand workers, half of which close themselves and half of which are terminated at once: no thread of theirs
    may be left, and each of them says that no DOM object of its heap was left (a debug build's count).
 5. A worker whose thread panics takes down its page, as a panic in the page's own script does, and nothing else:
-   the program goes on, and a page of another site still starts workers.
+   the program goes on, and a page of another site still starts workers. That worker too says that no DOM object was
+   left, although the panic came out of its running script.
 """
 
 import collections
@@ -41,8 +42,9 @@ END_LIMIT = 1.0
 LOG_LIMIT = 5.0
 BATCHES = 20
 BATCH = 50
-# The workers that end before the program is stopped: two endless ones, the thousand, and the one after the panic.
-ENDED = 2 + BATCHES * BATCH + 1
+# The workers that end before the program is stopped: two endless ones, the thousand, the one that panics and the one
+# after it.
+ENDED = 2 + BATCHES * BATCH + 1 + 1
 
 MAIN = """<!doctype html>
 <title>Workers</title>
