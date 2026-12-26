@@ -331,12 +331,29 @@ pub(crate) struct ClearJsRuntimeOnDrop<'a>(pub(crate) &'a WorkerGlobalScope);
 
 impl Drop for ClearJsRuntimeOnDrop<'_> {
     fn drop(&mut self) {
+        // First, so that the runtime is dropped also if the rest of the teardown panics.
+        let _drop_runtime = DropRuntimeOnDrop(self.0);
         // Drop worker rAF state before destroying the JS runtime.
         if let Some(dedicated) = self.0.downcast::<DedicatedWorkerGlobalScope>() {
             dedicated.clear_animation_frame_callbacks_and_unregister();
         }
+        if self.0.panics_at_the_end.get() {
+            panic!("explicit panic while a worker ends");
+        }
         self.0.upcast::<GlobalScope>().tear_down();
-        self.0.clear_js_runtime();
+        self.0.clear_before_runtime_drop();
+    }
+}
+
+/// The end of [`ClearJsRuntimeOnDrop`]. The workers of the worker are ended first: a runtime
+/// cannot be destroyed while one of theirs, which came from it, is there.
+struct DropRuntimeOnDrop<'a>(&'a WorkerGlobalScope);
+
+impl Drop for DropRuntimeOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.upcast::<GlobalScope>().end_dedicated_workers();
+        let runtime = self.0.runtime.borrow_mut().take();
+        drop(runtime);
     }
 }
 
@@ -371,6 +388,8 @@ pub(crate) struct WorkerGlobalScope {
     #[conditional_malloc_size_of]
     told_to_end: Arc<AtomicBool>,
     execution_ready: AtomicBool,
+    /// Set by `ServoTestUtils` only.
+    panics_at_the_end: Cell<bool>,
     #[ignore_malloc_size_of = "Defined in js"]
     runtime: DomRefCell<Option<Runtime>>,
     location: MutNullableDom<WorkerLocation>,
@@ -521,6 +540,7 @@ impl WorkerGlobalScope {
             closing: closing.clone(),
             told_to_end,
             execution_ready: AtomicBool::new(false),
+            panics_at_the_end: Cell::new(false),
             runtime: DomRefCell::new(Some(runtime)),
             location: Default::default(),
             navigator: Default::default(),
@@ -610,15 +630,16 @@ impl WorkerGlobalScope {
         self.insecure_requests_policy
     }
 
-    /// Clear various items when the worker event-loop shuts-down.
-    fn clear_js_runtime(&self) {
+    /// Clear various items when the worker event-loop shuts-down, before its runtime is dropped.
+    fn clear_before_runtime_drop(&self) {
         self.shared_worker_control.borrow_mut().take();
         self.upcast::<GlobalScope>()
             .remove_web_messaging_and_dedicated_workers_infra();
+    }
 
-        // Drop the runtime.
-        let runtime = self.runtime.borrow_mut().take();
-        drop(runtime);
+    /// For `ServoTestUtils`: the teardown of this worker is to panic.
+    pub(crate) fn panic_at_the_end(&self) {
+        self.panics_at_the_end.set(true);
     }
 
     pub(crate) fn set_shared_worker_control(&self, control: Arc<SharedWorkerThreadControl>) {

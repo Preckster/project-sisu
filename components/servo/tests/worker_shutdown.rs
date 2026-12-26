@@ -959,6 +959,18 @@ const PANICS: Files = &[
     ),
     ("/panics.js", "ServoTestUtils.panic()"),
     ("/nested-panics.js", "new Worker('/unfinished.js')"),
+    ("/idle.js", "onmessage = () => {}"),
+    // Panics while its own worker runs.
+    (
+        "/parent-panics.js",
+        "new Worker('/idle.js');\
+         setTimeout(() => ServoTestUtils.panicWithAnUnfinishedObject(), 200)",
+    ),
+    // Ends without a panic of its script, and panics in the teardown, its worker still there.
+    (
+        "/teardown-panics.js",
+        "new Worker('/idle.js'); ServoTestUtils.panicWhenTheWorkerEnds(); close()",
+    ),
 ];
 
 /// Runs `start` in a page, in which one worker then panics, and waits until `runtimes` says what
@@ -1012,4 +1024,36 @@ fn test_shutdown_after_a_service_worker_panicked() {
         "navigator.serviceWorker.register('/unfinished.js'); 'started'",
         "1,0",
     );
+}
+
+#[cfg(feature = "spidermonkey")]
+#[test]
+fn test_shutdown_after_a_worker_with_a_worker_panicked() {
+    a_worker_panics(8, &start("/parent-panics.js"), "2,0");
+}
+
+#[cfg(feature = "spidermonkey")]
+#[test]
+fn test_shutdown_after_the_teardown_of_a_worker_panicked() {
+    a_worker_panics(8, &start("/teardown-panics.js"), "2,0");
+}
+
+/// The page's runtime is left with the first worker's, and is not counted again for the next.
+#[cfg(feature = "spidermonkey")]
+#[test]
+fn test_shutdown_after_workers_of_one_page_panicked() {
+    let browser = Browser::with(PANICS, 20, Some(3));
+    for (worker, runtimes) in [
+        ("/unfinished.js", "2,0"),
+        ("/unfinished.js", "3,0"),
+        ("/panics.js", "3,1"),
+    ] {
+        browser.run(&browser.webview, &start(worker));
+        let expected = JSValue::String(runtimes.into());
+        browser.spin_until("the worker's runtime was not given up", || {
+            browser.run(&browser.webview, "ServoTestUtils.panickedRuntimes()") == expected
+        });
+    }
+    assert_eq!(browser.run(&browser.webview, "1 + 1"), JSValue::Number(2.));
+    browser.shut_down_after_panics(3);
 }

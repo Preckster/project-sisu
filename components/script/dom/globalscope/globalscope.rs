@@ -893,9 +893,13 @@ impl GlobalScope {
         self.remove_message_ports_router();
         self.remove_broadcast_channel_router();
 
-        // Drop each ref to a worker explicitly now,
-        // which will send a shutdown signal,
-        // and join on the worker thread.
+        self.end_dedicated_workers();
+    }
+
+    /// Drop each ref to a worker explicitly now,
+    /// which will send a shutdown signal,
+    /// and join on the worker thread.
+    pub(crate) fn end_dedicated_workers(&self) {
         self.list_auto_close_worker
             .borrow_mut()
             .drain(0..)
