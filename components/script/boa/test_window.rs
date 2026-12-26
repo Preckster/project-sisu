@@ -44,7 +44,7 @@ use embedder_traits::{
 use euclid::{Scale, Size2D};
 use fonts::SystemFontServiceProxySender;
 use js::context::JSContext;
-use js::jsval::{ObjectValue, UndefinedValue};
+use js::jsval::{BooleanValue, ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::{CompileOptionsWrapper, evaluate_script};
 use layout_api::LayoutFactory;
@@ -62,10 +62,12 @@ use script_bindings::reflector::DomObject;
 use script_traits::{InitialScriptState, NewPipelineInfo, ScriptThreadMessage, WebViewState};
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::{
-    BrowsingContextId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId,
-    PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
+    BrowsingContextId, MessagePortId, PainterId, PipelineId, PipelineNamespace,
+    PipelineNamespaceId, PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
 };
-use servo_constellation_traits::{LoadData, ScriptToConstellationMessage, TargetSnapshotParams};
+use servo_constellation_traits::{
+    BlobImpl, LoadData, MessagePortImpl, ScriptToConstellationMessage, TargetSnapshotParams,
+};
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
 use storage_traits::cache_storage::CacheStorageThreadMessage;
@@ -82,10 +84,12 @@ use crate::dom::bindings::codegen::Bindings::ServiceWorkerContainerBinding::{
 };
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptURLOrUSVString;
+use crate::dom::bindings::error::Error;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::{DOMString, USVString};
+use crate::dom::bindings::structuredclone;
 use crate::dom::bindings::utils::set_dictionary_property;
 use crate::dom::dissimilaroriginwindow::DissimilarOriginWindow;
 use crate::dom::document::Document;
@@ -337,6 +341,46 @@ impl RealWindow<'_> {
             .expect("the call returns a promise");
         assert!(registered.is_rejected());
         container.waiting_for_a_test() == 1
+    }
+
+    /// Whether `structuredclone::read` reads a message of `true` into this window when the message also has the
+    /// table `side_object`: `"ports"` or `"blobs"` with one entry, `"empty"` for those two with none, or no
+    /// table. Boa's bytes cannot refer to what such a table holds.
+    ///
+    /// # Panics
+    /// If the message is not written, is read as another value, or fails with another error than `DataCloneError`.
+    pub fn reads_a_message_that_carries(&mut self, side_object: Option<&str>) -> bool {
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm.current_realm();
+        rooted!(&in(cx) let value = BooleanValue(true));
+        let mut data = structuredclone::write(cx, value.handle(), None).expect("written");
+        match side_object {
+            Some("ports") => {
+                let id = MessagePortId::new();
+                data.ports = Some([(id, MessagePortImpl::new(id))].into_iter().collect());
+            },
+            Some("blobs") => {
+                let blob = BlobImpl::new_from_bytes(Default::default(), String::new());
+                data.blobs = Some([(blob.blob_id(), blob)].into_iter().collect());
+            },
+            Some("empty") => {
+                data.ports = Some(Default::default());
+                data.blobs = Some(Default::default());
+            },
+            Some(other) => panic!("no table {other}"),
+            None => {},
+        }
+        rooted!(&in(cx) let mut result = UndefinedValue());
+        let global = window.upcast::<GlobalScope>();
+        match structuredclone::read(cx, global, data, result.handle_mut()) {
+            Ok(_) => {
+                assert!(result.is_boolean() && result.to_boolean());
+                true
+            },
+            Err(Error::DataClone(_)) => false,
+            Err(error) => panic!("{error:?}"),
+        }
     }
 
     /// The URL of the window's document.
