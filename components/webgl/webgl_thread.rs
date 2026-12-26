@@ -1034,6 +1034,7 @@ impl WebGLThread {
 
     /// The device of a context, or `None` if the context is gone. WebXR might ask after it has
     /// been cleaned up.
+    #[cfg(feature = "webxr")]
     pub(crate) fn maybe_device_for_context(
         &self,
         context_id: WebGLContextId,
