@@ -54,11 +54,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
 use crate::realms::enter_auto_realm;
-#[cfg(feature = "spidermonkey")]
-use crate::scripting::fetching_options::BaseScript;
-use crate::scripting::fetching_options::ScriptFetchOptions;
-#[cfg(feature = "boa")]
-use crate::scripting::fetching_options::{BaseScript, while_running};
+use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
 use crate::scripting::script_module::ModuleTree;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_module::RethrowError;
@@ -150,9 +146,7 @@ impl ClassicScript {
 
     #[cfg(feature = "boa")]
     fn evaluate(&self, cx: &mut JSContext, return_value: Option<MutableHandleValue>) -> bool {
-        while_running(self.base.clone(), || {
-            js::rust::execute_script(cx, &self.compiled, return_value).is_ok()
-        })
+        js::rust::execute_script(cx, &self.compiled, return_value).is_ok()
     }
 
     #[cfg(feature = "spidermonkey")]

@@ -21,6 +21,7 @@ use std::rc::Rc;
 use boa_engine::module::{Module, ModuleRequest, Referrer};
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::vm::ActiveRunnable;
 use boa_engine::{Context, JsError, JsNativeError, JsString, JsValue, NativeFunction, js_string};
 use boa_gc::{Finalize, Trace};
 
@@ -180,6 +181,15 @@ fn handle(cx: &mut JSContext, promise: &JsPromise) {
         .to_js_function(context.realm());
     // What the page's code throws here is dropped: the caller reports the error of the evaluation.
     let _ = promise.catch(nothing, context);
+}
+
+/// The data of the script or module whose code is running (HTML's "active script"), the code of a function being
+/// that of the script that made it: `None` if the host itself is running, or if the record was given none.
+pub fn active_host_data(cx: &mut JSContext) -> Option<Rc<dyn Any>> {
+    match cx.state().ctx.get_active_script_or_module()? {
+        ActiveRunnable::Script(script) => script.host_data(),
+        ActiveRunnable::Module(module) => module.host_data(),
+    }
 }
 
 /// What the host does for `import()` and `import.meta`. The data is that of the script or module that asks, if it
