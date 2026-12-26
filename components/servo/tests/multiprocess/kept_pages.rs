@@ -63,8 +63,8 @@ fn server() -> (Server, Url) {
     (server, url)
 }
 
-/// The body of a picture, which does not end while the flag is set. The handler of a request must
-/// not wait itself: that holds up a thread of the runtime that the engine loads pages on.
+/// The body of a picture, which does not end while the flag is set, without holding a thread of
+/// the server.
 struct HeldBody {
     hold: Arc<AtomicBool>,
     begun: Instant,
