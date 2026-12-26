@@ -127,9 +127,9 @@ Read in the code on the development branch, 22 December 2026. Nothing was run fo
 
 **Since step 2 (#600) the shell has several ordinary windows:** `app/windows.rs` holds them in an `iced::daemon`, each window has its own pages, rendering context and AccessKit adapter in one Servo (`engine.rs`), and `preck-shell --check-windows` is the page test of WN1, WN2 and WN7. Since step 3 (#601) the tabs of last time are those of every window (WN8, `app/open_tabs.rs`), and the three runs of `--check-tabs-windows` are its page test. What follows is as it was before.
 
-**The shell had one window.** `preck/shell/src/app.rs` used `iced::application` and one `App` that holds tabs, pages, permissions and every file of the profile together. `engine.rs` draws all pages into one `SoftwareRenderingContext`; two windows that show pages at once need one each. A page's id holds the painter it was made for (`WebViewId` in `components/shared/base/id.rs`), so **moving a tab without loading it again needs engine work** (WN5). `bridge.rs` holds one AccessKit adapter. The shell gives the engine no storage folder, so the engine's own data is in a temporary folder and is gone at exit.
+**The shell had one window.** `preck/shell/src/app.rs` used `iced::application` and one `App` that holds tabs, pages, permissions and every file of the profile together. `engine.rs` draws all pages into one `SoftwareRenderingContext`; two windows that show pages at once need one each. A page's id holds the painter it was made for (`WebViewId` in `components/shared/base/id.rs`); the engine can move a page to another window without loading it again (step 4, below), and the window does not use that yet (WN5). `bridge.rs` holds one AccessKit adapter. The shell gives the engine no storage folder, so the engine's own data is in a temporary folder and is gone at exit.
 
-**The shell's private state** ([#607](https://github.com/preck-dev/project-sisu/issues/607)). A window has a kind (`window_kind.rs`), and in a private one its pages are private pages and history, the tabs of last time, the count of blocked requests, answers to sites, the blocking switch, the broken-site memory, zoom and the list of downloads are kept apart or not at all (PV2). No person can open a private window yet: only the tests make one (`app/private_tests.rs`). Step 10 must also set `exit_on_close_request` to false for it, so that the system's close asks too (PV5).
+**The shell's private state** ([#607](https://github.com/preck-dev/project-sisu/issues/607)). A window has a kind (`window_kind.rs`), and in a private one its pages are private pages and history, the tabs of last time, the count of blocked requests, answers to sites, the blocking switch, the broken-site memory, zoom and the list of downloads are kept apart or not at all (PV2). No person can open a private window yet: only the tests make one (`app/private_tests.rs`). Step 10 must also set `exit_on_close_request` to false for it, so that the system's close asks too (PV5). Nothing in the shell calls `WebView::move_to_rendering_context` yet; when it does (WN5), it must not carry a page between a private and an ordinary window.
 
 ## 7. The build issues, in order
 
@@ -145,6 +145,20 @@ Each is one pull request. 1 to 5 are the second window; 6 to 10 the private one.
 8. **Engine: the end of a private session,** and a kind on clearing, listing and `fetch_download` (PV4, PV5).
 9. **Shell: private state** (PV2, PV3, PV5, PV6). **Connect** what exists for permissions, the blocking switch and the broken-site memory, with one `WindowKind`. **Build** it for zoom, history, counts, downloads, sites' icons (once there is a store of them) and the Windows mark. May be two pull requests: downloads apart.
 10. **The private window itself:** command, keys, menu entry, mark, title, first page and its words, and the test of PV7 (PM1 to PM4, PV7 to PV10). Needs 2 and 6 to 9.
+
+### How a page moves (step 4)
+
+`WebView::move_to_rendering_context` moves a page to another window: **the view moves between painters.** The page's id, its font and image keys and its content process stay as they are, and the page is told nothing but a viewport of another size. The window that it moves to gets a second painter of the same `PainterId`, with its own WebRender: it is given the fonts and images of the first, the page's display lists go with the page, and what is added or removed later is given to both (`components/paint/paint.rs`, `move_webview`).
+
+**Why not a painter for each tab,** which needs no engine work. A trial on 25 December 2026 made 12 pages of 1280×800 pixels in one process (Linux, a debug build, drawn by the processor). Each page after the first added:
+
+| Way | Memory | Threads |
+| --- | --- | --- |
+| All pages in one painter, as now | about 5 MiB | 1 |
+| A painter for each tab, on a rendering context of its own | about 89 MiB | 8 |
+| A painter for each tab, all on one OpenGL context | about 57 MiB | 8 |
+
+Everyone would pay that for every tab, to move one now and then. Moving the view costs it once for each window that a page has been moved to. Not measured: Windows.
 
 ## Sources
 
