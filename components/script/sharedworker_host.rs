@@ -291,6 +291,14 @@ impl SharedWorkerThread {
                     #[cfg(feature = "devtools")]
                     devtools_receiver,
                 );
+                // Boa: the runtime and every root of the worker's global were in the function
+                // above, so the heap can be freed here, and the count of what was left is true.
+                // SAFETY: the thread is at its end, and the worker's global is gone.
+                #[cfg(not(feature = "spidermonkey"))]
+                #[expect(unsafe_code)]
+                unsafe {
+                    crate::dom::workerglobalscope::shut_down_worker_heap()
+                };
             })?;
         Ok(Self {
             control,
