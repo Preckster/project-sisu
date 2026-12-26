@@ -97,7 +97,7 @@ use crate::realms::enter_auto_realm;
 // TODO: Determine for sure which value Min and Max should have.
 // NOTE: Current values found at https://dxr.mozilla.org/mozilla-central/
 // rev/ff04d410e74b69acfab17ef7e73e7397602d5a68/js/public/StructuredClone.h#323
-// On Boa nothing writes the tags until 6d does (and `principals.rs`, which is issue 5's, stubs its use).
+// On Boa the tags of transfer are not used yet, nor that of principals (`principals.rs` stubs its use).
 #[cfg_attr(feature = "boa", allow(dead_code))]
 #[repr(u32)]
 pub(super) enum StructuredCloneTags {

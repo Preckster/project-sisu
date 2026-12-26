@@ -790,14 +790,59 @@ fn a_value_of_the_language_is_cloned() {
     });
 }
 
-/// What a message carries beside its bytes is not dropped without a word: Boa's bytes cannot refer to it.
+/// A transferred object that a message carries beside its bytes is not dropped without a word: nothing on Boa
+/// receives one yet. A table of copied objects is no reason to refuse the message.
 #[test]
-fn a_message_with_objects_beside_its_bytes_is_not_read() {
+fn a_message_with_transferred_objects_is_not_read() {
     in_a_window(|page| {
         assert!(page.reads_a_message_that_carries(None));
         assert!(page.reads_a_message_that_carries(Some("empty")));
+        assert!(page.reads_a_message_that_carries(Some("blobs")));
         assert!(!page.reads_a_message_that_carries(Some("ports")));
-        assert!(!page.reads_a_message_that_carries(Some("blobs")));
+        assert!(!page.reads_a_message_that_carries(Some("offscreen_canvases")));
+    });
+}
+
+/// `structuredClone` of the platform objects that a script can make at once: each copy is another object of the same
+/// interface with the same value. `FileList`, `ImageBitmap` and `CryptoKey` are left to the web platform tests.
+#[test]
+fn platform_objects_are_copied() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const made = [
+                [new Blob(['abc']), o => o.size],
+                [new File(['abcd'], 'f.txt'), o => o.name + o.size],
+                [new DOMPoint(1, 2, 3, 4), o => o.y],
+                [new DOMPointReadOnly(1, 2, 3, 4), o => o.z],
+                [new DOMRect(1, 2, 3, 4), o => o.width],
+                [new DOMRectReadOnly(1, 2, 3, 4), o => o.height],
+                [new DOMQuad({ x: 7 }), o => o.p1.x],
+                [new DOMMatrix([1, 2, 3, 4, 5, 6]), o => o.f],
+                [new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6]), o => o.e],
+                [new DOMException('m', 'AbortError'), o => o.name + o.message],
+                [new QuotaExceededError('m', { quota: 5, requested: 6 }), o => o.quota + ',' + o.requested],
+                [new ImageData(new Uint8ClampedArray([9, 8, 7, 6]), 1), o => o.data.join()],
+            ];
+            const wrong = made.filter(([object, value]) => {
+                const copy = structuredClone(object);
+                return copy === object || Object.getPrototypeOf(copy) !== Object.getPrototypeOf(object) ||
+                    value(copy) !== value(object);
+            });
+            if (wrong.length) throw new Error(wrong.map(([object]) => object.constructor.name).join());
+            return true;
+            ",
+        );
+        page.check(
+            "
+            const point = new DOMPoint(1, 2);
+            const copy = structuredClone({ a: point, b: point });
+            return copy.a === copy.b && copy.a !== point;
+            ",
+        );
+        page.check(
+            "try { structuredClone(new Headers()); } catch (error) { return error.name === 'DataCloneError'; }",
+        );
     });
 }
 
