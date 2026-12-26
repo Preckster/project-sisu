@@ -6,7 +6,6 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem;
 use std::ptr::{self};
-use std::rc::Rc;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
