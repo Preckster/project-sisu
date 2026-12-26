@@ -208,6 +208,17 @@ impl HTMLScriptElement {
         }
     }
 
+    /// Runs [`Self::finish_fetching_a_script`] in a task of its own, for a result that is already there.
+    fn queue_finish_fetching_a_script(&self, script_kind: ExternalScriptKind) {
+        let trusted = Trusted::new(self);
+        self.owner_global()
+            .task_manager()
+            .networking_task_source()
+            .queue(task!(finish_fetching_a_script: move |cx| {
+                trusted.root().finish_fetching_a_script(cx, script_kind);
+            }));
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#steps-to-run-when-the-result-is-ready>
     fn finish_fetching_a_script(&self, cx: &mut JSContext, script_kind: ExternalScriptKind) {
         let load = self
@@ -886,6 +897,11 @@ impl HTMLScriptElement {
                     }
 
                     let script = DomRoot::from_ref(self);
+                    // The answer can come inside the call below: the module map may have a module that has nothing
+                    // to fetch or link (one that could not be parsed). The element is in none of the lists then
+                    // (step 33), so such an answer waits for a task.
+                    let in_call = Rc::new(Cell::new(true));
+                    let in_call_of_answer = in_call.clone();
 
                     // Step 31.11. Fetch an external module script graph.
                     fetch_an_external_module_script(
@@ -899,9 +915,14 @@ impl HTMLScriptElement {
                                 .ok_or(());
                             *script.result.borrow_mut() = Some(load.map(Into::into));
 
-                            script.finish_fetching_a_script(cx, kind);
+                            if in_call_of_answer.get() {
+                                script.queue_finish_fetching_a_script(kind);
+                            } else {
+                                script.finish_fetching_a_script(cx, kind);
+                            }
                         },
                     );
+                    in_call.set(false);
                 },
                 ScriptType::ImportMap => (),
             }
@@ -968,18 +989,10 @@ impl HTMLScriptElement {
                             if module_tree.is_none() {
                                 *script.result.borrow_mut() = Some(Err(()));
                             }
-                            let trusted = Trusted::new(&*script);
 
-                            // Queue an element task on the networking task source given el to perform the following steps:
-                            script
-                                .owner_global()
-                                .task_manager()
-                                .networking_task_source()
-                                .queue(task!(terminate_module_fetch: move |cx| {
-                                    // Mark as ready el given result.
-                                    let element = trusted.root();
-                                    element.finish_fetching_a_script(cx, kind);
-                                }));
+                            // Queue an element task on the networking task source given el to mark as ready el
+                            // given result.
+                            script.queue_finish_fetching_a_script(kind);
                         },
                     );
 

@@ -15,6 +15,6 @@ The crate as published on crates.io (MIT, Apache-2.0 or MPL-2.0; the licence fil
 A context made by the published crate is not told of a reset of its device. On ANGLE a context that was lost then shows no sign at all: it can still be made current, and `glGetError` answers that there is no error. Here a context can be asked for with `ContextAttributeFlags::RESET_NOTIFICATION`, after which `glGetGraphicsResetStatus` names the reset.
 
 - `src/context.rs`: the flag.
-- `src/base/egl/context.rs`: the two attributes of `EGL_EXT_create_context_robustness` that the flag adds to `eglCreateContext`, and the flag kept in the descriptor.
+- `src/base/egl/context.rs`: the two attributes that the flag adds to `eglCreateContext` (`EGL_EXT_create_context_robustness` for OpenGL ES, `EGL_KHR_create_context` for desktop OpenGL, which Mesa gives the engine), and the flag kept in the descriptor.
 
 The WGL and CGL backends ignore the flag. The change can be offered to the crate; this folder goes away with a release that has it.
