@@ -2243,6 +2243,13 @@ impl HTMLMediaElement {
         // seeking at the element.
         self.queue_media_element_task_to_fire_event(atom!("seeking"));
 
+        // A seek to where an element ended, one that has no player since: it has the picture
+        // of that place already. A new player of a resource without ranges, sent to the end,
+        // could not be played from the start afterwards (issue #1660).
+        let still_at_its_end = self.player_use.state.get() == PlayerState::Suspended &&
+            self.ended_playback(LoopCondition::Ignored) &&
+            time == self.current_playback_position.get();
+
         // Step 11. Set the current playback position to the new playback position.
         self.current_playback_position.set(time);
         self.note_use();
@@ -2258,7 +2265,7 @@ impl HTMLMediaElement {
             self.player_use.stopped_at_start.take(),
             time == self.earliest_possible_position(),
             self.Loop(),
-        );
+        ) || still_at_its_end;
         if !catching_up &&
             !there_already &&
             let Some(ref player) = *self.player.borrow() &&
@@ -2282,12 +2289,13 @@ impl HTMLMediaElement {
                     this.playback_seek_done(cx, time);
                     // The end left the element blocked, and a stopped player reports nothing
                     // that would end this. One that was told to play starts its player again.
-                    if !this.Paused() {
+                    // One that has taken a new player meanwhile waits for that one.
+                    if !this.Paused() && this.player_use.state.get() == PlayerState::Normal {
                         this.change_ready_state(cx, ReadyState::HaveEnoughData);
                     }
                 }));
         }
-        if self.player_use.state.get() == PlayerState::Suspended {
+        if self.player_use.state.get() == PlayerState::Suspended && !still_at_its_end {
             self.queue_need_player();
         }
 

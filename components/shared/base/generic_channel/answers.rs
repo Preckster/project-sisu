@@ -391,8 +391,9 @@ where
 /// written: [`note_region`]), and [`ANSWER_OVERHEAD`]. For an answer and, since the second review
 /// of #511, for a message that the first process sends to a process (`EventLoop::send`).
 ///
-/// Measuring serializes the answer, and serializing a sender or a shared memory region puts a copy
-/// of its descriptor into a list of the thread that the next `send` takes. The measure takes that
+/// Measuring serializes the answer (a shared memory region as its place only, so that none is
+/// copied), and serializing a sender puts a copy of its descriptor into a list of the thread that
+/// the next `send` takes. The measure takes that
 /// list out again with a `send` into a channel whose receiving end is gone (it fails, and the
 /// copies are closed), so that no descriptor is left in the list and none is sent with a later
 /// message of the thread. A [`GenericReceiver`](super::GenericReceiver) is **not** taken out of
@@ -409,6 +410,8 @@ pub struct MeasuredAnswer {
     pub bytes: usize,
     /// `Some` if the answer carries messages of a message port: its pieces of shared memory.
     pub port_regions: Option<usize>,
+    /// The regions of shared memory that the first process holds for the answer.
+    pub regions: usize,
 }
 
 /// [`answer_size`], and whether the answer is one for [`AnswerOutbox::submit_port_messages`].
@@ -434,6 +437,7 @@ pub fn measure_answer<T: Serialize>(answer: &T) -> MeasuredAnswer {
             .saturating_add(noted.bytes)
             .saturating_add(ANSWER_OVERHEAD),
         port_regions: noted.port_message.then_some(noted.regions),
+        regions: noted.regions,
     }
 }
 
@@ -534,6 +538,7 @@ where
                         MeasuredAnswer {
                             bytes: stream.bytes.saturating_add(ANSWER_OVERHEAD),
                             port_regions: None,
+                            regions: 0,
                         },
                     ),
                     Err(reason) => {

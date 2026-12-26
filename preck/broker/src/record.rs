@@ -153,6 +153,11 @@ const MOST_LEFT_WEBVIEWS: usize = 1024;
 /// is not one that the process may speak for because it once held a page of it.
 pub const RELEASED_GRACE: Duration = Duration::from_secs(10);
 
+/// From how long a wait of the embedder's gate for the window what the process had sent meanwhile
+/// may be judged too late (#719). What waits behind a gate is read in one or two rounds of the
+/// window, so it is [`RELEASED_GRACE`] late only if a round takes seconds.
+const LONG_WINDOW_WAIT: Duration = Duration::from_secs(1);
+
 /// How many allowed copies of session storage a record remembers (check 22). A window that a page
 /// opens is allowed one, and the page asks for it at once, unless it opens the window without an
 /// opener, which asks for none: those stay until newer ones push them out. The constellation
@@ -816,6 +821,8 @@ struct Held {
     told_to_end: Option<Instant>,
     /// When the last refusals were, at most [`MOST_REFUSALS_IN_WINDOW`], the oldest first.
     recent_refusals: VecDeque<Instant>,
+    /// When the embedder's gate last ended a long wait for the window (#719).
+    kept_waiting_until: Option<Instant>,
     /// Whether there were that many within [`REFUSAL_WINDOW`] (check 50).
     broke_the_rules: bool,
     /// Whether a callback of the router for a route that the process writes has panicked, and
@@ -2556,6 +2563,29 @@ impl ProcessRecord {
         held.pipelines.contains_key(&pipeline) ||
             Self::recently_released(&held).any(|(id, _)| id == pipeline) ||
             Self::made_by_process(&held, pipeline)
+    }
+
+    /// The embedder's gate has waited `waited` for the window, and reads on (#719).
+    pub fn note_window_wait(&self, waited: Duration) {
+        if waited >= LONG_WINDOW_WAIT {
+            self.held().kept_waiting_until = Some(Instant::now());
+        }
+    }
+
+    /// Whether a message for `webview` may be late only because its gate waited for the window:
+    /// the process held a page of it, and a long wait ended [`RELEASED_GRACE`] ago or less
+    /// (#719). Its refusal is then not counted; the message is still not passed on.
+    pub(crate) fn late_for_the_window(&self, webview: WebViewId) -> bool {
+        let waited_lately = self
+            .held()
+            .kept_waiting_until
+            .is_some_and(|until| until.elapsed() <= RELEASED_GRACE);
+        waited_lately && self.has_held_webview(webview)
+    }
+
+    /// The refusals that count towards ending the process, of the last ones kept (check 50).
+    pub fn counted_refusals(&self) -> usize {
+        self.held().recent_refusals.len()
     }
 
     /// Whether the process holds a page of `webview`.

@@ -29,7 +29,8 @@ use crate::common::{
     show_webview_and_wait_for_rendering_to_be_ready,
 };
 use crate::{
-    CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_most, wait_for_title,
+    CONTENT_PROCESS_LIST_VARIABLE, FIRST_PAGE_LIMIT, content_processes, first_page_seen, kill,
+    page_limit, spin_for_at_most, wait_for_title,
 };
 
 tests![
@@ -128,12 +129,10 @@ fn servo_that_loads_again_on_back(hard_fail: bool) -> ServoTest {
 }
 
 fn spin_for(servo_test: &ServoTest, what: &str, done: impl Fn() -> bool) {
+    let limit = page_limit(Duration::from_secs(10));
     let start = Instant::now();
     servo_test.spin(move || {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "gave up waiting for {what}"
-        );
+        assert!(start.elapsed() < limit, "gave up waiting for {what}");
         !done()
     });
 }
@@ -148,6 +147,7 @@ fn wait_for_page(servo_test: &ServoTest, webview: &WebView, title: &str) {
         webview.page_title().as_deref() == Some(title) &&
             webview.load_status() == LoadStatus::Complete
     });
+    first_page_seen();
 }
 
 /// The methods and bodies of the requests for `path`.
@@ -269,7 +269,7 @@ fn test_the_notice_gets_a_process_of_its_own_after_a_crash() {
     let (url, _) = serve();
     let servo_test = servo_that_loads_again_on_back(false);
     // `nextest` ends a test after 20 seconds, without its message.
-    servo_test.set_deadline(Duration::from_secs(16));
+    servo_test.set_deadline(FIRST_PAGE_LIMIT + Duration::from_secs(4));
     let tabs = Rc::new(Tabs {
         rendering_context: servo_test.rendering_context.clone(),
         opened: RefCell::default(),

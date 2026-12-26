@@ -1095,6 +1095,7 @@ impl ParserContext {
             embedder_policy: Default::default(),
             // Step 5. Set result's referrer policy to the result of parsing the `Referrer-Policy` header given response. [REFERRERPOLICY]
             referrer_policy: ReferrerPolicy::parse_header_for_response(&metadata.headers),
+            self_origins: Vec::new(),
         }
     }
 

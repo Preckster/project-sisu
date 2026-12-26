@@ -449,9 +449,9 @@ pub enum AsyncSchemaOperation {
 impl AsyncSchemaOperation {
     pub fn notify_error(&self, error: BackendError) {
         match self {
-            AsyncSchemaOperation::CreateIndex { .. } |
-            AsyncSchemaOperation::RenameIndex { .. } |
-            AsyncSchemaOperation::DeleteIndex { .. } => {},
+            AsyncSchemaOperation::CreateIndex { callback, .. } |
+            AsyncSchemaOperation::RenameIndex { callback, .. } |
+            AsyncSchemaOperation::DeleteIndex { callback, .. } |
             AsyncSchemaOperation::CreateObjectStore { callback, .. } |
             AsyncSchemaOperation::RenameObjectStore { callback, .. } |
             AsyncSchemaOperation::DeleteObjectStore { callback, .. } => {

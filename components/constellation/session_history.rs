@@ -135,6 +135,51 @@ impl JointSessionHistory {
         (discarded, states)
     }
 
+    /// The address and history state of the current entry of the discarded page `pipeline_id`,
+    /// if it has entries of its own: the end of the last change within it behind the current
+    /// entry, or else the start of the first one ahead.
+    pub(crate) fn entry_of_discarded(
+        &self,
+        pipeline_id: PipelineId,
+    ) -> Option<(&ServoUrl, Option<HistoryStateId>)> {
+        type End<'a> = (&'a ServoUrl, Option<HistoryStateId>);
+        fn ends(diff: &SessionHistoryDiff, pipeline_id: PipelineId) -> Option<[End<'_>; 2]> {
+            match *diff {
+                SessionHistoryDiff::Pipeline {
+                    pipeline_reloader: NeedsToReload::Yes(id, _),
+                    old_history_state_id,
+                    ref old_url,
+                    new_history_state_id,
+                    ref new_url,
+                } |
+                SessionHistoryDiff::Hash {
+                    pipeline_reloader: NeedsToReload::Yes(id, _),
+                    old_history_state_id,
+                    ref old_url,
+                    new_history_state_id,
+                    ref new_url,
+                } if id == pipeline_id => Some([
+                    (old_url, old_history_state_id),
+                    (new_url, new_history_state_id),
+                ]),
+                _ => None,
+            }
+        }
+        let behind = self
+            .past
+            .iter()
+            .rev()
+            .find_map(|diff| ends(diff, pipeline_id))
+            .map(|[_, new]| new);
+        behind.or_else(|| {
+            self.future
+                .iter()
+                .rev()
+                .find_map(|diff| ends(diff, pipeline_id))
+                .map(|[old, _]| old)
+        })
+    }
+
     /// The history states of the entries of the page `pipeline_id`, discarded or not.
     pub(crate) fn states_of(&self, pipeline_id: PipelineId) -> FxHashSet<HistoryStateId> {
         self.past
@@ -942,6 +987,40 @@ mod tests {
             ],
             SessionHistoryDiff::BrowsingContext { .. } => unreachable!(),
         }
+    }
+
+    /// The entry of a discarded page follows the place of the history among its entries.
+    #[test]
+    fn test_entry_of_a_discarded_page() {
+        let left = NeedsToReload::Yes(
+            TEST_PIPELINE_ID,
+            LoadData::new_for_new_unrelated_webview(address("3")),
+        );
+        let entry = |old, new| {
+            let mut diff = pushed(old, new);
+            diff.replace_reloader(&NeedsToReload::No(TEST_PIPELINE_ID), &left);
+            diff
+        };
+        let mut history = JointSessionHistory {
+            past: Vec::new(),
+            future: vec![entry(2, 3), entry(1, 2)],
+        };
+        let at = |history: &JointSessionHistory| {
+            history
+                .entry_of_discarded(TEST_PIPELINE_ID)
+                .map(|(url, state)| (url.clone(), state))
+        };
+        for (path, index) in [("1", 1), ("2", 2), ("3", 3)] {
+            assert_eq!(at(&history), Some((address(path), Some(state(index)))));
+            history.past.extend(history.future.pop());
+        }
+        assert_eq!(
+            at(&JointSessionHistory {
+                past: vec![entry_of(1)],
+                future: vec![pushed(1, 2)],
+            }),
+            None
+        );
     }
 
     #[test]

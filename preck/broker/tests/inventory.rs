@@ -85,7 +85,7 @@ inventory! {
     Partly("11, 26", "F28") => [RequestPermission],
     Partly("26, 29", "F28") => [RequestGeolocationPosition, StartGeolocationWatch, ShowNotification],
     Partly("26", "F30") => [AccessibilityTreeUpdate],
-    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, NotifyNewDocument, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection],
+    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, NotifyNewDocument, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection, TakenByTheWindow],
 }
 
 // The constellation: `ScriptToConstellationMessage`.

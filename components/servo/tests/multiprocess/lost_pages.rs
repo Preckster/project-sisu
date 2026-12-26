@@ -27,7 +27,10 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
-use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_most};
+use crate::{
+    CONTENT_PROCESS_LIST_VARIABLE, FIRST_PAGE_LIMIT, content_processes, first_page_seen, kill,
+    page_limit, spin_for_at_most,
+};
 
 tests![
     test_a_lost_frame_shows_the_crash_page_in_its_place,
@@ -61,7 +64,7 @@ pub(crate) struct Delegate {
     pub(crate) url_at_crash: RefCell<Option<Url>>,
     stop_on_crash: Cell<bool>,
     back_on_crash: Cell<bool>,
-    reload_on_crash: Cell<bool>,
+    pub(crate) reload_on_crash: Cell<bool>,
     load_on_crash: RefCell<Option<Url>>,
     /// The Back and Forward that the engine has said are over.
     pub(crate) traversed: RefCell<Vec<TraversalId>>,
@@ -116,7 +119,7 @@ impl Tab {
             builder.opts(opts)
         });
         // `nextest` ends a test after 20 seconds, without its message.
-        servo_test.set_deadline(Duration::from_secs(16));
+        servo_test.set_deadline(FIRST_PAGE_LIMIT + Duration::from_secs(4));
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let record = asked.clone();
         let (server, url) = make_server(
@@ -158,22 +161,25 @@ impl Tab {
     }
 
     pub(crate) fn until(&self, what: &str, done: impl Fn() -> bool) {
-        let timed_out = spin_for_at_most(&self.servo_test, Duration::from_secs(10), || !done());
+        let timed_out = spin_for_at_most(
+            &self.servo_test,
+            page_limit(Duration::from_secs(10)),
+            || !done(),
+        );
         assert!(!timed_out, "gave up waiting for {what}");
     }
 
     /// Waits until `script` gives `true` in the page of the tab.
     pub(crate) fn comes_true(&self, script: &str) {
         let start = Instant::now();
+        let limit = page_limit(Duration::from_secs(10));
         while evaluate_javascript(&self.servo_test, self.webview.clone(), script) !=
             Ok(JSValue::Boolean(true))
         {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "never true: {script}"
-            );
+            assert!(start.elapsed() < limit, "never true: {script}");
             spin_for_at_most(&self.servo_test, Duration::from_millis(50), || true);
         }
+        first_page_seen();
     }
 
     pub(crate) fn shows(&self, path: &str) {

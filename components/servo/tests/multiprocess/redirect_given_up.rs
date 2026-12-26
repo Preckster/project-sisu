@@ -22,7 +22,7 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
-use crate::{comes_true, spin_for_at_most, wait_for_title};
+use crate::{FIRST_PAGE_LIMIT, comes_true, spin_for_at_most, wait_for_title};
 
 tests![
     test_a_redirect_after_the_frame_has_asked_for_another_load_leaves_nothing_pending,
@@ -238,7 +238,7 @@ impl GivenUpTest {
             builder.opts(opts).preferences(preferences)
         });
         // `nextest` ends a test after 20 seconds, without its message.
-        servo_test.set_deadline(Duration::from_secs(16));
+        servo_test.set_deadline(FIRST_PAGE_LIMIT + Duration::from_secs(4));
         let delegate = Rc::new(Delegate::default());
         let url = Url::parse(&format!("http://localhost:{}{path}", ports.port)).expect("a URL");
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
