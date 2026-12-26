@@ -391,7 +391,7 @@ all by one rule ([what waits for such a request](process-broker/1731-turned-away
 The other gates drop it, and the reply channel in it closes. A message that a **rule** refuses is
 answered into a sender that was admitted, which is already counted.
 
-### 5.1 The network: `CoreResourceMsg` (36 messages), through the gate of `resource`
+### 5.1 The network: `CoreResourceMsg` (40 messages), through the gate of `resource`
 
 | Message | Checked | By |
 | --- | --- | --- |
@@ -399,7 +399,7 @@ answered into a sender that was admitted, which is already counted.
 | `SetCookieForUrl`, `SetCookiesForUrl`, `GetCookieStringForUrl`, `GetCookiesForUrl` | **Yes** | the site of the address (1) |
 | `SetCookieForUrlAsync`, `GetCookieDataForUrlAsync`, `GetAllCookieDataForUrlAsync` | **Yes** | the site of the address (1), and a cookie listener that the process registered (20) |
 | `NewCookieListener` | **Yes** | the site of the address (1), and a number that no other process registered, in the process's own namespace (20) |
-| `ForgetPreloadsOfPage`, `DeleteCookie`, `EmbedderGetCookiesForUrl`, `EmbedderSetCookieForUrl`, `EmbedderClearCookies`, `EmbedderClearSessionCookies`, `DeleteCookiesForSites`, `DeleteCookies`, `DeleteSessionCookies`, `ListCookies`, `GetCacheEntries`, `ClearCache`, `StoreCacheToDisk`, `CollectMemoryReport`, `Exit` | **Yes** | refused from a content process (6) |
+| `ForgetPreloadsOfPage`, `DeleteCookie`, `EmbedderGetCookiesForUrl`, `EmbedderSetCookieForUrl`, `EmbedderClearCookies`, `EmbedderClearSessionCookies`, `DeleteCookiesForSites`, `DeleteCookies`, `DeleteSessionCookies`, `ListCookies`, `GetCacheEntries`, `ClearCache`, `StoreCacheToDisk`, `CollectMemoryReport`, `Exit`, `FileManagerForProcess`, `ProcessFilesEnded` | **Yes** | refused from a content process (6) |
 | `NetworkMediator` | **Yes** | the origin that it names (9) |
 | `Cancel`, `SetResponseBackpressure` | **Yes** | a request that the process made (19) |
 | `RemoveCookieListener` | **Yes** | a cookie listener that the process registered (20) |
@@ -409,6 +409,8 @@ answered into a sender that was admitted, which is already counted.
 | `RevokeTokenForFile`, `RefreshTokenForFile` | **Yes** | a token that the process was given, or a blob that it holds a token for (24). The network reads them on channels of their own, which the process reaches only through the gates of its answer to `GetTokenForFile`; on this channel it ignores them |
 
 ### 5.1a The file manager: `FileManagerThreadMsg` (9), through the gate of `resource` (`CoreResourceMsg::ToFileManager`)
+
+What a process makes there is counted as its own, and given back when it ends ([what an ended process kept](process-broker/1716-an-ended-process.md)).
 
 | Message | Checked | By |
 | --- | --- | --- |

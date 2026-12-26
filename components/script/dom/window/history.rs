@@ -244,15 +244,6 @@ impl History {
         );
     }
 
-    pub(crate) fn remove_states(&self, mut states: Vec<HistoryStateId>) {
-        states.retain(|state| self.own_states.borrow_mut().remove(state));
-        let _ = self
-            .window
-            .as_global_scope()
-            .resource_threads()
-            .send(CoreResourceMsg::RemoveHistoryStates(states));
-    }
-
     /// A state of this window's own, which the entry shown has from now on.
     fn new_state_id(&self) -> HistoryStateId {
         let state_id = HistoryStateId::new();
@@ -315,42 +306,35 @@ impl History {
         };
 
         // Step 8
-        let state_id = match push_or_replace {
-            PushOrReplace::Push => {
-                let state_id = self.new_state_id();
-                let msg = ScriptToConstellationMessage::PushHistoryState(
-                    state_id,
-                    new_url.clone(),
-                    document.url(),
-                );
-                let _ = self
-                    .window
-                    .as_global_scope()
-                    .script_to_constellation_chan()
-                    .send(msg);
+        let state_id = match (&push_or_replace, self.state_id.get()) {
+            (PushOrReplace::Replace, Some(state_id))
+                if self.own_states.borrow().contains(&state_id) =>
+            {
                 state_id
             },
-            PushOrReplace::Replace => {
-                let state_id = match self.state_id.get() {
-                    Some(state_id) if self.own_states.borrow().contains(&state_id) => state_id,
-                    _ => self.new_state_id(),
-                };
-                let msg =
-                    ScriptToConstellationMessage::ReplaceHistoryState(state_id, new_url.clone());
-                let _ = self
-                    .window
-                    .as_global_scope()
-                    .script_to_constellation_chan()
-                    .send(msg);
-                state_id
-            },
+            _ => self.new_state_id(),
         };
-
+        // Stored before the constellation hears of it: it deletes a state that no entry names.
         let _ = self
             .window
             .as_global_scope()
             .resource_threads()
             .send(CoreResourceMsg::SetHistoryState(state_id, stored_data));
+        let msg = match push_or_replace {
+            PushOrReplace::Push => ScriptToConstellationMessage::PushHistoryState(
+                state_id,
+                new_url.clone(),
+                document.url(),
+            ),
+            PushOrReplace::Replace => {
+                ScriptToConstellationMessage::ReplaceHistoryState(state_id, new_url.clone())
+            },
+        };
+        let _ = self
+            .window
+            .as_global_scope()
+            .script_to_constellation_chan()
+            .send(msg);
 
         // TODO: Step 9 Update current entry to represent a GET request
         // https://github.com/servo/servo/issues/19156
