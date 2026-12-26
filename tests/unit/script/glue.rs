@@ -790,7 +790,43 @@ fn a_value_of_the_language_is_cloned() {
     });
 }
 
-/// What a message carries beside its bytes is not dropped without a word: Boa's bytes cannot refer to it.
+/// A transferred buffer and port arrive, and the sender's are detached (issue #916).
+#[test]
+fn an_object_is_transferred() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const buffer = new Uint8Array([7]).buffer;
+            const copy = structuredClone(buffer, { transfer: [buffer] });
+            return buffer.detached && new Uint8Array(copy)[0] === 7;
+            ",
+        );
+        page.check(
+            "
+            const port = new MessageChannel().port1;
+            const copy = structuredClone({ port }, { transfer: [port] });
+            return copy.port instanceof MessagePort && copy.port !== port;
+            ",
+        );
+        page.check(
+            "
+            const port = new MessageChannel().port1;
+            structuredClone(null, { transfer: [port] });
+            try { structuredClone(null, { transfer: [port] }); }
+            catch (error) { return error.name === 'DataCloneError'; }
+            ",
+        );
+        page.check(
+            "
+            const buffer = new ArrayBuffer(1);
+            try { structuredClone(null, { transfer: [buffer, {}] }); }
+            catch (error) { return error.name === 'DataCloneError' && !buffer.detached; }
+            ",
+        );
+    });
+}
+
+/// What a message carries beside its bytes is not dropped without a word, if the bytes do not name it.
 #[test]
 fn a_message_with_objects_beside_its_bytes_is_not_read() {
     in_a_window(|page| {
@@ -802,7 +838,7 @@ fn a_message_with_objects_beside_its_bytes_is_not_read() {
 }
 
 /// A stub that script can reach throws a `NotSupportedError` that names the milestone, and the page goes on (issue
-/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): transfer in a structured clone and the start of a
+/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): the start of a
 /// worker.
 #[test]
 fn a_stub_that_script_can_reach_throws() {
@@ -819,15 +855,6 @@ fn a_stub_that_script_can_reach_throws() {
             return true;
             ",
         );
-        for code in [
-            "const buffer = new ArrayBuffer(1); structuredClone(buffer, { transfer: [buffer] })",
-            "const buffer = new ArrayBuffer(1); new MessageChannel().port1.postMessage('a', [buffer])",
-        ] {
-            assert!(
-                page.eval_bool(&format!("stops('6d', () => {{ {code} }})")),
-                "{code}"
-            );
-        }
         for code in [
             "new Worker('https://example.org/worker.js')",
             "new SharedWorker('https://example.org/worker.js')",

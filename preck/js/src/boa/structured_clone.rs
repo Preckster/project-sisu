@@ -10,15 +10,16 @@
 //!
 //! **Platform objects** are the embedder's: what is none of the language's types is offered to its [`Host`].
 //!
-//! **Not yet:** transfer (6d-3).
+//! **Transfer** ([`write_with_transfer`]): an `ArrayBuffer`, or a transferable object of the embedder.
 //!
 //! # The format
 //!
 //! The bytes leave the thread and the process, and IndexedDB keeps them on disk, so they are ours and have a
 //! version: [`MAGIC`], then [`VERSION`] (`u32`), then one value and nothing after it. All numbers are little-endian.
 //! A value is a tag and what the tag says. An object is numbered when its tag is read, before what is in it, and a
-//! later [`tag::REFERENCE`] to it gives the same object again, also inside itself. A change of the layout takes a new
-//! version, and [`read`] then has to read the old one or refuse it.
+//! later [`tag::REFERENCE`] to it gives the same object again, also inside itself. A message with transfer has
+//! [`tag::TRANSFER`], a count and the transferred objects before the value; they take the first numbers. A change of
+//! the layout takes a new version, and [`read`] then has to read the old one or refuse it.
 //!
 //! **[`read`] trusts nothing:** another process or an old disk may have written the bytes. Every length is checked
 //! against the bytes that are left before memory is taken for it, a count only bounds a loop that reads at least one
@@ -79,6 +80,8 @@ mod tag {
     pub(super) const ERROR: u8 = 21;
     /// An object of the embedder: the three numbers of its [`super::HostObject`].
     pub(super) const HOST: u8 = 22;
+    /// Only before the value: a count, and that many transferred objects, each an [`ARRAY_BUFFER`] or a [`HOST`].
+    pub(super) const TRANSFER: u8 = 23;
 
     /// In an array or an object: a key and a value follow.
     pub(super) const PROPERTY: u8 = 1;
@@ -149,6 +152,31 @@ pub trait Host {
     /// The new object for `object`. **The numbers are not trusted:** they are what [`read`] found in the bytes.
     fn read(&mut self, cx: &mut JSContext, object: HostObject)
     -> Result<*mut JSObject, CloneError>;
+
+    /// Whether `object`, which is in a transfer list and is no `ArrayBuffer`, is a transferable object of the
+    /// embedder. Asked before anything is written.
+    fn transferable(&mut self, _cx: &mut JSContext, _object: *mut JSObject) -> bool {
+        false
+    }
+
+    /// The transfer steps of `object`, for which [`Host::transferable`] said yes: stores what it holds and detaches
+    /// it. Called after the value has been written.
+    fn transfer(
+        &mut self,
+        _cx: &mut JSContext,
+        _object: *mut JSObject,
+    ) -> Result<HostObject, CloneError> {
+        Err(CloneError::DataClone("the object cannot be transferred"))
+    }
+
+    /// The transfer-receiving steps. **The numbers are not trusted.**
+    fn receive(
+        &mut self,
+        _cx: &mut JSContext,
+        _object: HostObject,
+    ) -> Result<*mut JSObject, CloneError> {
+        Err(CloneError::DataClone("the data cannot be read"))
+    }
 }
 
 /// An embedder without objects of its own.
@@ -220,20 +248,73 @@ pub fn write(
     value: HandleValue,
     host: &mut dyn Host,
 ) -> Result<Vec<u8>, CloneError> {
+    write_with_transfer(cx, value, &[], host)
+}
+
+/// `StructuredSerializeWithTransfer` of `value`, with the objects of `transfer`, which the caller keeps alive.
+pub fn write_with_transfer(
+    cx: &mut JSContext,
+    value: HandleValue,
+    transfer: &[*mut JSObject],
+    host: &mut dyn Host,
+) -> Result<Vec<u8>, CloneError> {
     // SAFETY: the handle holds a live value.
     let value = unsafe { from_jsval(value.get()) };
-    let result = serialize(&value, &mut cx.state().ctx, host);
+    let transfer: Option<Vec<JsObject>> = transfer
+        .iter()
+        // SAFETY: the caller keeps them alive, and nothing has allocated since.
+        .map(|object| {
+            std::ptr::NonNull::new(*object).map(|object| unsafe { object_from_raw(object) })
+        })
+        .collect();
+    let result = match transfer {
+        Some(transfer) => serialize_with_transfer(&value, &transfer, &mut cx.state().ctx, host),
+        None => Err(Stop::DataClone("the object cannot be transferred")),
+    };
     result.map_err(|stop| stop.report(cx))
 }
 
+#[cfg(test)]
 fn serialize(value: &JsValue, context: &mut Context, host: &mut dyn Host) -> Result<Vec<u8>, Stop> {
+    serialize_with_transfer(value, &[], context, host)
+}
+
+fn serialize_with_transfer(
+    value: &JsValue,
+    transfer: &[JsObject],
+    context: &mut Context,
+    host: &mut dyn Host,
+) -> Result<Vec<u8>, Stop> {
     let mut writer = Writer {
         host,
         bytes: MAGIC.to_vec(),
         seen: HashMap::new(),
     };
     writer.bytes.extend(VERSION.to_le_bytes());
+    let header = writer.bytes.len();
+    // The value refers to a transferred object by its number, so they have the first ones.
+    for (number, object) in (0u32..).zip(transfer) {
+        if !object.is::<ArrayBuffer>() {
+            let raw = object_to_raw(object);
+            if !in_native_function(context, |cx| writer.host.transferable(cx, raw))? {
+                return Err(Stop::DataClone("the object cannot be transferred"));
+            }
+        }
+        if writer.seen.insert(object.clone(), number).is_some() {
+            return Err(Stop::DataClone("an object is in the transfer list twice"));
+        }
+    }
     writer.value(value, context)?;
+    // Only now, when no getter runs any more, is anything detached.
+    if !transfer.is_empty() {
+        let value = writer.bytes.split_off(header);
+        writer.byte(tag::TRANSFER);
+        writer.u32(transfer.len())?;
+        for object in transfer {
+            writer.transfer(object, context)?;
+        }
+        writer.bytes.extend(value);
+    }
     Ok(writer.bytes)
 }
 
@@ -412,10 +493,7 @@ impl Writer<'_> {
             self.u32(length as usize)?;
             self.properties(object, context)?;
         } else if let Some(written) = self.host_object(object, context)? {
-            self.byte(tag::HOST);
-            for number in [written.interface, written.name_space, written.index] {
-                self.bytes.extend(number.to_le_bytes());
-            }
+            self.host_numbers(written);
         } else if object.is_ordinary() && !object.is_callable() {
             self.byte(tag::OBJECT);
             self.properties(object, context)?;
@@ -437,6 +515,27 @@ impl Writer<'_> {
             Some(Ok(written)) => Ok(Some(written)),
             Some(Err(error)) => Err(error.into()),
         }
+    }
+
+    fn host_numbers(&mut self, written: HostObject) {
+        self.byte(tag::HOST);
+        for number in [written.interface, written.name_space, written.index] {
+            self.bytes.extend(number.to_le_bytes());
+        }
+    }
+
+    /// Writes one object of the transfer list and detaches it. It fails for one that is detached already.
+    fn transfer(&mut self, object: &JsObject, context: &mut Context) -> Result<(), Stop> {
+        if object.is::<ArrayBuffer>() {
+            self.array_buffer(object)?;
+            // It throws for a buffer with a detach key, as WebAssembly's memory has.
+            JsArrayBuffer::from_object(object.clone())?.detach(&JsValue::undefined())?;
+        } else {
+            let raw = object_to_raw(object);
+            let written = in_native_function(context, |cx| self.host.transfer(cx, raw))??;
+            self.host_numbers(written);
+        }
+        Ok(())
     }
 
     fn array_buffer(&mut self, object: &JsObject) -> Result<(), Stop> {
@@ -611,11 +710,49 @@ impl<'a> Reader<'a, '_> {
         if self.array::<4>()? != MAGIC || u32::from_le_bytes(self.array()?) != VERSION {
             return Err(Stop::DataClone("the data has another format"));
         }
+        if self.bytes.first() == Some(&tag::TRANSFER) {
+            self.transferred(context)?;
+        }
         let value = self.value(context)?;
         if !self.bytes.is_empty() {
             return Err(CORRUPT);
         }
         Ok(value)
+    }
+
+    /// The transferred objects, which are made before the value and take the first numbers.
+    fn transferred(&mut self, context: &mut Context) -> Result<(), Stop> {
+        self.byte()?;
+        for _ in 0..self.u32()? {
+            match self.byte()? {
+                tag::ARRAY_BUFFER => {
+                    self.object(tag::ARRAY_BUFFER, context)?;
+                },
+                tag::HOST => {
+                    let written = self.host_numbers()?;
+                    let object = in_native_function(context, |cx| self.host.receive(cx, written))??;
+                    self.host_made(object)?;
+                },
+                _ => return Err(CORRUPT),
+            }
+        }
+        Ok(())
+    }
+
+    fn host_numbers(&mut self) -> Result<HostObject, Stop> {
+        Ok(HostObject {
+            interface: self.u32()?,
+            name_space: self.u32()?,
+            index: self.u32()?,
+        })
+    }
+
+    /// Numbers an object that the embedder has just made.
+    fn host_made(&mut self, object: *mut JSObject) -> Result<JsObject, Stop> {
+        let object = std::ptr::NonNull::new(object).ok_or(CORRUPT)?;
+        // SAFETY: the embedder has just made it, and nothing has allocated since.
+        let object = unsafe { object_from_raw(object) };
+        Ok(self.number(object))
     }
 
     fn take(&mut self, length: u64) -> Result<&'a [u8], Stop> {
@@ -811,16 +948,9 @@ impl<'a> Reader<'a, '_> {
             },
             tag::ERROR => self.error(context)?,
             tag::HOST => {
-                let written = HostObject {
-                    interface: self.u32()?,
-                    name_space: self.u32()?,
-                    index: self.u32()?,
-                };
+                let written = self.host_numbers()?;
                 let object = in_native_function(context, |cx| self.host.read(cx, written))??;
-                let object = std::ptr::NonNull::new(object).ok_or(CORRUPT)?;
-                // SAFETY: the embedder has just made it, and nothing has allocated since.
-                let object = unsafe { object_from_raw(object) };
-                self.number(object)
+                self.host_made(object)?
             },
             _ => return Err(CORRUPT),
         };
@@ -1278,6 +1408,34 @@ mod tests {
                 .build();
             Ok(object_to_raw(&object))
         }
+
+        fn transferable(&mut self, cx: &mut JSContext, object: *mut JSObject) -> bool {
+            // `{}` has no `id`, and is not one.
+            // SAFETY: the writer keeps the object alive.
+            let object = unsafe { object_from_raw(std::ptr::NonNull::new(object).unwrap()) };
+            object
+                .has_own_property(js_string!("id"), &mut cx.state().ctx)
+                .unwrap()
+        }
+
+        fn transfer(
+            &mut self,
+            cx: &mut JSContext,
+            object: *mut JSObject,
+        ) -> Result<HostObject, CloneError> {
+            self.write(cx, object).expect("every object is one")
+        }
+
+        fn receive(
+            &mut self,
+            cx: &mut JSContext,
+            object: HostObject,
+        ) -> Result<*mut JSObject, CloneError> {
+            let object = ObjectInitializer::new(&mut cx.state().ctx)
+                .property(js_string!("received"), object.index, Attribute::all())
+                .build();
+            Ok(object_to_raw(&object))
+        }
     }
 
     #[test]
@@ -1302,6 +1460,110 @@ mod tests {
             );
             assert_eq!(host.read, 1);
             // Bytes that name an object of an embedder, for one that has none.
+            assert!(matches!(
+                deserialize(&bytes, context, &mut NoHost),
+                Err(Stop::DataClone(_))
+            ));
+        });
+    }
+
+    /// The objects that `source` makes, which is an array of them.
+    fn list(context: &mut Context, source: &str) -> Vec<JsObject> {
+        let array = eval(context, source).as_object().expect("an array");
+        let length = array
+            .get(js_string!("length"), context)
+            .and_then(|length| length.to_u32(context))
+            .expect("a length");
+        (0..length)
+            .map(|index| {
+                let value = array.get(index, context).expect("an element");
+                value.as_object().expect("an object")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_transferred_buffer_is_moved() {
+        in_the_mode(|| {
+            let context = &mut new_context();
+            let transfer = list(
+                context,
+                "var a = new Uint8Array([1, 2]); var b = new ArrayBuffer(1, { maxByteLength: 8 }); [a.buffer, b]",
+            );
+            let value = eval(context, "({ view: a, same: a.buffer })");
+            let bytes = serialize_with_transfer(&value, &transfer, context, &mut NoHost)
+                .unwrap_or_else(|_| panic!("not written"));
+            assert!(
+                eval(context, "a.buffer.detached && a.length === 0 && b.detached").to_boolean()
+            );
+            let copy =
+                deserialize(&bytes, context, &mut NoHost).unwrap_or_else(|_| panic!("not read"));
+            context
+                .register_global_property(js_string!("c"), copy, Attribute::all())
+                .unwrap();
+            assert!(
+                eval(
+                    context,
+                    "c.view.buffer === c.same && String(c.view) === '1,2' && Object.keys(c).length === 2"
+                )
+                .to_boolean()
+            );
+        });
+    }
+
+    #[test]
+    fn what_cannot_be_transferred_detaches_nothing() {
+        in_the_mode(|| {
+            for source in [
+                "var a = new ArrayBuffer(1); [a, {}]",
+                "var a = new ArrayBuffer(1); [a, a]",
+                "var a = new ArrayBuffer(1); [a, new Uint8Array(1)]",
+                "var a = new ArrayBuffer(1); [a, new SharedArrayBuffer(1)]",
+            ] {
+                let context = &mut new_context();
+                let transfer = list(context, source);
+                assert!(
+                    matches!(
+                        serialize_with_transfer(&JsValue::null(), &transfer, context, &mut NoHost),
+                        Err(Stop::DataClone(_))
+                    ),
+                    "{source}"
+                );
+                assert!(eval(context, "!a.detached").to_boolean(), "{source}");
+            }
+            // A value that cannot be cloned stops it before anything is detached.
+            let context = &mut new_context();
+            let transfer = list(context, "var a = new ArrayBuffer(1); [a]");
+            let value = eval(context, "[a, () => 1]");
+            assert!(serialize_with_transfer(&value, &transfer, context, &mut NoHost).is_err());
+            assert!(eval(context, "!a.detached").to_boolean());
+            // A getter detaches the buffer while the value is written.
+            let context = &mut new_context();
+            let transfer = list(context, "var a = new ArrayBuffer(1); [a]");
+            let value = eval(context, "({ get x() { a.transfer(); return 1 } })");
+            assert!(matches!(
+                serialize_with_transfer(&value, &transfer, context, &mut NoHost),
+                Err(Stop::DataClone(_))
+            ));
+        });
+    }
+
+    #[test]
+    fn a_transferred_object_of_the_embedder_goes_through_its_host() {
+        in_the_mode(|| {
+            let context = &mut new_context();
+            let transfer = list(context, "var h = { id: 3 }; [h]");
+            let value = eval(context, "({ a: h, b: h })");
+            let mut host = Ids::default();
+            let bytes = serialize_with_transfer(&value, &transfer, context, &mut host)
+                .unwrap_or_else(|_| panic!("not written"));
+            let copy =
+                deserialize(&bytes, context, &mut host).unwrap_or_else(|_| panic!("not read"));
+            context
+                .register_global_property(js_string!("c"), copy, Attribute::all())
+                .unwrap();
+            assert!(eval(context, "c.a === c.b && c.a.received === 3").to_boolean());
+            assert_eq!(host.read, 0);
             assert!(matches!(
                 deserialize(&bytes, context, &mut NoHost),
                 Err(Stop::DataClone(_))
