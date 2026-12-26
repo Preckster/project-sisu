@@ -7,6 +7,10 @@
 # Issue #1763: each new rule taken out once; its test has to fail.
 import os
 import subprocess
+import sys
+
+# The Windows console is cp1252 and cannot print the lines that nextest draws.
+sys.stdout.reconfigure(errors="replace")
 
 # The head of the pull request; the job branch itself is made from dev.
 COMMIT = "faf781ea499cb47476cd8dcd8c755ea5e1ec0950"
@@ -39,7 +43,9 @@ SHARED = "preck/shell/src/shared_picture.rs"
 LIB = "cargo test --locked -p preck-shell --lib shared_picture"
 TEXTURES = "cargo test --locked -p preck-shell --test shared_picture"
 PICK = ".\\mach test-unit -p servo-paint-api the_window_s_adapter"
-MOVED = ".\\mach test-unit -p servo -- --test device_moved"
+# `no-wgl` (ANGLE) as in the workflow, where servoshell turns it on for the whole build;
+# alone, `-p servo` takes WGL, which this runner cannot draw with.
+MOVED = ".\\mach test-unit -p servo -- --features servo/no-wgl --test device_moved"
 
 
 def body(signature, statement):
