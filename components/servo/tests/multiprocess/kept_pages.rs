@@ -151,13 +151,20 @@ fn back_to_a_slow_page(servo_test: &ServoTest, url: &Url, hold: &AtomicBool) -> 
     assert!(wait_for_title(servo_test, &tab, "/away"));
     hold.store(true, Ordering::SeqCst);
     tab.go_back(1);
-    assert!(wait_for_title(servo_test, &tab, "/slow"));
-    assert_eq!(
-        run_while_loading(servo_test, &tab, "document.readyState == 'complete'"),
-        Some(JSValue::Boolean(false)),
-        "the picture does not hold the page"
-    );
-    tab
+    // Not `wait_for_title`: it waits until the page has loaded.
+    let state = "location.pathname + ' ' + (document.readyState == 'complete')";
+    let begun = Instant::now();
+    loop {
+        let answer = run_while_loading(servo_test, &tab, state);
+        if answer == Some(JSValue::String("/slow false".into())) {
+            return tab;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(5),
+            "the picture does not hold the page: {answer:?}"
+        );
+        spin_for_at_most(servo_test, Duration::from_millis(50), || true);
+    }
 }
 
 fn test_a_page_scrolled_while_it_loads_again_stays_there() {
