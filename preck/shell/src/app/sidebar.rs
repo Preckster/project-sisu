@@ -33,7 +33,7 @@ impl App {
         Some(Sidebar {
             current,
             bookmarks: self.bookmarks.bookmarks.borrow().count(),
-            downloads: self.downloads.borrow().list.len(),
+            downloads: self.downloads.borrow().list_of(self.kind).len(),
             version: self.loaded.borrow().facts().version,
         })
     }

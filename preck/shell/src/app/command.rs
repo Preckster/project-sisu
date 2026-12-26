@@ -89,7 +89,7 @@ impl App {
             Command::OpenDownloads => return self.open_downloads(),
             // The window is opened by what holds the windows (`app/windows.rs`).
             Command::NewWindow => self.wants_window = true,
-            Command::CloseWindow => return self.window_task(window::close),
+            Command::CloseWindow => return self.request_close(),
             Command::BookmarkPage => return self.bookmark_this_page(),
             Command::ShowBookmarks => return self.open_bookmarks(BookmarkOpenAt::Top),
             Command::ShowHistory => return self.open_history(),

@@ -85,7 +85,7 @@ inventory! {
     Partly("11, 26", "F28") => [RequestPermission],
     Partly("26, 29", "F28") => [RequestGeolocationPosition, StartGeolocationWatch, ShowNotification],
     Partly("26", "F30") => [AccessibilityTreeUpdate],
-    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, NotifyNewDocument, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection],
+    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, NotifyNewDocument, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection, TakenByTheWindow],
 }
 
 // The constellation: `ScriptToConstellationMessage`.
@@ -95,8 +95,8 @@ inventory! {
     Checked("13, 14") => [ServiceWorkerStateUpdateDone, TitleChanged],
     Checked("13, 14, 44") => [MediaSessionEvent],
     Partly("13, 62", "F20") => [ServiceWorkerAlgorithm],
-    Partly("13, 64, 65", "F20") => [CompleteMessagePortTransfer],
-    Partly("13, 64", "F20") => [NewMessagePort, NewMessagePortRouter, RemoveMessagePortRouter],
+    Partly("13, 64, 65", "F20") => [CompleteMessagePortTransfer, NewMessagePort],
+    Partly("13, 64", "F20") => [NewMessagePortRouter, RemoveMessagePortRouter],
     Partly("13, 64, 65, the router that was sent the port", "F20") => [MessagePortTransferResult],
     Partly("13, 65", "F20") => [RerouteMessagePort, MessagePortShipped],
     Partly("13", "F20") => [EntanglePorts, DisentanglePorts, RegisterWorkerAnimationFrameProvider, UnregisterWorkerAnimationFrameProvider, ChangeWorkerAnimationFrameProviderState],

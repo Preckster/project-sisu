@@ -108,27 +108,27 @@ fn test_a_crash_of_the_tab_takes_back_a_load_of_a_frame_from_history() {
     let of_tab = content_processes(&tab.list);
     tab.webview.load(tab.url("localhost", "/third"));
     tab.shows("/third");
-    let of_frame = tab.processes_started_by(|| tab.add_frame(once.as_str()));
+    tab.add_frame(once.as_str());
     tab.comes_true("said.join() === 'frame'");
-    // The frame goes on to a page of the tab's process, and its first one is only in the history.
+    // The frame goes on to a page of the tab's process. Its first one is only in the history:
+    // it is closed, and its process, which holds no other page, ends by itself.
     tab.run("document.querySelector('iframe').src = '/other'; null");
     tab.comes_true("said.join() === 'frame,frame'");
-    tab.lose(&of_frame);
     tab.settle();
     let first_back = tab.webview.go_back(1);
     tab.until("the second request", || asked.load(Ordering::SeqCst) == 2);
-    // This one waits until the frame has its page.
-    let second_back = tab.webview.go_back(1);
+    // The page's own Back waits until the frame has its page. (The person's would end the
+    // wait, and leave the page.)
+    tab.run("history.back(); null");
     tab.settle();
 
     tab.lose(&of_tab);
     tab.until("the crash", || tab.delegate.crashes.get() == 1);
     tab.shows_the_crash_page();
     assert!(!tab.webview.can_go_forward());
-    // Both are over: neither waits for the frame that is gone.
-    tab.until("the end of both", || {
-        let traversed = tab.delegate.traversed.borrow();
-        traversed.contains(&first_back) && traversed.contains(&second_back)
+    // It does not wait for the frame that is gone.
+    tab.until("the end of the Back", || {
+        tab.delegate.traversed.borrow().contains(&first_back)
     });
 }
 

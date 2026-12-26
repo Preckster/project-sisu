@@ -176,6 +176,9 @@ windows = { workspace = true, features = [
     "Win32_System_Power",
     # The graphics card that Windows' settings name for this program (`src/drawing.rs`).
     "Win32_System_Registry",
+    # The event by which a second start calls the first-run screen (`src/one_screen.rs`).
+    "Win32_Security",
+    "Win32_System_Threading",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
@@ -196,6 +199,9 @@ windows_d3d = { package = "windows", version = "0.58", optional = true, features
 # The rate of the screen that the window is on, on X11 (`src/screen.rs`, issue #1224). The window
 # library already holds it, with the same feature, so the lock file gains no new package.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Whose program is at the other end of the first-run screen's socket (`src/one_screen.rs`, issue
+# #1799). The engine already holds it, so the lock file gains no new package.
+libc = { workspace = true }
 x11rb = { version = "0.13", optional = true, features = ["randr"] }
 
 # The desktop's screen saver is asked over D-Bus to stay away while a page holds a screen wake
@@ -217,10 +223,9 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 gleam = { workspace = true }
 
 # The page test of a system that cannot lock a content process down (`tests/no_lockdown_page.rs`)
-# takes the two kernel rules away from itself with a system call filter. The lockdown already
-# holds both packages, so the lock file gains none.
+# takes the two kernel rules away from itself with a system call filter, with `libc` from above.
+# The lockdown already holds the package, so the lock file gains none.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = { workspace = true }
 seccompiler = { workspace = true }
 
 [lints]

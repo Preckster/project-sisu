@@ -25,16 +25,14 @@ use url::Url;
 
 use crate::broken::failure::{self, Facts, Kind, kind_from_words, port_of};
 use crate::broken::line::{self, Event};
-use crate::broken::memory::{Memory, WindowKind};
+use crate::broken::memory::Memory;
 use crate::broken::report::REPORT_PAGE_EXISTS;
 use crate::broken::warning::{
     self, CertificateInput, HostClass, Item, Met, Reason, Why, certificate_warning, host_class,
 };
 use crate::page::{LoadFailure, LoadFailureKind, PageState, ProxyAsk, Secret};
 use crate::strings::{broken as words, settings as settings_words};
-
-/// The kind of window this one is. There are no private windows yet.
-pub const WINDOW: WindowKind = WindowKind::Ordinary;
+use crate::window_kind::WindowKind;
 
 /// Whether the certificate warning can offer to go on. It cannot: Servo's embedding API gives the
 /// window no way to accept the certificate of one host for the length of a run (section 16 of the
@@ -167,6 +165,17 @@ impl Screen {
 /// `https://` itself (NH2); `memory` is what the person agreed to; `open` is whether "Details" or
 /// "More" is open.
 pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open: bool) -> Screen {
+    screen_in(WindowKind::Ordinary, failure, typed_bare, memory, open)
+}
+
+/// [`screen_for`] in a window of this kind.
+pub fn screen_in(
+    window: WindowKind,
+    failure: &LoadFailure,
+    typed_bare: bool,
+    memory: &Memory,
+    open: bool,
+) -> Screen {
     let url = Url::parse(&failure.address).ok();
     let host = url
         .as_ref()
@@ -181,7 +190,7 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
                 scheme == "https" &&
                 !host.is_empty() &&
                 host_class(&host) == HostClass::Public &&
-                !memory.has_agreed(WINDOW, &host);
+                !memory.has_agreed(window, &host);
             if asked {
                 // NH2, NH6: a name typed with no scheme, tried with encryption first, that no
                 // one answered. The ten seconds of NH2 are not here (the engine's own time-out
@@ -191,7 +200,7 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
                 } else {
                     Met::NoAnswer
                 };
-                let page = warning::ask_page(&host, Why::Typed, met, WINDOW);
+                let page = warning::ask_page(&host, Why::Typed, met, window);
                 return from_warning(Which::Ask, &page, &page, false);
             }
             let page = failure::page(
@@ -234,7 +243,7 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
                 always_encrypted: false,
                 open,
                 engine_said: Some(failure.reason.clone()),
-                window: WINDOW,
+                window,
             };
             let closed = certificate_warning(&input(false));
             let full = certificate_warning(&input(true));
@@ -532,9 +541,16 @@ pub struct State {
     page: PageNotice,
     /// What the settings say of the proxy, for the words of a load that it made fail.
     proxy: ProxyChoice,
+    /// The kind of the window.
+    window: WindowKind,
 }
 
 impl State {
+    /// Says what kind of window this is.
+    pub fn set_window(&mut self, window: WindowKind) {
+        self.window = window;
+    }
+
     /// The choice of the proxy was read or changed.
     pub fn set_proxy(&mut self, proxy: ProxyChoice) {
         self.proxy = proxy;
@@ -576,7 +592,7 @@ impl State {
         if host_class(&host) != HostClass::Public {
             return url;
         }
-        if self.memory.has_agreed(WINDOW, &host) {
+        if self.memory.has_agreed(self.window, &host) {
             return without_encryption(&url);
         }
         self.page.bare = Some(url.to_string());
@@ -621,7 +637,8 @@ impl State {
             *address == failure.address &&
             *read == page.failure_read
         {
-            return Some(screen_for(
+            return Some(screen_in(
+                self.window,
                 failure,
                 true,
                 &Memory::default(),
@@ -629,7 +646,8 @@ impl State {
             ));
         }
         let typed_bare = self.page.bare.as_deref() == Some(failure.address.as_str());
-        Some(screen_for(
+        Some(screen_in(
+            self.window,
             failure,
             typed_bare,
             &self.memory,
@@ -654,7 +672,7 @@ impl State {
                 let Some(url) = failed.and_then(|failure| Url::parse(&failure.address).ok()) else {
                     return Pressed::Nothing;
                 };
-                self.memory.agree_without_encryption(WINDOW, host);
+                self.memory.agree_without_encryption(self.window, host);
                 self.give_up_bare(page);
                 self.document_started(false);
                 Pressed::Load(without_encryption(&url))
@@ -683,7 +701,7 @@ impl State {
             &self.page.events,
             &line::copy_of(&line::LIST_COPY),
             &self.memory,
-            WINDOW,
+            self.window,
         )
     }
 
@@ -710,7 +728,7 @@ impl State {
                 None => LinePressed::Nothing,
             },
             Some(line::Button::Close) => {
-                line::close_line(&mut self.memory, WINDOW, host, &line);
+                line::close_line(&mut self.memory, self.window, host, &line);
                 self.page.copied = false;
                 LinePressed::Closed
             },
@@ -723,7 +741,7 @@ impl State {
         let Some(line) = self.line(host) else {
             return false;
         };
-        line::close_line(&mut self.memory, WINDOW, host, &line);
+        line::close_line(&mut self.memory, self.window, host, &line);
         self.page.copied = false;
         true
     }
@@ -1168,7 +1186,7 @@ mod tests {
     #[test]
     fn a_host_that_was_agreed_to_is_not_asked_about_again() {
         let mut memory = Memory::default();
-        memory.agree_without_encryption(WINDOW, "nothing.example");
+        memory.agree_without_encryption(WindowKind::Ordinary, "nothing.example");
         let screen = screen_for(
             &error("https://nothing.example/", CONNECT),
             true,

@@ -17,6 +17,7 @@ use std::rc::Rc;
 use crate::site::Site;
 use crate::strings::find as words;
 use crate::tab::TabId;
+use crate::window_kind::WindowKind;
 
 /// The zooms that a page can have, in per cent: the list that Chromium has (rule PZ1).
 pub const STEPS: [u32; 17] = [
@@ -117,12 +118,17 @@ pub struct Memory {
     pages: HashMap<TabId, (String, f32)>,
     /// Why the file could not be read, if it could not: nothing is written then (rule PZ3).
     unreadable: Option<String>,
+    /// A private window has zooms of hosts of its own (rule PV2 of
+    /// `docs/design/ux/windows.md`).
+    window: WindowKind,
 }
 
 /// The part of [`Memory`] that the windows share.
 #[derive(Debug)]
 struct Levels {
     hosts: BTreeMap<String, f32>,
+    /// What was set in private windows: never written, and forgotten with the last of them.
+    private_hosts: BTreeMap<String, f32>,
     default: f32,
     changed: bool,
     /// Changes whenever a zoom that a page has might have changed, so that a window that has
@@ -141,13 +147,28 @@ impl Memory {
         Memory {
             shared: Rc::new(RefCell::new(Levels {
                 hosts,
+                private_hosts: BTreeMap::new(),
                 default: 1.0,
                 changed: false,
                 version: 0,
             })),
             pages: HashMap::new(),
             unreadable,
+            window: WindowKind::Ordinary,
         }
+    }
+
+    /// Says what kind of window the memory is in. A private window starts at the default for
+    /// every host: a zoom kept for a site can be read by its page, and would link two visits.
+    pub fn set_window(&mut self, window: WindowKind) {
+        self.window = window;
+    }
+
+    /// The last private window was closed: the zooms set in private windows are forgotten.
+    pub fn forget_private(&self) {
+        let mut levels = self.shared.borrow_mut();
+        levels.private_hosts.clear();
+        levels.version += 1;
     }
 
     /// The memory of another window of the same profile.
@@ -156,6 +177,7 @@ impl Memory {
             shared: self.shared.clone(),
             pages: HashMap::new(),
             unreadable: self.unreadable.clone(),
+            window: WindowKind::Ordinary,
         }
     }
 
@@ -179,7 +201,14 @@ impl Memory {
     pub fn effective(&self, tab: TabId, place: &Place) -> f32 {
         let levels = self.shared.borrow();
         match place {
-            Place::Host(host) => levels.hosts.get(host).copied().unwrap_or(levels.default),
+            Place::Host(host) => if self.window.is_private() {
+                &levels.private_hosts
+            } else {
+                &levels.hosts
+            }
+            .get(host)
+            .copied()
+            .unwrap_or(levels.default),
             Place::Page(address) => match self.pages.get(&tab) {
                 Some((kept, factor)) if kept == address => *factor,
                 _ => levels.default,
@@ -194,6 +223,13 @@ impl Memory {
         let mut levels = self.shared.borrow_mut();
         levels.version += 1;
         match place {
+            Place::Host(host) if self.window.is_private() => {
+                if same(factor, levels.default) {
+                    levels.private_hosts.remove(host);
+                } else {
+                    levels.private_hosts.insert(host.clone(), factor);
+                }
+            },
             Place::Host(host) => {
                 let before = levels.hosts.get(host).copied();
                 if same(factor, levels.default) {
@@ -239,7 +275,9 @@ impl Memory {
     /// Whether the hosts changed since the last call, and so the file is to be written. Never
     /// while the file could not be read.
     pub fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.shared.borrow_mut().changed) && self.unreadable.is_none()
+        !self.window.is_private() &&
+            std::mem::take(&mut self.shared.borrow_mut().changed) &&
+            self.unreadable.is_none()
     }
 
     /// Why the file could not be read, if it could not.
@@ -364,6 +402,31 @@ mod tests {
         assert!(!memory.take_changed());
         assert_eq!(memory.effective(1, &host("example.org")), 1.5);
         assert_eq!(memory.unreadable(), Some("damaged"));
+    }
+
+    /// Rule PV2: nothing of the zoom of a site goes between an ordinary and a private window,
+    /// and what is set in a private window is not written.
+    #[test]
+    fn a_private_window_has_zooms_of_its_own_that_are_never_written() {
+        let mut ordinary = Memory::default();
+        ordinary.set(1, &host("example.org"), 1.5);
+        assert!(ordinary.take_changed());
+        let mut private = ordinary.another();
+        private.set_window(WindowKind::Private);
+        assert_eq!(private.effective(1, &host("example.org")), 1.0);
+        private.set(1, &host("example.org"), 2.0);
+        private.set(1, &host("example.net"), 2.0);
+        assert!(!private.take_changed());
+        assert!(!ordinary.take_changed());
+        assert_eq!(ordinary.effective(1, &host("example.org")), 1.5);
+        assert_eq!(ordinary.effective(1, &host("example.net")), 1.0);
+        assert_eq!(ordinary.hosts().len(), 1);
+        // Another private window has the same, until the last one is closed.
+        let mut second = ordinary.another();
+        second.set_window(WindowKind::Private);
+        assert_eq!(second.effective(1, &host("example.net")), 2.0);
+        ordinary.forget_private();
+        assert_eq!(second.effective(1, &host("example.net")), 1.0);
     }
 
     #[test]

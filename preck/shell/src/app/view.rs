@@ -723,6 +723,9 @@ impl App {
         if let Some(menu) = tab_menu {
             layers = layers.push(menu);
         }
+        if let Some(focused) = state.close_question {
+            layers = layers.push(self.close_question_layer(focused));
+        }
         for gone in self.surfaces.gone() {
             let way = Way::Going(gone.serial);
             layers = layers.extend(match &gone.surface {

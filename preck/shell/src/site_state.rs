@@ -23,7 +23,8 @@ use crate::counter::{BlockedList, Counter, Document};
 use crate::panel::{Control, Facts, Panel, View};
 use crate::site::{Connection, Tls, site_key};
 use crate::site_button::{self, Blocking, Button, Waiting};
-use crate::switch::{self, Blocker, Profile, Settings, Shared, Tab, WindowKind};
+use crate::switch::{self, Blocker, Profile, Settings, Shared, Tab};
+use crate::window_kind::WindowKind;
 
 /// What the engine tells the window about the page, in the order it happens.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -128,6 +129,8 @@ pub struct SiteState {
     profile: Option<Profile>,
     /// The page of the tab that is shown.
     page: PageSite,
+    /// The kind of the window that the button is in.
+    window: WindowKind,
 }
 
 impl SiteState {
@@ -149,7 +152,21 @@ impl SiteState {
             settings: Rc::new(RefCell::new(settings)),
             profile,
             page: PageSite::default(),
+            window: WindowKind::Ordinary,
         }
+    }
+
+    /// Says what kind of window the button is in.
+    pub fn set_window(&mut self, window: WindowKind) {
+        self.window = window;
+    }
+
+    /// The last private window was closed: what was chosen in private windows is forgotten.
+    pub fn forget_private(&mut self) {
+        let mut settings = self.settings.borrow_mut();
+        settings.forget_private();
+        self.shared
+            .replace_private(&settings.private_off, &settings.private_on);
     }
 
     /// The button of another window over the same choices, with no page yet.
@@ -159,6 +176,7 @@ impl SiteState {
             shared: self.shared.clone(),
             profile: self.profile.clone(),
             page: PageSite::default(),
+            window: WindowKind::Ordinary,
         }
     }
 
@@ -246,7 +264,7 @@ impl SiteState {
         Some(switch::blocking_for(
             &site,
             &self.settings.borrow(),
-            WindowKind::Ordinary,
+            self.window,
         ))
     }
 
@@ -255,7 +273,7 @@ impl SiteState {
     /// of a page that could not be loaded, whose site the report is about.
     pub fn blocking_for_report(&self, address: &str) -> Blocking {
         site_key(address).map_or(Blocking::On, |site| {
-            switch::blocking_for(&site, &self.settings.borrow(), WindowKind::Ordinary)
+            switch::blocking_for(&site, &self.settings.borrow(), self.window)
         })
     }
 
@@ -352,7 +370,7 @@ impl SiteState {
         let blocking = self.blocking(address);
         let mut tabs = [Tab {
             id: 0,
-            window: WindowKind::Ordinary,
+            window: self.window,
             site,
             loaded_with_blocking: blocking.is_some_and(Blocking::is_on) != self.page.stale,
             form: self.page.form,
@@ -362,13 +380,20 @@ impl SiteState {
         let Ok(result) = flipped else {
             return false;
         };
-        self.shared.replace(&self.settings.borrow().off_sites);
-        if let Some(profile) = &self.profile &&
-            let Err(error) = profile.write(&self.settings.borrow().off_sites)
-        {
-            eprintln!(
-                "preck-shell: the list of sites where blocking is off could not be written: {error}"
-            );
+        if self.window.is_private() {
+            // Kept in memory only (rule SW6).
+            let settings = self.settings.borrow();
+            self.shared
+                .replace_private(&settings.private_off, &settings.private_on);
+        } else {
+            self.shared.replace(&self.settings.borrow().off_sites);
+            if let Some(profile) = &self.profile &&
+                let Err(error) = profile.write(&self.settings.borrow().off_sites)
+            {
+                eprintln!(
+                    "preck-shell: the list of sites where blocking is off could not be written: {error}"
+                );
+            }
         }
         let reloaded = result.first().is_some_and(|flipped| flipped.reloaded);
         let now_on = result.first().is_some_and(|flipped| flipped.now.is_on());
