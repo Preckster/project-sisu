@@ -862,7 +862,8 @@ pub(crate) fn write(
             js::boa_stub_message!("transferring an object", "6d").to_owned(),
         )));
     }
-    let serialized = js::structured_clone::write(cx, message).map_err(boa_error)?;
+    let serialized = js::structured_clone::write(cx, message, &mut js::structured_clone::NoHost)
+        .map_err(boa_error)?;
     Ok(StructuredSerializedData {
         serialized,
         ..Default::default()
@@ -927,7 +928,8 @@ pub(crate) fn read(
     }
     let mut realm = enter_auto_realm(cx, global);
     let cx = &mut realm.current_realm();
-    js::structured_clone::read(cx, &serialized, rval).map_err(boa_error)?;
+    js::structured_clone::read(cx, &serialized, &mut js::structured_clone::NoHost, rval)
+        .map_err(boa_error)?;
     Ok(vec![])
 }
 

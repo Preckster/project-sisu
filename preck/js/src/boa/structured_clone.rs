@@ -8,7 +8,9 @@
 //! (<https://html.spec.whatwg.org/multipage/#safe-passing-of-structured-data>) for the language's own types
 //! (milestone 6d of `docs/design/boa-swap.md`, section 4.4). SpiderMonkey has its own, so this is Boa's only.
 //!
-//! **Not yet:** the platform objects (6d-2) and transfer (6d-3). Both are refused with a `DataCloneError`.
+//! **Platform objects** are the embedder's: what is none of the language's types is offered to its [`Host`].
+//!
+//! **Not yet:** transfer (6d-3).
 //!
 //! # The format
 //!
@@ -40,8 +42,10 @@ use boa_engine::{
     Context, JsBigInt, JsError, JsNativeError, JsResult, JsString, JsValue, JsVariant, js_string,
 };
 
-use crate::boa::context::JSContext;
+use crate::boa::context::{JSContext, in_native_function};
 use crate::boa::gc::{HandleValue, MutableHandleValue};
+use crate::boa::jsapi::JSObject;
+use crate::boa::object::{object_from_raw, object_to_raw};
 use crate::boa::value::{from_jsval, set_pending, to_jsval};
 
 /// The first bytes of every message.
@@ -72,6 +76,8 @@ mod tag {
     pub(super) const ARRAY: u8 = 19;
     pub(super) const OBJECT: u8 = 20;
     pub(super) const ERROR: u8 = 21;
+    /// An object of the embedder: the three numbers of its [`super::HostObject`].
+    pub(super) const HOST: u8 = 22;
 
     /// In an array or an object: a key and a value follow.
     pub(super) const PROPERTY: u8 = 1;
@@ -117,6 +123,54 @@ pub enum CloneError {
     Thrown,
 }
 
+/// What the bytes hold of an object of the embedder; the rest the embedder keeps beside them, as SpiderMonkey's
+/// callbacks do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostObject {
+    /// Which interface it is.
+    pub interface: u32,
+    /// The key under which the embedder has stored what the object holds.
+    pub name_space: u32,
+    pub index: u32,
+}
+
+/// The objects of the embedder. Both methods are called in the current realm; one that returns
+/// [`CloneError::Thrown`] has set the pending exception.
+pub trait Host {
+    /// Stores what `object` holds, which is none of the language's types. `None`: it is not the embedder's either.
+    /// It must not allocate on the script heap before it has rooted `object`.
+    fn write(
+        &mut self,
+        cx: &mut JSContext,
+        object: *mut JSObject,
+    ) -> Option<Result<HostObject, CloneError>>;
+
+    /// The new object for `object`. **The numbers are not trusted:** they are what [`read`] found in the bytes.
+    fn read(&mut self, cx: &mut JSContext, object: HostObject)
+    -> Result<*mut JSObject, CloneError>;
+}
+
+/// An embedder without objects of its own.
+pub struct NoHost;
+
+impl Host for NoHost {
+    fn write(
+        &mut self,
+        _cx: &mut JSContext,
+        _object: *mut JSObject,
+    ) -> Option<Result<HostObject, CloneError>> {
+        None
+    }
+
+    fn read(
+        &mut self,
+        _cx: &mut JSContext,
+        _object: HostObject,
+    ) -> Result<*mut JSObject, CloneError> {
+        Err(CloneError::DataClone("the data cannot be read"))
+    }
+}
+
 enum Stop {
     DataClone(&'static str),
     Js(JsError),
@@ -125,6 +179,17 @@ enum Stop {
 impl From<JsError> for Stop {
     fn from(error: JsError) -> Self {
         Stop::Js(error)
+    }
+}
+
+/// What a [`Host`] gave. A pending exception has been taken by `in_native_function` before this is seen, so
+/// [`CloneError::Thrown`] without one is the embedder's mistake and reads as a refusal.
+impl From<CloneError> for Stop {
+    fn from(error: CloneError) -> Self {
+        match error {
+            CloneError::DataClone(message) => Stop::DataClone(message),
+            CloneError::Thrown => Stop::DataClone("the object cannot be cloned"),
+        }
     }
 }
 
@@ -149,15 +214,20 @@ fn too_deep() -> Stop {
 }
 
 /// `StructuredSerialize` of `value`.
-pub fn write(cx: &mut JSContext, value: HandleValue) -> Result<Vec<u8>, CloneError> {
+pub fn write(
+    cx: &mut JSContext,
+    value: HandleValue,
+    host: &mut dyn Host,
+) -> Result<Vec<u8>, CloneError> {
     // SAFETY: the handle holds a live value.
     let value = unsafe { from_jsval(value.get()) };
-    let result = serialize(&value, &mut cx.state().ctx);
+    let result = serialize(&value, &mut cx.state().ctx, host);
     result.map_err(|stop| stop.report(cx))
 }
 
-fn serialize(value: &JsValue, context: &mut Context) -> Result<Vec<u8>, Stop> {
+fn serialize(value: &JsValue, context: &mut Context, host: &mut dyn Host) -> Result<Vec<u8>, Stop> {
     let mut writer = Writer {
+        host,
         bytes: MAGIC.to_vec(),
         seen: HashMap::new(),
     };
@@ -166,8 +236,9 @@ fn serialize(value: &JsValue, context: &mut Context) -> Result<Vec<u8>, Stop> {
     Ok(writer.bytes)
 }
 
-fn deserialize(bytes: &[u8], context: &mut Context) -> Result<JsValue, Stop> {
+fn deserialize(bytes: &[u8], context: &mut Context, host: &mut dyn Host) -> Result<JsValue, Stop> {
     Reader {
+        host,
         bytes,
         objects: Vec::new(),
     }
@@ -178,9 +249,10 @@ fn deserialize(bytes: &[u8], context: &mut Context) -> Result<JsValue, Stop> {
 pub fn read(
     cx: &mut JSContext,
     bytes: &[u8],
+    host: &mut dyn Host,
     mut rval: MutableHandleValue,
 ) -> Result<(), CloneError> {
-    let result = deserialize(bytes, &mut cx.state().ctx);
+    let result = deserialize(bytes, &mut cx.state().ctx, host);
     match result {
         Ok(value) => {
             rval.set(to_jsval(cx, &value).expect("every value has a `JSVal`"));
@@ -190,14 +262,15 @@ pub fn read(
     }
 }
 
-struct Writer {
+struct Writer<'h> {
+    host: &'h mut dyn Host,
     bytes: Vec<u8>,
     /// The number of every object that was written. The map keeps them alive, so that an object that a getter made
     /// and dropped cannot give its address, and with it its number, to another.
     seen: HashMap<JsObject, u32>,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn byte(&mut self, byte: u8) {
         self.bytes.push(byte);
     }
@@ -337,6 +410,11 @@ impl Writer {
             self.byte(tag::ARRAY);
             self.u32(length as usize)?;
             self.properties(object, context)?;
+        } else if let Some(written) = self.host_object(object, context)? {
+            self.byte(tag::HOST);
+            for number in [written.interface, written.name_space, written.index] {
+                self.bytes.extend(number.to_le_bytes());
+            }
         } else if object.is_ordinary() && !object.is_callable() {
             self.byte(tag::OBJECT);
             self.properties(object, context)?;
@@ -344,6 +422,20 @@ impl Writer {
             return Err(Stop::DataClone("the object cannot be cloned"));
         }
         Ok(())
+    }
+
+    fn host_object(
+        &mut self,
+        object: &JsObject,
+        context: &mut Context,
+    ) -> Result<Option<HostObject>, Stop> {
+        let raw = object_to_raw(object);
+        // `object` is a root for as long as `self.seen` holds it.
+        match in_native_function(context, |cx| self.host.write(cx, raw))? {
+            None => Ok(None),
+            Some(Ok(written)) => Ok(Some(written)),
+            Some(Err(error)) => Err(error.into()),
+        }
     }
 
     fn array_buffer(&mut self, object: &JsObject) -> Result<(), Stop> {
@@ -505,14 +597,15 @@ impl Writer {
 /// The bytes are wrong.
 const CORRUPT: Stop = Stop::DataClone("the data cannot be read");
 
-struct Reader<'a> {
+struct Reader<'a, 'h> {
+    host: &'h mut dyn Host,
     /// What is left to read.
     bytes: &'a [u8],
     /// The objects in the order of their numbers. `None` while a view waits for its buffer.
     objects: Vec<Option<JsObject>>,
 }
 
-impl<'a> Reader<'a> {
+impl<'a> Reader<'a, '_> {
     fn message(&mut self, context: &mut Context) -> Result<JsValue, Stop> {
         if self.array::<4>()? != MAGIC || u32::from_le_bytes(self.array()?) != VERSION {
             return Err(Stop::DataClone("the data has another format"));
@@ -716,6 +809,18 @@ impl<'a> Reader<'a> {
                 object
             },
             tag::ERROR => self.error(context)?,
+            tag::HOST => {
+                let written = HostObject {
+                    interface: self.u32()?,
+                    name_space: self.u32()?,
+                    index: self.u32()?,
+                };
+                let object = in_native_function(context, |cx| self.host.read(cx, written))??;
+                let object = std::ptr::NonNull::new(object).ok_or(CORRUPT)?;
+                // SAFETY: the embedder has just made it, and nothing has allocated since.
+                let object = unsafe { object_from_raw(object) };
+                self.number(object)
+            },
             _ => return Err(CORRUPT),
         };
         Ok(object)
@@ -868,10 +973,10 @@ mod tests {
     fn copies(make: &str, check: &str) {
         let context = &mut new_context();
         let value = eval(context, make);
-        let Ok(bytes) = serialize(&value, context) else {
+        let Ok(bytes) = serialize(&value, context, &mut NoHost) else {
             panic!("{make} is not written");
         };
-        let Ok(copy) = deserialize(&bytes, context) else {
+        let Ok(copy) = deserialize(&bytes, context, &mut NoHost) else {
             panic!("{make} is not read");
         };
         context
@@ -888,7 +993,10 @@ mod tests {
         let context = &mut new_context();
         let value = eval(context, make);
         assert!(
-            matches!(serialize(&value, context), Err(Stop::DataClone(_))),
+            matches!(
+                serialize(&value, context, &mut NoHost),
+                Err(Stop::DataClone(_))
+            ),
             "{make} is not refused"
         );
     }
@@ -1003,7 +1111,7 @@ mod tests {
                 .and_then(|buffer| buffer.detach(&JsValue::undefined()))
                 .expect("the buffer is detached");
             assert!(matches!(
-                serialize(&value, context),
+                serialize(&value, context, &mut NoHost),
                 Err(Stop::DataClone(_))
             ));
             refused(
@@ -1079,7 +1187,7 @@ mod tests {
         in_the_mode(|| {
             let context = &mut new_context();
             let value = eval(context, "({ get a() { throw new SyntaxError('mine') } })");
-            let Err(Stop::Js(error)) = serialize(&value, context) else {
+            let Err(Stop::Js(error)) = serialize(&value, context, &mut NoHost) else {
                 panic!("the exception is lost");
             };
             assert!(error.to_string().contains("mine"));
@@ -1101,7 +1209,10 @@ mod tests {
                     context,
                     "var a = {}; for (let i = 0; i < 1000000; i++) a = { a }; a",
                 );
-                assert!(matches!(serialize(&value, context), Err(Stop::Js(_))));
+                assert!(matches!(
+                    serialize(&value, context, &mut NoHost),
+                    Err(Stop::Js(_))
+                ));
 
                 let mut bytes = MAGIC.to_vec();
                 bytes.extend(VERSION.to_le_bytes());
@@ -1109,7 +1220,10 @@ mod tests {
                 for _ in 0..1_000_000 {
                     bytes.extend([tag::SET, 1, 0, 0, 0]);
                 }
-                assert!(matches!(deserialize(&bytes, context), Err(Stop::Js(_))));
+                assert!(matches!(
+                    deserialize(&bytes, context, &mut NoHost),
+                    Err(Stop::Js(_))
+                ));
             })
             .unwrap()
             .join()
@@ -1129,13 +1243,79 @@ mod tests {
         [&[tag::ARRAY_BUFFER, 1][..], &max.to_le_bytes(), &[0; 8]].concat()
     }
 
+    /// Takes every object with an `id` for its own, and reads one back as `{ read: id }`.
+    #[derive(Default)]
+    struct Ids {
+        read: u32,
+    }
+
+    impl Host for Ids {
+        fn write(
+            &mut self,
+            cx: &mut JSContext,
+            object: *mut JSObject,
+        ) -> Option<Result<HostObject, CloneError>> {
+            // SAFETY: the writer keeps the object alive.
+            let object = unsafe { object_from_raw(std::ptr::NonNull::new(object).unwrap()) };
+            let id = object.get(js_string!("id"), &mut cx.state().ctx).unwrap();
+            Some(Ok(HostObject {
+                interface: 9,
+                name_space: 1,
+                index: id.as_number()? as u32,
+            }))
+        }
+
+        fn read(
+            &mut self,
+            cx: &mut JSContext,
+            object: HostObject,
+        ) -> Result<*mut JSObject, CloneError> {
+            assert_eq!((object.interface, object.name_space), (9, 1));
+            self.read += 1;
+            let object = ObjectInitializer::new(&mut cx.state().ctx)
+                .property(js_string!("read"), object.index, Attribute::all())
+                .build();
+            Ok(object_to_raw(&object))
+        }
+    }
+
+    #[test]
+    fn an_object_of_the_embedder_goes_through_its_host() {
+        in_the_mode(|| {
+            let context = &mut new_context();
+            let value = eval(context, "const h = { id: 7 }; ({ a: h, b: h, c: {} })");
+            let mut host = Ids::default();
+            let bytes =
+                serialize(&value, context, &mut host).unwrap_or_else(|_| panic!("not written"));
+            let copy =
+                deserialize(&bytes, context, &mut host).unwrap_or_else(|_| panic!("not read"));
+            context
+                .register_global_property(js_string!("copy"), copy, Attribute::all())
+                .unwrap();
+            assert!(
+                eval(
+                    context,
+                    "copy.a === copy.b && copy.a.read === 7 && !('read' in copy.c)"
+                )
+                .to_boolean()
+            );
+            assert_eq!(host.read, 1);
+            // Bytes that name an object of an embedder, for one that has none.
+            assert!(matches!(
+                deserialize(&bytes, context, &mut NoHost),
+                Err(Stop::DataClone(_))
+            ));
+        });
+    }
+
     /// The layout of version 1. What IndexedDB wrote stays readable: a change here needs a new version.
     #[test]
     fn the_bytes_of_version_1() {
         in_the_mode(|| {
             let context = &mut new_context();
             let value = eval(context, "({ a: [true, 'b'] })");
-            let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
+            let bytes =
+                serialize(&value, context, &mut NoHost).unwrap_or_else(|_| panic!("not written"));
             let mut expected = b"SCLN\x01\0\0\0".to_vec();
             expected.extend([20, 1, 1, 0, 0, 0, 0, b'a']);
             expected.extend([19, 2, 0, 0, 0]);
@@ -1204,7 +1384,10 @@ mod tests {
             ];
             for bytes in wrong {
                 assert!(
-                    matches!(deserialize(&bytes, context), Err(Stop::DataClone(_))),
+                    matches!(
+                        deserialize(&bytes, context, &mut NoHost),
+                        Err(Stop::DataClone(_))
+                    ),
                     "{bytes:?} is read"
                 );
             }
@@ -1213,11 +1396,15 @@ mod tests {
                 context,
                 "[1.5, 'é€', 2n, /x/g, new Date(0), new Int8Array(2), new Map([[1, 2]]), new Error('m')]",
             );
-            let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
+            let bytes =
+                serialize(&value, context, &mut NoHost).unwrap_or_else(|_| panic!("not written"));
             for length in 0..bytes.len() {
-                assert!(deserialize(&bytes[..length], context).is_err(), "{length}");
+                assert!(
+                    deserialize(&bytes[..length], context, &mut NoHost).is_err(),
+                    "{length}"
+                );
             }
-            assert!(deserialize(&bytes, context).is_ok());
+            assert!(deserialize(&bytes, context, &mut NoHost).is_ok());
         });
     }
 }
