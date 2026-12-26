@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
@@ -61,10 +61,12 @@ fn server() -> (Server, Url) {
     (server, url)
 }
 
-/// As [`server`]. `/slow` has a picture, which is not answered while the flag is set.
+/// As [`server`]. `/slow` has a picture, which is not answered while the flag is set. Each answer
+/// names a picture of its own: one that the engine has already would not be waited for.
 fn holding_server() -> (Server, Url, Arc<AtomicBool>) {
     let hold = Arc::new(AtomicBool::new(false));
     let held = hold.clone();
+    let pictures = AtomicUsize::new(0);
     let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
@@ -76,9 +78,10 @@ fn holding_server() -> (Server, Url, Arc<AtomicBool>) {
                 }
             }
             let picture = if path == "/slow" {
-                "<img src='/picture'>"
+                let number = pictures.fetch_add(1, Ordering::SeqCst);
+                format!("<img src='/picture?{number}'>")
             } else {
-                ""
+                String::new()
             };
             let body = format!(
                 "<!DOCTYPE html><title>{path}</title><body style='height: 3000px'>\
@@ -113,6 +116,11 @@ fn back_to_a_slow_page(servo_test: &ServoTest, url: &Url, hold: &AtomicBool) -> 
     hold.store(true, Ordering::SeqCst);
     tab.go_back(1);
     assert!(wait_for_title(servo_test, &tab, "/slow"));
+    assert_eq!(
+        run_while_loading(servo_test, &tab, "document.readyState == 'complete'"),
+        Some(JSValue::Boolean(false)),
+        "the picture does not hold the page"
+    );
     tab
 }
 
