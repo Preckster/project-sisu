@@ -89,6 +89,10 @@ function collected() {
     await attempt("history.replaceState", () => history.replaceState({ a: 1 }, ""));
     await attempt("performance.mark", () => performance.mark("a", { detail: { a: 1 } }));
     await attempt("IDBObjectStore.put", store);
+    await attempt("transfer of a buffer", () => {
+        const buffer = new ArrayBuffer(1);
+        structuredClone(buffer, { transfer: [buffer] });
+    });
     await attempt("inline module", () => reported("script", { type: "module" }, "log('a module ran')"));
     await attempt("external module", () =>
         reported("script", { type: "module", src: "data:text/javascript,log('a module ran')" }, ""));

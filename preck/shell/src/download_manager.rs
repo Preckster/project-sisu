@@ -705,14 +705,20 @@ mod tests {
     use crate::download_transfer::{Incoming, Poll};
     use crate::window_kind::WindowKind;
 
-    /// A private row in this state with a `.part` file, in `folder`.
-    fn row(manager: &mut Manager, state: State) -> (u64, std::path::PathBuf) {
+    /// A private row in this state, with nothing written for it.
+    fn bare_row(manager: &mut Manager, state: State) -> u64 {
         let head = Head {
             url: "http://example.org/a.bin".to_owned(),
             ..Head::default()
         };
         let id = manager.add_row(WindowKind::Private, &head, state);
         assert!(id >= PRIVATE_IDS);
+        id
+    }
+
+    /// A private row in this state with a `.part` file, in `folder`.
+    fn row(manager: &mut Manager, state: State) -> (u64, std::path::PathBuf) {
+        let id = bare_row(manager, state);
         let part = manager.job_for(id, 0, false, false).part;
         std::fs::write(&part, b"sesame").expect("written");
         (id, part)
@@ -789,8 +795,9 @@ mod tests {
         if let Some(folder) = std::env::var_os(KILLED) {
             // A private download of a file that never ends.
             let mut manager = manager(Path::new(&folder));
-            let (id, part) = row(&mut manager, State::Running);
-            std::fs::remove_file(part).expect("removed");
+            // No file with bytes before the transfer: the parent takes the first one it sees
+            // for the transfer's, and kills this run.
+            let id = bare_row(&mut manager, State::Running);
             let job = manager.job_for(id, 0, false, false);
             let mut sent = false;
             let source = move |wait| {
