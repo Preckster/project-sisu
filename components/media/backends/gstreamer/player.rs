@@ -376,9 +376,11 @@ impl PlayerInner {
             return Err(PlayerError::SeekOutOfRange);
         }
 
-        let time = time * 1_000_000_000.;
-        self.player
-            .seek(gstreamer::ClockTime::from_nseconds(time as u64));
+        let Some(target) = seek_target(time) else {
+            gstreamer::warning!(self.cat, obj = &self.player, "Trying to seek out of range");
+            return Err(PlayerError::SeekOutOfRange);
+        };
+        self.player.seek(target);
         Ok(())
     }
 
@@ -458,13 +460,9 @@ impl PlayerInner {
     pub fn seekable(&self) -> Vec<Range<f64>> {
         // if the servosrc is seekable, we should return the duration of the media
         if let Some(metadata) = self.last_metadata.as_ref() &&
-            metadata.is_seekable &&
-            let Some(duration) = metadata.duration
+            metadata.is_seekable
         {
-            return vec![Range {
-                start: 0.0,
-                end: duration.as_secs_f64(),
-            }];
+            return vec![seekable_range(metadata.duration)];
         }
 
         // if the servosrc is not seekable, we should return the buffered range
@@ -1424,9 +1422,46 @@ fn flush_sink_pads(pipeline: &gstreamer::Element) {
     }
 }
 
+/// What can be sought in a seekable resource. A length that is not known yet is Infinity to the
+/// page, which may seek all the same: with no range, the element would drop that seek (issue
+/// #1488).
+fn seekable_range(duration: Option<time::Duration>) -> Range<f64> {
+    Range {
+        start: 0.0,
+        end: duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
+    }
+}
+
+/// Where GStreamer is told to go for a time in seconds, `None` for one that it cannot be told.
+/// While the length is unknown, no end cuts what a page asks for, such as `Number.MAX_VALUE`:
+/// `ClockTime` panics at `u64::MAX`, and GStreamer's seek takes a signed number.
+fn seek_target(time: f64) -> Option<gstreamer::ClockTime> {
+    let nanoseconds = time * 1_000_000_000.;
+    (nanoseconds < i64::MAX as f64).then(|| gstreamer::ClockTime::from_nseconds(nanoseconds as u64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_too_large_for_the_clock_is_not_sought() {
+        assert_eq!(seek_target(f64::MAX), None);
+        assert_eq!(seek_target(1e101), None);
+        assert_eq!(
+            seek_target(1.5),
+            Some(gstreamer::ClockTime::from_mseconds(1500))
+        );
+    }
+
+    #[test]
+    fn a_resource_of_unknown_length_can_be_sought() {
+        assert_eq!(seekable_range(None), 0.0..f64::INFINITY);
+        assert_eq!(
+            seekable_range(Some(time::Duration::from_millis(1500))),
+            0.0..1.5
+        );
+    }
 
     /// Runs `_await` twice on a thread of its own and returns what it got.
     fn await_twice(channel: SeekChannel) -> mpsc::Receiver<[bool; 2]> {
