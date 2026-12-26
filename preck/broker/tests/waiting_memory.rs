@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::{
     ConsoleLogLevel, Cursor, CursorMetadata, EmbedderMsg, EventLoopWaker, Image, NamedCursor,
-    REGION_WEIGHT_PER_GATE, ScriptToEmbedderChan, UNTAKEN_BYTES_PER_GATE, UNTAKEN_PER_GATE,
-    WAITING_FOR_THE_CONSTELLATION, queue_for_processes, route_for_processes,
+    REGION_WEIGHT_PER_GATE, ScriptToEmbedderChan, UNTAKEN_BYTES_OF_ALL, UNTAKEN_BYTES_PER_GATE,
+    UNTAKEN_PER_GATE, WAITING_BYTES_FOR_THE_CONSTELLATION, WAITING_FOR_THE_CONSTELLATION,
+    queue_for_processes, route_for_processes,
 };
 use net_traits::ResourceThreads;
 use pixels::PixelFormat;
@@ -46,6 +47,11 @@ const EACH: usize = 1 << 20;
 /// that wait, the one in the hand of the reading thread, the one in the gate's, and what the
 /// kernel's buffers of the two channels may hold of others.
 const MOST_AHEAD: usize = WAITING_FOR_THE_CONSTELLATION + 8;
+/// A message of which the constellation's reader holds only a few by their bytes.
+const LARGE: usize = 8 << 20;
+/// Those that wait, the one in the hand of the reading thread and of the gate, and two to spare.
+/// The sockets hold no whole message of this size.
+const MOST_LARGE_AHEAD: usize = WAITING_BYTES_FOR_THE_CONSTELLATION / LARGE + 4;
 /// The same for the window, whose queue is bounded by bytes for messages this large.
 const MOST_AHEAD_OF_THE_WINDOW: usize = UNTAKEN_BYTES_PER_GATE / EACH + 4;
 
@@ -61,9 +67,10 @@ fn several_processes() {
 }
 
 /// `waiting_here` says how many messages the first process has taken in, from the count of those
-/// that have left the sender.
+/// that have left the sender. At most `most` may be there while nothing is read.
 fn flood<T>(
     label: &str,
+    (messages, most): (usize, usize),
     message: impl Fn() -> T + Send + 'static,
     waiting_here: impl Fn(usize) -> usize,
 ) where
@@ -78,7 +85,7 @@ fn flood<T>(
     let sent = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&sent);
     let sender = thread::spawn(move || {
-        for _ in 0..MESSAGES {
+        for _ in 0..messages {
             if gate.send(message()).is_err() {
                 break;
             }
@@ -89,11 +96,11 @@ fn flood<T>(
     let ahead = waiting_here(sent.load(Ordering::SeqCst));
     assert!(ahead >= 1, "{label}: nothing is counted");
     assert!(
-        ahead <= MOST_AHEAD,
-        "{label}: {ahead} messages of 1 MiB are in the first process or gone while nobody read"
+        ahead <= most,
+        "{label}: {ahead} messages are in the first process or gone while nobody read"
     );
     // The process waited and was not ended: every message arrives once the reader goes on.
-    for _ in 0..MESSAGES {
+    for _ in 0..messages {
         waiting
             .recv_timeout(Duration::from_secs(30))
             .expect("the next message")
@@ -105,12 +112,63 @@ fn flood<T>(
 
 #[test]
 fn what_one_process_sends_in_messages_does_not_fill_the_first_processs_memory() {
-    flood("data", || "x".repeat(EACH), |sent| sent);
+    let bounds = (MESSAGES, MOST_AHEAD);
+    flood("data", bounds, || "x".repeat(EACH), |sent| sent);
 }
 
-/// The shared memory regions of 1 MiB that are mapped here. A region is mapped when its message
+#[test]
+fn large_messages_wait_for_the_constellation_by_their_bytes() {
+    let bounds = (32, MOST_LARGE_AHEAD);
+    flood("large data", bounds, || "x".repeat(LARGE), |sent| sent);
+}
+
+#[test]
+fn small_messages_wait_for_the_constellation_by_their_number() {
+    // Far more of these than 16 fit into the bound in bytes. A length that no other test maps.
+    const SMALL: usize = 37 * 4096;
+    flood(
+        "small shared memory",
+        (MESSAGES, MOST_AHEAD),
+        || GenericSharedMemory::from_byte(1, SMALL),
+        |_| mapped_regions(SMALL),
+    );
+}
+
+#[test]
+fn large_shared_memory_waits_for_the_constellation_by_its_bytes() {
+    flood(
+        "large shared memory",
+        (32, MOST_LARGE_AHEAD),
+        || GenericSharedMemory::from_byte(1, LARGE),
+        |_| mapped_regions(LARGE),
+    );
+}
+
+#[test]
+fn a_reader_that_waits_for_room_goes_on_when_its_queue_is_dropped() {
+    several_processes();
+    let (target, port) = channel::<String>().expect("a channel");
+    let waiting = route_for_processes(port, true);
+    let sender = thread::spawn(move || {
+        for _ in 0..8 {
+            if target.send("x".repeat(LARGE)).is_err() {
+                break;
+            }
+        }
+    });
+    thread::sleep(Duration::from_secs(1));
+    assert!(!sender.is_finished(), "nothing was held back");
+    drop(waiting);
+    let until = Instant::now() + Duration::from_secs(30);
+    while !sender.is_finished() {
+        assert!(Instant::now() < until, "the reader still waits");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The shared memory regions of `length` bytes that are mapped here. A region is mapped when its message
 /// is read, and the sender's own mapping goes when the message has left.
-fn mapped_regions() -> usize {
+fn mapped_regions(length: usize) -> usize {
     std::fs::read_to_string("/proc/self/maps")
         .expect("the mappings")
         .lines()
@@ -121,7 +179,7 @@ fn mapped_regions() -> usize {
                 usize::from_str_radix(to, 16).unwrap_or(0) -
                     usize::from_str_radix(from, 16).unwrap_or(0)
             });
-            size == Some(EACH) && line.contains("memfd:")
+            size == Some(length) && line.contains("memfd:")
         })
         .count()
 }
@@ -132,8 +190,9 @@ fn what_one_process_sends_in_shared_memory_does_not_fill_the_first_processs_memo
     // are not the first process's memory until it reads them. So count what it has mapped.
     flood(
         "shared memory",
+        (MESSAGES, MOST_AHEAD),
         || GenericSharedMemory::from_byte(1, EACH),
-        |_| mapped_regions(),
+        |_| mapped_regions(EACH),
     );
 }
 
@@ -226,7 +285,7 @@ fn next(queue: &Receiver<EmbedderMsg>) -> EmbedderMsg {
             .recv_timeout(Duration::from_secs(30))
             .expect("the next message")
         {
-            EmbedderMsg::TakenByTheWindow(_) => {},
+            EmbedderMsg::TakenByTheWindow(..) => {},
             message => return message,
         }
     }
@@ -256,6 +315,95 @@ fn what_one_process_says_to_a_window_that_is_behind_does_not_pile_up() {
     }
     sender.join().expect("the sender");
     assert_eq!(window.record.refused(), 0);
+}
+
+#[test]
+fn large_messages_of_several_processes_for_the_window_share_one_room() {
+    const PROCESSES: usize = 4;
+    const EACH_PROCESS: usize = 3;
+    // Two of these fit in the room, a third does not.
+    const TEXT: usize = UNTAKEN_BYTES_OF_ALL / 8 * 3;
+    // Each in a thread of its own, which `window` gives its namespace.
+    let windows: Vec<Window> = (0..PROCESSES)
+        .map(|_| thread::spawn(window).join().expect("a window"))
+        .collect();
+    let senders: Vec<_> = windows
+        .iter()
+        .map(|window| {
+            let process = window.process.clone();
+            let webview = window.webview;
+            thread::spawn(move || {
+                for _ in 0..EACH_PROCESS {
+                    process
+                        .send(EmbedderMsg::Status(webview, Some("x".repeat(TEXT))))
+                        .expect("the gate takes it");
+                }
+            })
+        })
+        .collect();
+    thread::sleep(Duration::from_secs(3));
+    let waiting: usize = windows
+        .iter()
+        .map(|window| std::iter::from_fn(|| window.queue.try_recv().ok()).collect::<Vec<_>>())
+        .collect::<Vec<_>>()
+        .iter()
+        .map(|taken| {
+            taken
+                .iter()
+                .filter(|message| matches!(message, EmbedderMsg::Status(..)))
+                .count()
+        })
+        .sum();
+    assert_eq!(waiting, 2, "large messages that waited for the window");
+    // What was taken gave its room back, and every process gets on.
+    let mut heard = waiting;
+    let until = Instant::now() + Duration::from_secs(60);
+    while heard < PROCESSES * EACH_PROCESS {
+        for window in &windows {
+            while let Ok(message) = window.queue.try_recv() {
+                heard += usize::from(matches!(message, EmbedderMsg::Status(..)));
+            }
+        }
+        assert!(Instant::now() < until, "{heard} heard");
+        thread::sleep(Duration::from_millis(10));
+    }
+    for sender in senders {
+        sender.join().expect("the sender");
+    }
+    // The room is given in the order in which it was asked for. Here and not in a test of its own:
+    // there is one room for the whole test process.
+    // A marker comes just behind its message, and holds room until it is taken.
+    thread::sleep(Duration::from_secs(1));
+    for window in &windows {
+        while window.queue.try_recv().is_ok() {}
+    }
+    let say = |window: &Window, length: usize| {
+        window
+            .process
+            .send(EmbedderMsg::Status(
+                window.webview,
+                Some("x".repeat(length)),
+            ))
+            .expect("the gate takes it");
+        thread::sleep(Duration::from_secs(1));
+    };
+    // The whole queue is taken: the marker behind a message gives its room back.
+    let said = |window: &Window| {
+        std::iter::from_fn(|| window.queue.try_recv().ok())
+            .filter(|message| matches!(message, EmbedderMsg::Status(..)))
+            .count() >
+            0
+    };
+    // The first is not taken, the second is larger than the room, the third would fit.
+    say(&windows[0], TEXT);
+    say(&windows[1], UNTAKEN_BYTES_OF_ALL + 1);
+    say(&windows[2], TEXT);
+    assert!(!said(&windows[2]), "it went past one that asked before it");
+    assert!(said(&windows[0]));
+    thread::sleep(Duration::from_secs(2));
+    assert!(said(&windows[1]));
+    thread::sleep(Duration::from_secs(2));
+    assert!(said(&windows[2]));
 }
 
 #[test]
@@ -397,7 +545,7 @@ fn read_late(message: fn(WebViewId) -> EmbedderMsg, go: fn(&ProcessRecord, Pipel
     let mut heard = 0;
     while heard + window.record.refused() < SENT {
         match window.queue.recv_timeout(Duration::from_millis(100)) {
-            Ok(EmbedderMsg::TakenByTheWindow(_)) | Err(_) => {},
+            Ok(EmbedderMsg::TakenByTheWindow(..)) | Err(_) => {},
             Ok(_) => heard += 1,
         }
         assert!(Instant::now() < until, "{heard} heard");
