@@ -145,6 +145,10 @@ impl WebGLQuery {
     }
 
     fn update_results(&self, context: &WebGLRenderingContext) {
+        // The context may have been restored since this was asked for.
+        if context.validate_ownership(self).is_err() {
+            return;
+        }
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::GetQueryState(
             sender,

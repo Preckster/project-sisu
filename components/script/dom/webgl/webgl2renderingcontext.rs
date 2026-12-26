@@ -190,14 +190,48 @@ impl WebGL2RenderingContext {
         let base =
             WebGLRenderingContext::new(cx, global, canvas, WebGLVersion::WebGL2, size, attrs)?;
         let default_transform_feedback = WebGLTransformFeedback::new_default(cx, &base);
-        Some(reflect_dom_object(
+        let context = reflect_dom_object(
             cx,
             Box::new(WebGL2RenderingContext::new_inherited(
                 &base,
                 &default_transform_feedback,
             )),
             global,
-        ))
+        );
+        base.set_webgl2(&context);
+        Some(context)
+    }
+
+    /// The part of [`WebGLRenderingContext`]'s reset after a restore that is WebGL 2's.
+    pub(crate) fn reset_state(&self) {
+        self.occlusion_query.set(None);
+        self.primitives_query.set(None);
+        for sampler in &self.samplers {
+            sampler.set(None);
+        }
+        self.bound_copy_read_buffer.set(None);
+        self.bound_copy_write_buffer.set(None);
+        self.bound_pixel_pack_buffer.set(None);
+        self.bound_pixel_unpack_buffer.set(None);
+        self.bound_transform_feedback_buffer.set(None);
+        self.bound_uniform_buffer.set(None);
+        for binding in self
+            .indexed_uniform_buffer_bindings
+            .iter()
+            .chain(&self.indexed_transform_feedback_buffer_bindings)
+        {
+            binding.buffer.set(None);
+            binding.start.set(0);
+            binding.size.set(0);
+        }
+        self.current_transform_feedback.set(None);
+        self.default_transform_feedback.reset();
+        self.texture_pack_row_length.set(0);
+        self.texture_pack_skip_pixels.set(0);
+        self.texture_pack_skip_rows.set(0);
+        self.enable_rasterizer_discard.set(false);
+        self.default_fb_readbuffer.set(constants::BACK);
+        self.default_fb_drawbuffer.set(constants::BACK);
     }
 
     /// The transform feedback object that is bound.
