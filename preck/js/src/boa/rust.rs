@@ -339,7 +339,7 @@ pub(super) fn syntax_error(
     filename: &str,
     first_line: u32,
 ) -> JsError {
-    parse_error(error, padded, filename, first_line).error
+    parse_error(error, padded, filename, first_line).error.clone()
 }
 
 /// The error to keep for a text that Boa could not parse: the `SyntaxError` without the place in its message, and

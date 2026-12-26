@@ -20,7 +20,10 @@ use js::realm::CurrentRealm;
 use net_traits::request::Referrer;
 
 use crate::dom::bindings::error::{Error, ErrorToJsval};
+use crate::dom::bindings::root::Dom;
 use crate::dom::globalscope::GlobalScope;
+use crate::realms::enter_auto_realm;
+use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::import_map::{ImportMap, ReferringScript};
 use crate::scripting::module_loading::{LoadState, module_type_allowed};
@@ -34,6 +37,8 @@ struct GraphLoad {
     visited: RefCell<HashSet<*const ModuleTree>>,
     /// The fetches that have not answered, and one while the walk from the top goes on.
     pending: Cell<usize>,
+    /// Whether the result is decided: [`settle`] runs once.
+    settled: Cell<bool>,
 }
 
 /// <https://tc39.es/ecma262/#sec-LoadRequestedModules> of the module script of `state`, then steps 6 and 7 of
@@ -46,6 +51,7 @@ pub(crate) fn load_requested_modules(cx: &mut CurrentRealm, state: Rc<LoadState>
         state,
         visited: RefCell::default(),
         pending: Cell::new(1),
+        settled: Cell::new(false),
     });
     load_requests(cx, &graph, top);
     one_answered(cx, &graph);
@@ -53,44 +59,93 @@ pub(crate) fn load_requested_modules(cx: &mut CurrentRealm, state: Rc<LoadState>
 
 /// Whether the graph has its result already: a request of it failed, or the load was abandoned.
 fn is_over(graph: &GraphLoad) -> bool {
-    graph.state.on_complete.borrow().is_none()
+    graph.settled.get() || graph.state.on_complete.borrow().is_none()
 }
 
 /// Takes one off the pending fetches, and links the graph after the last.
 fn one_answered(cx: &mut CurrentRealm, graph: &GraphLoad) {
     graph.pending.set(graph.pending.get() - 1);
-    if graph.pending.get() != 0 {
-        return;
+    if graph.pending.get() == 0 && !is_over(graph) {
+        settle(cx, graph, Outcome::Loaded);
     }
-    // Both are gone if a request failed or the load was abandoned.
-    let Some(on_complete) = graph.state.on_complete.borrow_mut().take() else {
-        return;
-    };
-    let module_script = graph.state.module_script.borrow_mut().take().unwrap();
-
-    // Step 6.1. Perform record.Link().
-    let record = module_script.record().unwrap();
-    if js::modules::link(cx, &record).is_err() {
-        let exception = RethrowError::from_pending_exception(cx);
-        module_script.set_rethrow_error(cx.no_gc(), exception.handle());
-    }
-
-    // Step 6.2. Run onComplete given moduleScript.
-    on_complete(cx, Some(module_script));
 }
 
 /// Ends the load: with `error` as the error to rethrow (step 7.1), or with no module script (step 7.2).
 fn fail(cx: &mut CurrentRealm, graph: &GraphLoad, error: Option<RethrowError>) {
-    let Some(on_complete) = graph.state.on_complete.borrow_mut().take() else {
+    if is_over(graph) {
         return;
-    };
-    let module_script = graph.state.module_script.borrow_mut().take().unwrap();
-    match error {
+    }
+    let outcome = match error {
         Some(error) => {
-            module_script.set_rethrow_error(cx.no_gc(), error.handle());
-            on_complete(cx, Some(module_script));
+            if let Some(module_script) = graph.state.module_script.borrow().as_ref() {
+                module_script.set_rethrow_error(cx.no_gc(), error.handle());
+            }
+            Outcome::Failed
         },
-        None => on_complete(cx, None),
+        None => Outcome::Nothing,
+    };
+    settle(cx, graph, outcome);
+}
+
+/// How the loading of a graph ended.
+#[derive(Clone, Copy, MallocSizeOf)]
+enum Outcome {
+    /// Every record has its imports: the graph is linked.
+    Loaded,
+    /// The module script has its error to rethrow.
+    Failed,
+    /// There is no module script.
+    Nothing,
+}
+
+/// Settles the loading. What follows runs in a microtask, as after SpiderMonkey's promise of
+/// `LoadRequestedModules`: a graph that is all in the module map is loaded while the `<script>` element is still
+/// being prepared, and the element is not yet in the document's lists then.
+fn settle(cx: &mut CurrentRealm, graph: &GraphLoad, outcome: Outcome) {
+    graph.settled.set(true);
+    let global = GlobalScope::from_current_realm(cx);
+    let finish = Finish {
+        state: graph.state.clone(),
+        global: Dom::from_ref(&*global),
+        outcome,
+    };
+    global.enqueue_microtask(cx, Box::new(finish));
+}
+
+/// Steps 6 and 7 of fetching the descendants of a module script and linking it.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct Finish {
+    #[conditional_malloc_size_of]
+    state: Rc<LoadState>,
+    global: Dom<GlobalScope>,
+    #[no_trace]
+    outcome: Outcome,
+}
+
+impl MicrotaskRunnable for Finish {
+    fn handler(&self, cx: &mut JSContext) {
+        // Both are gone if the load was abandoned.
+        let Some(on_complete) = self.state.on_complete.borrow_mut().take() else {
+            return;
+        };
+        let module_script = self.state.module_script.borrow_mut().take().unwrap();
+        let mut realm = enter_auto_realm(cx, &*self.global);
+        let cx = &mut realm.current_realm();
+        match self.outcome {
+            Outcome::Loaded => {
+                // Step 6.1. Perform record.Link().
+                let record = module_script.record().unwrap();
+                if js::modules::link(cx, &record).is_err() {
+                    let exception = RethrowError::from_pending_exception(cx);
+                    module_script.set_rethrow_error(cx.no_gc(), exception.handle());
+                }
+                // Step 6.2. Run onComplete given moduleScript.
+                on_complete(cx, Some(module_script));
+            },
+            Outcome::Failed => on_complete(cx, Some(module_script)),
+            Outcome::Nothing => on_complete(cx, None),
+        }
     }
 }
 
