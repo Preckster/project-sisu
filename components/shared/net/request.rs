@@ -16,7 +16,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{GenericSharedMemory, RouterGroup};
+use servo_base::generic_channel::{GenericSharedMemory, RouterGroup, use_ipc};
 use servo_base::id::{PipelineId, WebViewId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::oneshot::Sender as TokioSender;
@@ -1579,19 +1579,56 @@ pub fn convert_header_names_to_sorted_lowercase_set(
     header_names.into_iter().cloned().collect()
 }
 
+/// The most of a body's bytes that one [`BodyChunkResponse::Chunk`] holds in one process, where
+/// the bytes travel inside the message. A chunk is sent on the router thread, and in one process
+/// the same thread reads it: a message that does not fit into the pipe's buffer (about 64 KiB)
+/// would wait for ever for its own reader.
+const INLINE_CHUNK_LIMIT: usize = 32 * 1024;
+
+/// The next chunk of a body whose bytes are all at hand, after the `sent` bytes that went before.
+/// Call it once for each [`BodyChunkRequest::Chunk`], so that one chunk at most waits to be read.
+pub fn next_body_chunk(data: &GenericSharedMemory, sent: &mut usize) -> GenericSharedMemory {
+    let start = *sent;
+    // In several processes the message holds only the handle of the shared memory.
+    *sent = if use_ipc() {
+        data.len()
+    } else {
+        data.len().min(start + INLINE_CHUNK_LIMIT)
+    };
+    if *sent - start == data.len() {
+        data.clone()
+    } else {
+        GenericSharedMemory::from_bytes(&data[start..*sent])
+    }
+}
+
 pub fn create_request_body_with_content(content: String) -> RequestBody {
     let content_bytes = GenericSharedMemory::from_vec(content.into_bytes());
     let content_len = content_bytes.len();
 
     let (chunk_request_sender, chunk_request_receiver) = ipc::channel().unwrap();
+    let mut reader = None;
+    let mut sent = 0;
     ROUTER.add_typed_route(
         chunk_request_receiver,
-        Box::new(move |message| {
-            let request = message.unwrap();
-            if let BodyChunkRequest::Connect(sender) = request {
-                let _ = sender.send(BodyChunkResponse::Chunk(content_bytes.clone()));
-                let _ = sender.send(BodyChunkResponse::Done);
-            }
+        Box::new(move |message| match message.unwrap() {
+            BodyChunkRequest::Connect(sender) => {
+                reader = Some(sender);
+                sent = 0;
+            },
+            BodyChunkRequest::Chunk => {
+                let Some(sender) = reader.as_ref() else {
+                    return;
+                };
+                if sent < content_bytes.len() {
+                    let chunk = next_body_chunk(&content_bytes, &mut sent);
+                    let _ = sender.send(BodyChunkResponse::Chunk(chunk));
+                } else {
+                    let _ = sender.send(BodyChunkResponse::Done);
+                    reader = None;
+                }
+            },
+            BodyChunkRequest::Extract(_) => {},
         }),
     );
 
@@ -1600,9 +1637,46 @@ pub fn create_request_body_with_content(content: String) -> RequestBody {
 
 #[cfg(test)]
 mod kept_body_tests {
+    use std::time::Duration;
+
     use ipc_channel::ipc;
 
-    use super::{BodySource, KEPT_BODY_LIMIT, RequestBody};
+    use super::{
+        BodyChunkRequest, BodyChunkResponse, BodySource, KEPT_BODY_LIMIT, RequestBody,
+        create_request_body_with_content,
+    };
+
+    #[test]
+    fn a_large_body_of_content_comes_one_small_chunk_for_each_request() {
+        let content: String = (0..20_000).map(|number| format!("{number:07};")).collect();
+        let body = create_request_body_with_content(content.clone());
+        let (writer, reader) = ipc::channel().unwrap();
+        let requester = body.clone_stream();
+        let ask = |request| {
+            requester
+                .lock()
+                .as_mut()
+                .expect("an open stream")
+                .send(request)
+                .expect("the body listens");
+        };
+        ask(BodyChunkRequest::Connect(writer));
+        let mut got = Vec::new();
+        loop {
+            ask(BodyChunkRequest::Chunk);
+            match reader.try_recv_timeout(Duration::from_secs(20)) {
+                Ok(BodyChunkResponse::Chunk(chunk)) => {
+                    assert!(chunk.len() <= 32 * 1024, "{} bytes", chunk.len());
+                    got.extend_from_slice(&chunk);
+                },
+                Ok(BodyChunkResponse::Done) => break,
+                other => panic!("{other:?} after {} bytes", got.len()),
+            }
+            // Nothing comes that was not asked for.
+            assert!(reader.try_recv_timeout(Duration::from_millis(10)).is_err());
+        }
+        assert_eq!(got, content.as_bytes());
+    }
 
     #[test]
     fn keep_takes_a_body_of_64_kib_and_not_one_byte_more() {

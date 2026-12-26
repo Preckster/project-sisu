@@ -190,6 +190,11 @@ impl Fragment {
         })
     }
 
+    pub(crate) fn is_hidden_by_line_clamp(&self) -> bool {
+        self.base()
+            .is_some_and(|base| base.is_hidden_by_line_clamp())
+    }
+
     pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
         match self {
             Fragment::LayoutRoot(layout_root_fragment) => layout_root_fragment
