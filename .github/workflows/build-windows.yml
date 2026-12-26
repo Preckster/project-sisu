@@ -1432,6 +1432,12 @@ jobs:
           $env:PATH = "$(Join-Path $env:RUNNER_TEMP $name);$env:PATH"
           cargo fetch --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed' }
+          # cargo-about reads the licence of a Git dependency from Cargo's checkout, which has Windows
+          # line ends here, and about.toml holds the checksum of the file as the repository has it.
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+          foreach ($file in Get-ChildItem "$cargoHome\git\checkouts\boa-*\*\LICENSE-MIT") {
+            [IO.File]::WriteAllText($file.FullName, [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n"))
+          }
           python etc\ci\licence_pages.py boa
           if ($LASTEXITCODE -ne 0) { throw 'the licence page of the Boa build could not be written' }
           .\mach build --media-stack dummy --locked -p preck-shell --no-default-features --features window,boa
