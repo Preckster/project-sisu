@@ -1381,6 +1381,12 @@ jobs:
         timeout-minutes: 10
         run: python3 tests/boa/tab-close/run.py target/debug/servoshell
 
+      # The same with the pages in content processes (issue #1822).
+      - name: A tab with an endless script is closed on the Boa build with content processes (tests/boa/tab-close)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 10
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell --multiprocess
+
       # Dedicated workers (issue #1827): one starts and imports a script, an endless one ends at terminate() and when
       # its page is closed, and a thousand leave no thread. The program that the step above built.
       - name: Dedicated workers on the Boa build (tests/boa/worker)

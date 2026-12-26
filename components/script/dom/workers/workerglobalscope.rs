@@ -1460,9 +1460,10 @@ fn add_interrupt_callback(cx: &mut JSContext) {
     }
 }
 
-/// Boa has no callback to add, and needs none: there the request itself ends the script
-/// (`ThreadSafeJSContext::request_interrupt_callback`, issue #855). SpiderMonkey's callback also suspends a shared
-/// worker's script; neither a shared nor a service worker starts on Boa yet.
+/// Boa has no callback, for service workers too: the request itself ends the script, and every script after it,
+/// because nothing takes it back (`js::rust::ThreadSafeJSContext`). So a worker is asked only when it is to end for
+/// good, and not when a shared worker is suspended (`SharedWorkerControl::set_suspended`).
+/// Of the workers only classic dedicated ones start on Boa (issue #1827).
 #[cfg(not(feature = "spidermonkey"))]
 pub(crate) fn add_interrupt_callback(_cx: &mut JSContext) {}
 

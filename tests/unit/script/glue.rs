@@ -757,7 +757,8 @@ fn script_is_evaluated_on_the_global() {
 }
 
 /// A stub that script can reach throws a `NotSupportedError` that names the milestone, and the page goes on (issue
-/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): structured clones and the start of a worker.
+/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): structured clones and the start of a shared worker.
+/// A dedicated worker starts (issue #1827): `tests/boa/worker/run.py`, the test window has no event loop for one.
 #[test]
 fn a_stub_that_script_can_reach_throws() {
     in_a_window(|page| {
@@ -786,15 +787,7 @@ fn a_stub_that_script_can_reach_throws() {
                 "{code}"
             );
         }
-        for code in [
-            "new Worker('https://example.org/worker.js')",
-            "new SharedWorker('https://example.org/worker.js')",
-        ] {
-            assert!(
-                page.eval_bool(&format!("stops('7', () => {code})")),
-                "{code}"
-            );
-        }
+        page.check("return stops('7', () => new SharedWorker('https://example.org/worker.js'));");
         // What is checked before the worker would start is still checked.
         page.check(
             "try { new Worker('https://:0:0/'); } catch (error) { return error.name === 'SyntaxError'; }",
