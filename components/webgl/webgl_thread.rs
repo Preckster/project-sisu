@@ -407,6 +407,16 @@ enum SetUpStep {
     SurfaceInfo,
 }
 
+/// Before a surface of `ctx` is destroyed: surfman deletes its GL objects by name in whatever
+/// context is current. On Linux `create_context` leaves the new one current, but not every
+/// backend of surfman does, so this does not rest on it. If `ctx` cannot be made current,
+/// none is.
+fn make_current_or_none(device: &Device, ctx: &Context) {
+    if device.make_context_current(ctx).is_err() {
+        let _ = device.make_no_context_current();
+    }
+}
+
 /// What [`WebGLThread::set_up_context`] found out about a new context.
 struct SetUpContext {
     gl: Rc<Gl>,
@@ -1126,6 +1136,7 @@ impl WebGLThread {
             .map_err(|err| format!("Failed to create the initial surface: {:?}", err))?;
         if let Err(error) = self.check_step(SetUpStep::CreateSurface) {
             // Not bound yet, so the context does not take it with it.
+            make_current_or_none(device, ctx);
             let _ = device.destroy_surface(ctx, &mut surface);
             return Err(error);
         }
@@ -1134,14 +1145,15 @@ impl WebGLThread {
             Err(_) => Err((surfman::Error::Failed, surface)),
         };
         if let Err((err, mut surface)) = bound {
+            make_current_or_none(device, ctx);
             let _ = device.destroy_surface(ctx, &mut surface);
             return Err(format!("Failed to bind initial surface: {:?}", err));
         }
         // https://github.com/pcwalton/surfman/issues/7
+        self.check_step(SetUpStep::MakeCurrent)?;
         device
             .make_context_current(ctx)
             .map_err(|err| format!("Failed to make new context current: {:?}", err))?;
-        self.check_step(SetUpStep::MakeCurrent)?;
 
         self.webrender_swap_chains
             .create_attached_swap_chain(context_id, device, ctx, surface_access)
@@ -1197,10 +1209,10 @@ impl WebGLThread {
             self.check_step(SetUpStep::ResizeSwapChain)?;
         }
 
+        self.check_step(SetUpStep::MakeCurrentAgain)?;
         device
             .make_context_current(ctx)
             .map_err(|err| format!("Failed to make new context current: {:?}", err))?;
-        self.check_step(SetUpStep::MakeCurrentAgain)?;
         let framebuffer = device
             .context_surface_info(ctx)
             .map_err(|err| format!("Failed to get context surface info: {:?}", err))?
@@ -1234,6 +1246,7 @@ impl WebGLThread {
         device: &Device,
         mut ctx: Context,
     ) {
+        make_current_or_none(device, &ctx);
         // The swap chain first, if there is one: it is for this context only.
         if let Err(error) = self
             .webrender_swap_chains
@@ -5680,6 +5693,25 @@ mod tests {
             )
         };
 
+        // Another page's context, current when the next one is asked for: a failed request
+        // must leave its surface alone. GL names start low in each context.
+        let (other_id, ..) = create(&mut thread).expect("another context");
+        let other_framebuffer = |thread: &mut WebGLThread| {
+            // Made current again: a failed request leaves another one, or none.
+            thread.bound_context_id = None;
+            let data = thread
+                .make_current_if_needed(other_id)
+                .expect("the other context");
+            let framebuffer = data
+                .device
+                .context_surface_info(&data.ctx)
+                .expect("its surface information")
+                .expect("its surface")
+                .framebuffer_object
+                .expect("its framebuffer");
+            (data.gl.clone(), framebuffer)
+        };
+
         for step in [
             SetUpStep::CreateSurface,
             SetUpStep::BindSurface,
@@ -5690,9 +5722,17 @@ mod tests {
             SetUpStep::MakeCurrentAgain,
             SetUpStep::SurfaceInfo,
         ] {
+            let (gl, framebuffer) = other_framebuffer(&mut thread);
+            assert!(unsafe { gl.is_framebuffer(framebuffer) }, "{step:?}");
             thread.failing_step = Some(step);
             assert!(create(&mut thread).is_err(), "{step:?}");
-            assert!(thread.contexts.is_empty(), "{step:?}");
+            assert_eq!(thread.contexts.len(), 1, "{step:?}");
+            let (gl, framebuffer) = other_framebuffer(&mut thread);
+            assert!(
+                unsafe { gl.is_framebuffer(framebuffer) },
+                "{step:?} deleted the other context's framebuffer"
+            );
+            assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR, "{step:?}");
 
             thread.failing_step = None;
             let (context_id, ..) = create(&mut thread).expect("a context after a failed one");
@@ -5703,6 +5743,7 @@ mod tests {
             );
             thread.remove_webgl_context(context_id);
         }
+        thread.remove_webgl_context(other_id);
     }
 
     /// A swap and a new image for a context that is lost do not ask its device, which is gone:
