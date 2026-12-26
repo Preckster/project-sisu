@@ -2571,10 +2571,13 @@ class CGBoaWrapGlobal(CGThing):
             if descriptor.name == "Window"
             else ""
         )
-        if cross_origin_methods(descriptor):
-            access_check += (
-                "    js::dom::set_cross_origin_methods(cx, obj.handle(), BindingTables::<D>::CROSS_ORIGIN_METHODS);\n"
-            )
+        # In the new realm: what it keeps the functions in has that realm's prototypes, not the creator's, which
+        # would keep the creator alive as long as the window.
+        cross_origin = (
+            "    js::dom::set_cross_origin_methods(cx, obj.handle(), BindingTables::<D>::CROSS_ORIGIN_METHODS);\n"
+            if cross_origin_methods(descriptor)
+            else ""
+        )
         return (
             "#[allow(clippy::boxed_local)]\n"
             "#[cfg_attr(crown, allow(crown::unrooted_must_root))]\n"
@@ -2590,6 +2593,7 @@ class CGBoaWrapGlobal(CGThing):
             "\n"
             "    let mut cx = AutoRealm::new_from_handle(cx, obj.handle());\n"
             "    let cx = &mut cx;\n"
+            f"{cross_origin}"
             "\n"
             "    define_all_exposed_interfaces::<D>(cx, obj.handle());\n"
             "\n"

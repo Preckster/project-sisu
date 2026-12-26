@@ -26,10 +26,11 @@ use std::ptr::NonNull;
 use js::context::JSContext;
 use js::conversions::{ConversionResult, FromJSValConvertible};
 use js::dom::interface::{Context, JsResult, JsValue};
+use js::dom::testing::collect;
 use js::dom::{
     CrossOriginMethod, DomObject, DomRoot, MaybeUnreflectedDom, PAGE_WORLD, existing_wrapper,
-    new_window_proxy_object, reuse_window_proxy, set_cross_origin_methods, set_window_proxy_target,
-    window_proxy_object, window_proxy_target,
+    live_objects, new_window_proxy_object, reuse_window_proxy, set_cross_origin_methods,
+    set_window_proxy_target, window_proxy_object, window_proxy_target,
 };
 use js::jsapi::{GetNonCCWObjectGlobal, JSObject};
 use js::jsval::{ObjectValue, UndefinedValue};
@@ -1047,6 +1048,52 @@ fn a_window_keeps_one_cross_origin_function_for_each_realm_that_asks() {
 
 fn answer_to_another_origin(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(42.into())
+}
+
+/// The current realm when a window is made is that of the script that asked for it.
+#[test]
+fn a_new_window_does_not_keep_the_realm_that_made_it_alive() {
+    with_window_page_in(|page, _, origin| {
+        let creator = new_window_in(page.cx(), origin);
+        let window = {
+            let mut realm = AutoRealm::new(page.cx(), global_of(&creator));
+            new_window_in(&mut realm, origin)
+        };
+        collect();
+        let before = live_objects().expect("a debug build counts");
+        drop(creator);
+        collect();
+        assert_eq!(live_objects(), Some(before - 1), "the creator is not freed");
+        drop(window);
+    });
+}
+
+#[test]
+fn a_window_that_asked_for_a_cross_origin_function_is_not_kept_alive() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        let other = other_window(page, &stranger);
+        let asking = new_window_in(page.cx(), origin);
+        set_origin(page, &asking, origin);
+        {
+            rooted!(&in(page.cx()) let proxy = page.eval_object("other"));
+            rooted!(&in(page.cx()) let global = global_of(&asking).as_ptr());
+            let mut theirs = Page::in_global(page.cx(), global.handle());
+            theirs.define_object("other", proxy.get());
+            theirs.check("return typeof other.postMessage === 'function';");
+        }
+        collect();
+        let before = live_objects().expect("a debug build counts");
+        drop(asking);
+        collect();
+        assert_eq!(
+            live_objects(),
+            Some(before - 1),
+            "the asking window is not freed"
+        );
+        drop(other);
+    });
 }
 
 #[test]

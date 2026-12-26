@@ -12,6 +12,9 @@
 <script>
 function say(name, ok) { console.log("W1821 " + (ok ? "PASS " : "FAIL ") + name); }
 function refused(f) { try { f(); return false; } catch (e) { return e.name === "SecurityError"; } }
+function thrown(f, name) {
+  try { f(); return false; } catch (e) { return e instanceof DOMException && e.name === name; }
+}
 
 // run.py gives the address of this folder on a second port of 127.0.0.1.
 const otherPort = location.search.slice(1);
@@ -33,6 +36,9 @@ function talk(label, address) {
           Object.getPrototypeOf(post) === Function.prototype && w.postMessage === post && post !== postMessage);
         say(label + ": the rest of the frame is refused",
           refused(() => w.document) && refused(() => w.name) && refused(() => w.postMessage = 1));
+        say(label + ": the errors of postMessage are DOMExceptions of this realm",
+          thrown(() => w.postMessage(() => {}, "*"), "DataCloneError") &&
+          thrown(() => w.postMessage(1, "no origin"), "SyntaxError"));
         // Not delivered: another origin than the one that is named.
         w.postMessage("astray", location.origin);
         w.postMessage({ reply: [1, 2] }, event.origin);
