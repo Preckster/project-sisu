@@ -289,7 +289,8 @@ def main() -> int:
             program.wait()
         log.seek(0)
         output = log.read().decode(errors="replace")
-    if not problem and "panicked" in output:
+    # The program says once that the thread of step 6 panicked. Any other panic fails the test.
+    if not problem and "panicked" in output.replace("SharedWorker thread panicked", "", 1):
         problem = "the log holds 'panicked'"
     problem = problem or heaps(output)
     if problem:
