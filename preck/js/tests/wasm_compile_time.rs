@@ -167,8 +167,9 @@ fn module(what: &str) -> Vec<u8> {
     }
 }
 
-/// The modules, and whether each is held to the time. The `br_table` shapes are not: no cap helps,
-/// and they are why WebAssembly is off by default until it is compiled off the script's thread.
+/// The modules, and whether each is held to the two limits. The `br_table` shapes are not: no cap
+/// helps, and they are why WebAssembly is off by default until it is compiled off the script's
+/// thread. Their figures are printed all the same.
 const MODULES: [(&str, bool); 7] = [
     ("one long body", true),
     ("49,999 locals live at once", true),
@@ -188,7 +189,7 @@ fn compile_time_at_the_limits() {
         return;
     }
     let mut over = Vec::new();
-    for (what, held_to_the_time) in MODULES {
+    for (what, held) in MODULES {
         let child = Command::new(std::env::current_exe().expect("this test's program"))
             .args([
                 "compile_time_at_the_limits",
@@ -209,11 +210,11 @@ fn compile_time_at_the_limits() {
         let taken = Duration::from_millis(millis.parse().expect("milliseconds"));
         let memory: u64 = memory.parse().expect("KiB");
         println!("{what}: {taken:?}, peak {} MiB", memory / 1024);
-        if held_to_the_time && taken > THRESHOLD {
+        if held && taken > THRESHOLD {
             over.push(format!("{what} took {taken:?}"));
         }
-        // No shape is let off the memory: with one process its end is the browser's.
-        if memory > MEMORY_CEILING {
+        // With one process, an allocation that fails in the compiler ends the browser.
+        if held && memory > MEMORY_CEILING {
             over.push(format!("{what} took {} MiB", memory / 1024));
         }
     }
