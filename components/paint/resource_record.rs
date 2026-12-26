@@ -52,6 +52,21 @@ impl ResourceRecord {
         self.display_lists.remove(&pipeline);
     }
 
+    pub(crate) fn take_display_list(
+        &mut self,
+        pipeline: PipelineId,
+    ) -> Option<(Epoch, BuiltDisplayList)> {
+        self.display_lists.remove(&pipeline)
+    }
+
+    /// The images alone, for a further painter of the same id.
+    pub(crate) fn without_display_lists(&self) -> Self {
+        Self {
+            images: self.images.clone(),
+            display_lists: Default::default(),
+        }
+    }
+
     /// Whether an image is a texture on the graphics device itself that a new device would not
     /// have: a video that is drawn with GL, or a WebGL canvas unless WebGL outlives the
     /// renewal. The record cannot bring such a picture to a new device.
