@@ -63,6 +63,7 @@ use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::dedicatedworkerglobalscope::DedicatedWorkerGlobalScope;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::globalscope::GlobalScope;
 #[cfg(feature = "webxr")]
@@ -94,6 +95,7 @@ use crate::dom::webgl::webgluniformlocation::WebGLUniformLocation;
 use crate::dom::webgl::webglvertexarrayobject::WebGLVertexArrayObject;
 use crate::dom::webgl::webglvertexarrayobjectoes::WebGLVertexArrayObjectOES;
 use crate::dom::window::Window;
+use crate::dom::workerglobalscope::WorkerGlobalScope;
 
 fn has_invalid_blend_constants(arg1: u32, arg2: u32) -> bool {
     match (arg1, arg2) {
@@ -540,9 +542,20 @@ impl WebGLRenderingContext {
 
     /// Queues the restore once the page has asked for it and the first process has told of the
     /// loss: its news of this loss must not arrive after the restore, or the context would be
-    /// taken as lost again. A worker is not told, and does not wait.
+    /// taken as lost again. Shared and service workers, and the workers that they start, are
+    /// not told, and do not wait.
     fn restore_if_wanted(&self) {
-        let told = self.told_lost.get() || !self.global().is::<Window>();
+        let global = self.global();
+        let is_told = global.is::<Window>() ||
+            global
+                .downcast::<DedicatedWorkerGlobalScope>()
+                .is_some_and(|worker| {
+                    worker
+                        .upcast::<WorkerGlobalScope>()
+                        .shared_worker_control()
+                        .is_none()
+                });
+        let told = self.told_lost.get() || !is_told;
         if !told || !self.restore_wanted.replace(false) {
             return;
         }
@@ -569,8 +582,16 @@ impl WebGLRenderingContext {
         self.lost.set(false);
         self.told_lost.set(false);
         self.reset_state();
-        // The canvas may have another size by now.
+        // The canvas may have another size by now. A new context would have its viewport at that
+        // size, which a resize alone does not change.
         self.resize();
+        let size = self.size.get();
+        self.send_command(WebGLCommand::SetViewport(
+            0,
+            0,
+            size.width as i32,
+            size.height as i32,
+        ));
         self.fire_context_event(cx, "webglcontextrestored");
     }
 
