@@ -292,6 +292,11 @@ impl PlayerInner {
 
         self.playback_rate.set(playback_rate);
 
+        // A change of the rate is a seek. See `lacks_index`.
+        if self.lacks_index() {
+            return Ok(());
+        }
+
         // The new playback rate will not be passed to the pipeline if the
         // current GstPlay state is less than GST_STATE_PAUSED, which will be
         // set immediately before the initial gstreamer_play_MESSAGE_MEDIA_INFO_UPDATED
@@ -364,8 +369,14 @@ impl PlayerInner {
         }
     }
 
+    /// Whether the resource is one that `matroskademux` cannot seek in. A seek that fails is a
+    /// fatal error to GstPlay, so the player must not be told to seek.
+    fn lacks_index(&self) -> bool {
+        matches!(&self.source, Some(PlayerSource::Seekable(source)) if source.lacks_index())
+    }
+
     pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        if self.stream_type != StreamType::Seekable || self.lacks_index() {
             return Err(PlayerError::NonSeekableStream);
         }
         if let Some(ref metadata) = self.last_metadata &&
@@ -458,6 +469,11 @@ impl PlayerInner {
     }
 
     pub fn seekable(&self) -> Vec<Range<f64>> {
+        // Not even what is buffered can be sought.
+        if self.lacks_index() {
+            return vec![];
+        }
+
         // if the servosrc is seekable, we should return the duration of the media
         if let Some(metadata) = self.last_metadata.as_ref() &&
             metadata.is_seekable
@@ -926,6 +942,9 @@ impl GStreamerPlayer {
                     .query_duration::<gstreamer::ClockTime>()
                     .map(time::Duration::from);
             }
+
+            // The demuxer says that it can seek also where it cannot.
+            metadata.is_seekable &= !inner.lacks_index();
 
             if inner.last_metadata.as_ref() == Some(&metadata) {
                 return;
