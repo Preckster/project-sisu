@@ -345,8 +345,8 @@ impl RealWindow<'_> {
     }
 
     /// Whether `structuredclone::read` reads a message of `true` into this window when the message also has the
-    /// table `side_object`: `"ports"`, `"offscreen_canvases"` or `"blobs"` with one entry, `"empty"` for ports and blobs with none, or no
-    /// table. A transferred object that the bytes do not name is refused.
+    /// table `side_object`: `"ports"`, `"offscreen_canvases"` or `"blobs"` with one entry, `"empty"` for ports and
+    /// blobs with none, or no table. A transferred object that the bytes do not name is refused.
     ///
     /// # Panics
     /// If the message is not written, is read as another value, or fails with another error than `DataCloneError`.
