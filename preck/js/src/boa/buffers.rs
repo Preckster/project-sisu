@@ -517,20 +517,52 @@ pub mod wrappers2 {
         }
     }
 
-    /// An `ArrayBuffer` over memory that Boa does not own (WebGPU's `datablock.rs`, WebAssembly's memory):
-    /// not written. Boa's buffers own their bytes, and a buffer over foreign bytes is the topic
-    /// `foreign-buffers` of the fork (milestone 6a).
+    /// An `ArrayBuffer` over the `nbytes` bytes at `contents`, which the caller owns (WebGPU's
+    /// `datablock.rs`, WebAssembly's memory): no copy is made. `free_func` is called once, with `contents`
+    /// and `free_user_data`, when the buffer is detached or collected, or when it could not be made. Null,
+    /// with an exception pending, if `contents` is null or not aligned to 8 bytes.
     ///
     /// # Safety
-    /// As on SpiderMonkey; it panics.
+    /// `contents` must be valid for reads and writes of `nbytes` bytes until `free_func` is called, and
+    /// nothing else may touch them while script or a borrow of the buffer's bytes does. `free_func` may be
+    /// called while the collector runs: it must not use the context. As on SpiderMonkey, the result must be
+    /// rooted before anything else can allocate.
     pub unsafe fn NewExternalArrayBuffer(
-        _cx: &mut JSContext,
-        _nbytes: usize,
-        _contents: *mut c_void,
-        _free_func: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
-        _free_user_data: *mut c_void,
+        cx: &mut JSContext,
+        nbytes: usize,
+        contents: *mut c_void,
+        free_func: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+        free_user_data: *mut c_void,
     ) -> *mut JSObject {
-        crate::boa_stub!("an array buffer over memory that Boa does not own", "6a")
+        let release = move || {
+            if let Some(free) = free_func {
+                // SAFETY: the caller's function, with the caller's two pointers, once.
+                unsafe { free(contents, free_user_data) }
+            }
+        };
+        let Some(start) = NonNull::new(contents.cast::<u8>()) else {
+            release();
+            return fail(
+                cx,
+                JsNativeError::typ()
+                    .with_message("an array buffer over no memory")
+                    .into(),
+            );
+        };
+        // SAFETY: the caller's promise, which is that of `from_foreign`.
+        let made = unsafe {
+            JsArrayBuffer::from_foreign(
+                start,
+                nbytes,
+                release,
+                JsValue::undefined(),
+                &mut cx.state().ctx,
+            )
+        };
+        match made {
+            Ok(buffer) => object_to_raw(&JsObject::from(buffer)),
+            Err(error) => fail(cx, error),
+        }
     }
 
     /// Detaches an `ArrayBuffer`, taking its bytes and leaving it with none. `false`, with an exception
@@ -540,7 +572,20 @@ pub mod wrappers2 {
     /// `buffer` must hold a live object.
     pub unsafe fn DetachArrayBuffer(cx: &mut JSContext, buffer: HandleObject) -> bool {
         // SAFETY: as for this function.
-        unsafe { detach(cx, buffer) }.is_some()
+        let Some(object) = (unsafe { object_of(buffer.get()) }) else {
+            return false;
+        };
+        let Ok(array) = object.downcast::<ArrayBuffer>() else {
+            set_pending_type_error(cx, "not an ArrayBuffer");
+            return false;
+        };
+        match JsArrayBuffer::from(array).discard(&JsValue::undefined()) {
+            Ok(()) => true,
+            Err(error) => {
+                set_pending(cx, error);
+                false
+            },
+        }
     }
 
     /// Detaches an `ArrayBuffer` and gives its bytes, which [`NewArrayBufferWithContents`] makes a buffer of
