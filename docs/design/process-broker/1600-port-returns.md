@@ -24,3 +24,24 @@ Code: `components/constellation/port_transfer.rs`. Tests: its unit tests (the ru
 refusal does not end the process), and
 `components/servo/tests/multiprocess/port_returns.rs` (honest pages that send a port on before the
 messages for it have arrived).
+
+## A port that is sent on before its completion arrives (#1760)
+
+A global keeps count of the completions that it has asked for and not had
+(`PortCompletions`), and notes which of them are older than the last time it sent the port on.
+It answers every completion, `CompletePendingTransfer` too. One that is old, or for a port that
+it does not have, goes back unused, also when the port has come back to it meanwhile: its newer
+request then gets what waits, the old messages first. A request that the first process still holds
+when the port is sent off is dropped, and it says so (`CompletionDropped`), so that each request
+is answered once in the order of asking. The answer goes out before what arrived is dispatched,
+since a handler may send the port on.
+
+While an answer is out, the first process forwards nothing for the port: it keeps what comes
+and sends it after the answer "taken", or after what is given back. Until then the one that
+asked is who the kept messages count against, and the port is given up if it ends (728). A port
+that is sent off carries the messages that its global had not dispatched, and what waited for
+it since goes after them.
+
+Not covered: a message that the first process forwarded just before it heard that the port was
+sent off is posted again by the global that no longer has the port, and may then arrive after
+messages that were posted later.

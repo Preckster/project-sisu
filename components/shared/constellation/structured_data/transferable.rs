@@ -64,6 +64,10 @@ pub struct MessagePortImpl {
     /// <https://html.spec.whatwg.org/multipage/#port-message-queue>
     message_buffer: Option<VecDeque<PortMessageTask>>,
 
+    /// How many of the buffered messages the port had when it was last sent off by a global
+    /// that had it in full. What waited for it meanwhile came after these (#1760).
+    carried: usize,
+
     /// The UUID of this port.
     message_port_id: MessagePortId,
 }
@@ -75,6 +79,7 @@ impl MessagePortImpl {
             state: MessagePortState::Disabled(false),
             entangled_port: None,
             message_buffer: None,
+            carried: 0,
             message_port_id: port_id,
         }
     }
@@ -121,6 +126,14 @@ impl MessagePortImpl {
     /// Mark this port as having been shipped.
     /// <https://html.spec.whatwg.org/multipage/#has-been-shipped>
     pub fn set_has_been_shipped(&mut self) {
+        // A global that still waits for the transfer to be completed has added nothing that
+        // is older than what waits.
+        if !matches!(
+            self.state,
+            MessagePortState::Enabled(true) | MessagePortState::Disabled(true)
+        ) {
+            self.carried = self.message_buffer.as_ref().map_or(0, VecDeque::len);
+        }
         match self.state {
             MessagePortState::Detached => {
                 panic!("Messageport set_has_been_shipped called in detached state")
@@ -132,7 +145,7 @@ impl MessagePortImpl {
 
     /// Handle the completion of the transfer,
     /// this is data received from the constellation.
-    pub fn complete_transfer(&mut self, mut tasks: VecDeque<PortMessageTask>) {
+    pub fn complete_transfer(&mut self, tasks: VecDeque<PortMessageTask>) {
         match self.state {
             MessagePortState::Detached => return,
             MessagePortState::Enabled(_) => self.state = MessagePortState::Enabled(false),
@@ -140,17 +153,19 @@ impl MessagePortImpl {
         }
 
         // Note: these are the tasks that were buffered while the transfer was ongoing,
-        // hence they need to execute first.
+        // hence they need to execute after those that the port was sent off with, and before
+        // those that have reached this global since.
         // The global will call `start` if we are enabled,
         // which will add tasks on the event-loop to dispatch incoming messages.
         match self.message_buffer {
             Some(ref mut incoming_buffer) => {
-                while let Some(task) = tasks.pop_back() {
-                    incoming_buffer.push_front(task);
-                }
+                let newer = incoming_buffer.split_off(self.carried.min(incoming_buffer.len()));
+                incoming_buffer.extend(tasks);
+                incoming_buffer.extend(newer);
             },
             None => self.message_buffer = Some(tasks),
         }
+        self.carried = 0;
     }
 
     /// A message was received from our entangled port,

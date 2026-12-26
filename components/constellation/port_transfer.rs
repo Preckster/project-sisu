@@ -35,18 +35,19 @@ pub(crate) struct MessagePortInfo {
 impl MessagePortInfo {
     /// A message of `sent_off_by`, whose process is `keeper`, carries the port. If messages are
     /// kept for it from now on, notes both and says so. A port that already waits is left as its
-    /// sending noted it.
+    /// sending noted it. Also the router whose request is dropped, as in
+    /// [`TransferState::shipped`].
     pub(crate) fn carried(
         &mut self,
         sent_off_by: Option<ScriptEventLoopId>,
         keeper: &Option<PortSender>,
-    ) -> bool {
-        let starts_to_wait = self.state.carried();
+    ) -> (bool, Option<MessagePortRouterId>) {
+        let (starts_to_wait, dropped) = self.state.carried();
         if starts_to_wait {
             self.sent_off_by = sent_off_by;
             self.keeper = keeper.clone();
         }
-        starts_to_wait
+        (starts_to_wait, dropped)
     }
 }
 
@@ -61,7 +62,9 @@ pub(crate) enum TransferState {
     TransferInProgress(PortBacklog),
     /// A global has requested the transfer to be completed,
     /// it's pending a confirmation of either failure or success to complete the transfer.
-    CompletionInProgress(MessagePortRouterId),
+    /// What comes meanwhile is kept until then (#1760): a global that has not confirmed may
+    /// have sent the port on, and would get it between the others.
+    CompletionInProgress(MessagePortRouterId, PortBacklog),
     /// While a completion of a transfer was in progress, the port was shipped,
     /// hence the transfer failed to complete.
     /// We start buffering incoming messages,
@@ -94,6 +97,7 @@ impl TransferState {
         matches!(
             self,
             TransferState::TransferInProgress(_) |
+                TransferState::CompletionInProgress(..) |
                 TransferState::CompletionFailed(..) |
                 TransferState::CompletionRequested(..)
         )
@@ -108,7 +112,7 @@ impl TransferState {
     /// one that may say how that transfer ended.
     fn sent_to(&self) -> Option<MessagePortRouterId> {
         match self {
-            TransferState::CompletionInProgress(router) |
+            TransferState::CompletionInProgress(router, _) |
             TransferState::CompletionFailed(router, _) |
             TransferState::CompletionRequested(_, router, _) => Some(*router),
             TransferState::Managed(_) | TransferState::TransferInProgress(_) => None,
@@ -122,7 +126,7 @@ impl TransferState {
         match self {
             TransferState::TransferInProgress(buffer) => {
                 let buffer = std::mem::take(buffer);
-                *self = TransferState::CompletionInProgress(router);
+                *self = TransferState::CompletionInProgress(router, PortBacklog::default());
                 return Some(buffer);
             },
             // Still awaiting the return of the buffer from the global that failed: note who
@@ -132,7 +136,7 @@ impl TransferState {
                     TransferState::CompletionRequested(router, *sent_to, std::mem::take(buffer));
             },
             TransferState::CompletionRequested(asker, ..) => *asker = router,
-            TransferState::Managed(_) | TransferState::CompletionInProgress(_) => {
+            TransferState::Managed(_) | TransferState::CompletionInProgress(..) => {
                 warn!("Unexpected complete port transfer message received");
             },
         }
@@ -141,22 +145,20 @@ impl TransferState {
 
     /// A message carries the port: whoever sends it has given the port up, whether or not it
     /// has said so ([`Self::shipped`]) and whatever it has asked since. An honest page has said
-    /// so, and then only a request of its own to take the port can be left to undo. Whether the
-    /// port starts to wait with this.
-    pub(crate) fn carried(&mut self) -> bool {
+    /// so, and then nothing is left to do. Whether the port starts to wait with this, and the
+    /// router whose request is dropped.
+    pub(crate) fn carried(&mut self) -> (bool, Option<MessagePortRouterId>) {
         let starts_to_wait = matches!(
             self,
-            TransferState::Managed(_) | TransferState::CompletionInProgress(_)
+            TransferState::Managed(_) | TransferState::CompletionInProgress(..)
         );
-        self.shipped();
-        if let TransferState::CompletionRequested(_, sent_to, buffer) = self {
-            *self = TransferState::CompletionFailed(*sent_to, std::mem::take(buffer));
-        }
-        starts_to_wait
+        let dropped = self.shipped();
+        (starts_to_wait, dropped)
     }
 
-    /// The port has been sent off.
-    pub(crate) fn shipped(&mut self) {
+    /// The port has been sent off. A request to take it that waits is that of the one who sends
+    /// it off: it is dropped, and its router, which is to be told, is returned.
+    pub(crate) fn shipped(&mut self) -> Option<MessagePortRouterId> {
         match self {
             // If shipped while managed, note the start of a transfer.
             TransferState::Managed(_) => {
@@ -166,15 +168,19 @@ impl TransferState {
             // the completion failed.
             // This will be followed by a MessagePortTransferFailed message,
             // containing the buffer we previously sent.
-            TransferState::CompletionInProgress(router) => {
-                *self = TransferState::CompletionFailed(*router, PortBacklog::default());
+            TransferState::CompletionInProgress(router, buffer) => {
+                *self = TransferState::CompletionFailed(*router, std::mem::take(buffer));
             },
             // Sent on again by one that was still to take it: a page may do so in the
             // task in which it got the port. What waits stays.
-            TransferState::TransferInProgress(_) |
-            TransferState::CompletionFailed(..) |
-            TransferState::CompletionRequested(..) => {},
+            TransferState::TransferInProgress(_) | TransferState::CompletionFailed(..) => {},
+            TransferState::CompletionRequested(asker, sent_to, buffer) => {
+                let asker = *asker;
+                *self = TransferState::CompletionFailed(*sent_to, std::mem::take(buffer));
+                return Some(asker);
+            },
         }
+        None
     }
 }
 
@@ -204,7 +210,7 @@ mod tests {
         // `first` was sent the messages. In the last state another global asks before `first`
         // has given them back.
         for state in [
-            TransferState::CompletionInProgress(first),
+            TransferState::CompletionInProgress(first, PortBacklog::default()),
             TransferState::CompletionFailed(first, PortBacklog::default()),
             TransferState::CompletionRequested(second, first, PortBacklog::default()),
         ] {
@@ -216,7 +222,7 @@ mod tests {
         let mut state = TransferState::Managed(first);
         state.shipped();
         assert!(!state.may_answer(first));
-        let mut state = TransferState::CompletionInProgress(first);
+        let mut state = TransferState::CompletionInProgress(first, PortBacklog::default());
         state.shipped();
         assert!(state.may_answer(first));
         assert!(!state.may_answer(second));
@@ -230,7 +236,7 @@ mod tests {
         // A port that a global has, or is being given, stays with it.
         for mut state in [
             TransferState::Managed(first),
-            TransferState::CompletionInProgress(first),
+            TransferState::CompletionInProgress(first, PortBacklog::default()),
         ] {
             let before = format!("{state:?}");
             assert!(state.asked(second).is_none());
@@ -239,7 +245,7 @@ mod tests {
 
         let mut state = TransferState::TransferInProgress(PortBacklog::default());
         assert!(state.asked(first).is_some());
-        assert!(matches!(state, TransferState::CompletionInProgress(router) if router == first));
+        assert!(matches!(state, TransferState::CompletionInProgress(router, _) if router == first));
 
         let mut state = TransferState::CompletionFailed(first, PortBacklog::default());
         assert!(state.asked(second).is_none());
@@ -265,11 +271,24 @@ mod tests {
         let mut state = TransferState::Managed(first);
         state.carried();
         assert!(matches!(state, TransferState::TransferInProgress(_)));
-        let mut state = TransferState::CompletionInProgress(first);
+        let mut state = TransferState::CompletionInProgress(first, PortBacklog::default());
         state.carried();
         assert!(matches!(state, TransferState::CompletionFailed(sent_to, _) if sent_to == first));
 
-        // A request that waits for another's answer is given up.
+        // A request that waits for another's answer is given up, and its router is named.
+        for carried in [false, true] {
+            let mut state =
+                TransferState::CompletionRequested(second, first, PortBacklog::default());
+            let dropped = if carried {
+                state.carried().1
+            } else {
+                state.shipped()
+            };
+            assert_eq!(dropped, Some(second));
+            assert!(
+                matches!(state, TransferState::CompletionFailed(sent_to, _) if sent_to == first)
+            );
+        }
         let mut state = TransferState::CompletionRequested(second, first, PortBacklog::default());
         state.carried();
         assert!(matches!(state, TransferState::CompletionFailed(sent_to, _) if sent_to == first));
@@ -304,10 +323,10 @@ mod tests {
 
         for state in [
             TransferState::Managed(router),
-            TransferState::CompletionInProgress(router),
+            TransferState::CompletionInProgress(router, PortBacklog::default()),
         ] {
             let mut info = info(state);
-            assert!(info.carried(Some(first), &keeper), "{info:?}");
+            assert!(info.carried(Some(first), &keeper).0, "{info:?}");
             assert_eq!(info.sent_off_by, Some(first));
             assert!(is_of(&info.keeper, &carrier));
         }
@@ -316,7 +335,7 @@ mod tests {
         let mut info = info(TransferState::TransferInProgress(PortBacklog::default()));
         info.sent_off_by = Some(second);
         info.keeper = Some(PortSender::Process(before.clone()));
-        assert!(!info.carried(Some(first), &keeper));
+        assert!(!info.carried(Some(first), &keeper).0);
         assert_eq!(info.sent_off_by, Some(second));
         assert!(is_of(&info.keeper, &before));
     }
@@ -331,7 +350,7 @@ mod tests {
 
         // `asked` was sent the messages, and the record has since come to name `other`,
         // through no message of `asked`'s process.
-        let state = TransferState::CompletionInProgress(other);
+        let state = TransferState::CompletionInProgress(other, PortBacklog::default());
         assert!(!state.may_answer(asked));
 
         // As many refusals as would end a process if they counted towards it.

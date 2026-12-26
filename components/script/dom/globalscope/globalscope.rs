@@ -73,8 +73,8 @@ use servo_canvas_traits::webgl::WebGLChan;
 use servo_config::pref;
 use servo_constellation_traits::{
     BlobData, BlobImpl, BroadcastChannelMsg, ConstellationInterest, FileBlob, MessagePortImpl,
-    PortMessageTask, ScriptToConstellationChan, ScriptToConstellationMessage,
-    ScriptToConstellationSender, ServiceWorkerState,
+    PortCompletions, PortMessageTask, PortTransferInfo, ScriptToConstellationChan,
+    ScriptToConstellationMessage, ScriptToConstellationSender, ServiceWorkerState,
 };
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
@@ -185,6 +185,10 @@ pub(crate) struct GlobalScope {
 
     /// The message-port router id for this global, if it is managing ports.
     message_port_state: DomRefCell<MessagePortState>,
+
+    /// The completions of port transfers that the constellation owes this global.
+    #[no_trace]
+    port_completions: DomRefCell<PortCompletions>,
 
     /// What a worker has posted through its message ports and not yet passed on, in order, each
     /// with the port it is for. A task of the worker passes each one on, and `close()` discards
@@ -479,6 +483,7 @@ impl GlobalScope {
         let resource_threads_sender = resource_threads.sender();
         Self {
             message_port_state: DomRefCell::new(MessagePortState::UnManaged),
+            port_completions: Default::default(),
             held_port_messages: Default::default(),
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
@@ -740,14 +745,65 @@ impl GlobalScope {
         new_worker
     }
 
-    /// Complete the transfer of a message-port.
-    pub(super) fn complete_port_transfer(
+    /// The constellation sends what waited for ports that the global of `router_id` asked to
+    /// take. Each is answered: what is not for a port that this global has now goes back.
+    pub(super) fn complete_port_transfers(
         &self,
         cx: &mut JSContext,
+        router_id: MessagePortRouterId,
+        ports: FxHashMap<MessagePortId, PortTransferInfo>,
+    ) {
+        let mut succeeded = vec![];
+        let mut failed = FxHashMap::default();
+        let mut to_start = vec![];
+
+        for (port_id, info) in ports.into_iter() {
+            // A router that is gone has no port left.
+            let ours = self.port_router_id() == Some(router_id) &&
+                self.port_completions.borrow_mut().answered(port_id) &&
+                self.is_managing_port(&port_id);
+            if ours {
+                succeeded.push(port_id);
+                if self.complete_port_transfer(port_id, info.port_message_queue, info.disentangled)
+                {
+                    to_start.push(port_id);
+                }
+            } else {
+                failed.insert(port_id, info);
+            }
+        }
+        let _ = self.script_to_constellation_chan().send(
+            ScriptToConstellationMessage::MessagePortTransferResult(router_id, succeeded, failed),
+        );
+
+        // Only now that the answer is out: what waited is dispatched to script, which may send
+        // a port on, and the constellation must have the answer before it hears of that.
+        for port_id in to_start {
+            if self.is_managing_port(&port_id) {
+                self.start_message_port(cx, &port_id);
+            }
+        }
+    }
+
+    /// The constellation will not complete a transfer that the global of `router_id` asked for.
+    pub(super) fn port_completion_dropped(
+        &self,
+        router_id: MessagePortRouterId,
+        port_id: MessagePortId,
+    ) {
+        if self.port_router_id() == Some(router_id) {
+            self.port_completions.borrow_mut().answered(port_id);
+        }
+    }
+
+    /// Complete the transfer of a message-port.
+    /// Returns whether the port is to be started.
+    fn complete_port_transfer(
+        &self,
         port_id: MessagePortId,
         tasks: VecDeque<PortMessageTask>,
         disentangled: bool,
-    ) {
+    ) -> bool {
         let should_start = if let MessagePortState::Managed(_id, message_ports) =
             &mut *self.message_port_state.borrow_mut()
         {
@@ -774,9 +830,7 @@ impl GlobalScope {
         } else {
             panic!("complete_port_transfer called for an unknown port.");
         };
-        if should_start {
-            self.start_message_port(cx, &port_id);
-        }
+        should_start
     }
 
     /// The closing of `otherPort`, if it is in a different global.
@@ -787,7 +841,9 @@ impl GlobalScope {
         {
             if let Some(managed_port) = message_ports.get_mut(&port_id) {
                 if managed_port.pending {
-                    unreachable!("CompleteDisentanglement msg received for a pending port.");
+                    // The port has gone on and come back: the completion of its transfer
+                    // says that it is disentangled.
+                    return;
                 }
                 let port_impl = managed_port
                     .port_impl
@@ -874,6 +930,7 @@ impl GlobalScope {
             );
         }
         *self.message_port_state.borrow_mut() = MessagePortState::UnManaged;
+        *self.port_completions.borrow_mut() = Default::default();
     }
 
     /// Update our state to un-managed,
@@ -997,6 +1054,7 @@ impl GlobalScope {
                 })
                 .expect("mark_port_as_transferred called on a global not managing the port.");
             port_impl.set_has_been_shipped();
+            self.port_completions.borrow_mut().sent_on(*port_id);
             let _ = self
                 .script_to_constellation_chan()
                 .send(ScriptToConstellationMessage::MessagePortShipped(*port_id));
@@ -1462,6 +1520,7 @@ impl GlobalScope {
                     panic!("Only pending ports should be found in to_be_added")
                 }
                 managed_port.pending = false;
+                self.port_completions.borrow_mut().asked(*id);
             }
             let _ = self.script_to_constellation_chan().send(
                 ScriptToConstellationMessage::CompleteMessagePortTransfer(*router_id, to_be_added),

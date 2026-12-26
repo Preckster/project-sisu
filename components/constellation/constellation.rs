@@ -2388,7 +2388,7 @@ where
                 self.connect_shared_worker(webview_id, source_pipeline_id, request);
             },
             ScriptToConstellationMessage::CompleteMessagePortTransfer(router_id, ports) => {
-                self.handle_complete_message_port_transfer(router_id, ports);
+                self.handle_complete_message_port_transfer(router_id, ports, source_pipeline_id);
             },
             ScriptToConstellationMessage::MessagePortTransferResult(
                 router_id,
@@ -3628,20 +3628,23 @@ where
                 },
                 Entry::Occupied(entry) => entry,
             };
-            match entry.get().state {
-                TransferState::CompletionInProgress(_) => {
-                    // Here, the transfer was normally completed.
-
-                    // Update the state to managed.
-                    let new_info = MessagePortInfo {
-                        state: TransferState::Managed(router_id),
-                        entangled_with: entry.get().entangled_with,
-                        sent_off_by: None,
-                        keeper: None,
-                    };
-                    entry.insert(new_info);
-                },
-                _ => warn!("Constellation received unexpected port transfer completed message"),
+            let info = entry.get_mut();
+            let TransferState::CompletionInProgress(_, buffer) = &mut info.state else {
+                warn!("Constellation received unexpected port transfer completed message");
+                continue;
+            };
+            // The transfer was normally completed: what came meanwhile follows.
+            let tasks = std::mem::take(buffer).into_tasks();
+            info.state = TransferState::Managed(router_id);
+            info.sent_off_by = None;
+            info.keeper = None;
+            let disentangled = info.entangled_with.is_none();
+            if tasks.is_empty() {
+                continue;
+            }
+            self.hand_ports(router_id, &tasks);
+            if let Some(router) = self.message_port_routers.get(&router_id) {
+                send_what_goes_after(router, port_id, tasks, disentangled);
             }
         }
     }
@@ -3725,10 +3728,13 @@ where
 
                     // Update the state to completion-in-progress.
                     MessagePortInfo {
-                        state: TransferState::CompletionInProgress(target_router_id),
+                        state: TransferState::CompletionInProgress(
+                            target_router_id,
+                            Default::default(),
+                        ),
                         entangled_with: entry.entangled_with,
                         sent_off_by: entry.sent_off_by,
-                        keeper: None,
+                        keeper: entry.keeper,
                     }
                 },
                 _ => {
@@ -3779,7 +3785,11 @@ where
         &mut self,
         router_id: MessagePortRouterId,
         ports: Vec<MessagePortId>,
+        source_pipeline_id: PipelineId,
     ) {
+        // Whoever asks keeps the port on its way from now on: what comes until it has answered
+        // counts against it, and the port is given up if it ends before that.
+        let (asked_by, keeper) = self.sending_of(source_pipeline_id);
         let mut response = FxHashMap::default();
         let mut room = MOST_SHARED_IN_ONE_MESSAGE;
         let mut after_response = Vec::new();
@@ -3790,10 +3800,21 @@ where
                 );
                 continue;
             };
-            let Some(buffer) = info.state.asked(router_id) else {
+            let buffer = info.state.asked(router_id);
+            let waits_for_another = matches!(
+                info.state,
+                TransferState::CompletionRequested(asker, ..) if asker == router_id
+            );
+            if buffer.is_some() || waits_for_another {
+                info.sent_off_by = asked_by;
+                info.keeper = keeper.clone();
+            }
+            let Some(buffer) = buffer else {
+                if waits_for_another {
+                    self.orphan_if_never_taken(port_id, asked_by);
+                }
                 continue;
             };
-            info.keeper = None;
             let mut tasks = buffer.into_tasks();
             let after = what_goes_after(&mut tasks, &mut room);
             let disentangled = info.entangled_with.is_none();
@@ -3807,6 +3828,7 @@ where
             if !after.is_empty() {
                 after_response.push((port_id, after, disentangled));
             }
+            self.orphan_if_never_taken(port_id, asked_by);
         }
 
         if !response.is_empty() {
@@ -3844,8 +3866,7 @@ where
         let keeper = self.port_keeper(port_id);
         let sender = self.port_sender(source_pipeline_id).counted_against(keeper);
         if let Some(info) = self.message_ports.get(&port_id) &&
-            let TransferState::Managed(router_id) |
-            TransferState::CompletionInProgress(router_id) = info.state
+            let TransferState::Managed(router_id) = info.state
         {
             self.hand_ports(router_id, [&task]);
         }
@@ -3856,9 +3877,9 @@ where
             );
         };
         match &mut info.state {
-            TransferState::Managed(router_id) | TransferState::CompletionInProgress(router_id) => {
-                // In both the managed and completion of a transfer case, we forward the message.
-                // Note that in both cases, if the port is transferred before the message is handled,
+            TransferState::Managed(router_id) => {
+                // We forward the message.
+                // Note that if the port is transferred before the message is handled,
                 // it will be sent back here and buffered while the transfer is ongoing.
                 if let Some(ipc_sender) = self.message_port_routers.get(router_id) {
                     let _ = ipc_sender.send(MessagePortMsg::NewTask(port_id, task));
@@ -3867,6 +3888,7 @@ where
                 }
             },
             TransferState::TransferInProgress(queue) |
+            TransferState::CompletionInProgress(_, queue) |
             TransferState::CompletionFailed(_, queue) |
             TransferState::CompletionRequested(_, _, queue) => queue.push(task, &sender),
         }
@@ -3886,11 +3908,28 @@ where
         }
         let (sent_off_by, keeper) = self.sending_of(source_pipeline_id);
         for port_id in ports {
-            if let Some(info) = self.message_ports.get_mut(&port_id) &&
-                info.carried(sent_off_by, &keeper)
-            {
+            let Some(info) = self.message_ports.get_mut(&port_id) else {
+                continue;
+            };
+            let (starts_to_wait, dropped) = info.carried(sent_off_by, &keeper);
+            if starts_to_wait {
                 self.orphan_if_never_taken(port_id, sent_off_by);
             }
+            if let Some(router_id) = dropped {
+                self.drop_completion(router_id, port_id);
+            }
+        }
+    }
+
+    /// Tell the global of `router_id` that its request to take `port_id` gets no completion
+    /// (#1760).
+    fn drop_completion(&self, router_id: MessagePortRouterId, port_id: MessagePortId) {
+        if let Some(router) = self.message_port_routers.get(&router_id) &&
+            router
+                .send(MessagePortMsg::CompletionDropped(port_id))
+                .is_err()
+        {
+            warn!("Constellation failed to say that a port transfer is dropped.");
         }
     }
 
@@ -3935,10 +3974,13 @@ where
     ) {
         let (sent_off_by, keeper) = self.sending_of(source_pipeline_id);
         if let Some(info) = self.message_ports.get_mut(&port_id) {
-            info.state.shipped();
+            let dropped = info.state.shipped();
             info.sent_off_by = sent_off_by;
             info.keeper = keeper;
             self.orphan_if_never_taken(port_id, sent_off_by);
+            if let Some(router_id) = dropped {
+                self.drop_completion(router_id, port_id);
+            }
         } else {
             warn!(
                 "Constellation asked to mark unknown messageport as shipped {:?}",
@@ -4094,8 +4136,7 @@ where
         if let Some(info) = self.message_ports.get_mut(&port2) {
             info.entangled_with = None;
             match &mut info.state {
-                TransferState::Managed(router_id) |
-                TransferState::CompletionInProgress(router_id) => {
+                TransferState::Managed(router_id) => {
                     // We try to disentangle the other port now,
                     // and if it has been transfered out by the time the message is received,
                     // it will be ignored,
@@ -4106,8 +4147,14 @@ where
                         warn!("No message-port sender for {:?}", router_id);
                     }
                 },
+                TransferState::CompletionInProgress(router_id, buffer) if buffer.is_empty() => {
+                    if let Some(ipc_sender) = self.message_port_routers.get(router_id) {
+                        let _ = ipc_sender.send(MessagePortMsg::CompleteDisentanglement(port2));
+                    }
+                },
                 _ => {
-                    // Note: the port is in transfer, disentanglement will complete along with it.
+                    // Note: the port is in transfer, disentanglement will complete along with it,
+                    // or after what is kept for it has been sent.
                 },
             }
         } else {
