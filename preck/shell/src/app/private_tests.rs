@@ -272,7 +272,8 @@ fn page(path: &str) -> String {
     } else if path.ends_with("/copy") {
         // A page copies only after a click on it.
         "<style>body{height:100vh}</style><script>onclick=()=>navigator.clipboard\
-         .writeText('from a page').then(()=>document.title='copied')</script>"
+         .writeText('from a page').then(()=>document.title='copied',\
+         e=>document.title='refused '+e.name)</script>"
     } else {
         // A page with a script that the list stops.
         "<script src=\"/tracker.js\" onload=\"document.title='ran'\" \
@@ -431,16 +432,26 @@ fn copies_are_marked(app: &mut App, page: &str) {
     assert_eq!(marks(), [None, None, None]);
 
     open(app, WindowKind::Private, page, "sesame");
-    for pressed in [true, false] {
-        let _ = app.update(Message::Page(PageEvent::Button {
-            button: iced::mouse::Button::Left,
-            pressed,
-            point: iced::Point::new(20.0, 20.0),
-        }));
+    // The title is there before the page can be clicked, so it is clicked until it has copied.
+    let start = Instant::now();
+    while app.tabs.active().page.title.as_deref() != Some("copied") {
+        assert!(
+            start.elapsed() < STEP,
+            "the page did not copy; its title is {:?}",
+            app.tabs.active().page.title
+        );
+        for pressed in [true, false] {
+            let _ = app.update(Message::Page(PageEvent::Button {
+                button: iced::mouse::Button::Left,
+                pressed,
+                point: iced::Point::new(20.0, 20.0),
+            }));
+        }
+        for _ in 0..20 {
+            let _ = app.update(Message::Wake);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
-    wait_for(app, "the page's copy", |app| {
-        app.tabs.active().page.title.as_deref() == Some("copied")
-    });
     wait_for(app, "the text", |_| copied() == "from a page");
     marked("from a page");
 

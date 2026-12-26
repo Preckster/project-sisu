@@ -157,7 +157,7 @@ pub mod permission;
 pub mod picture_slots;
 #[cfg(feature = "window")]
 pub mod private_mark;
-mod private_parts;
+pub mod private_parts;
 pub mod report_page;
 pub mod resting;
 pub mod scroll;

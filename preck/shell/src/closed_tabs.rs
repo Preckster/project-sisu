@@ -73,7 +73,7 @@ impl<Tab: PartialEq> ClosedTabs<Tab> {
             .map(|closed| closed.page.as_str())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "window"))]
     pub(crate) fn private_tabs(&self) -> usize {
         self.closed
             .iter()
