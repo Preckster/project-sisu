@@ -6,8 +6,9 @@
 
 //! `LoadRequestedModules` and the linking after it, for Boa. The files of `scripting/` that fetch a module are
 //! the same on both engines; SpiderMonkey walks the graph and calls HTML's `HostLoadImportedModule` for each
-//! request, which this file does itself (see `js::modules` for why).
+//! request, which this file does itself (see `js::modules` for why). `import()` and `import.meta` are here too.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -15,19 +16,25 @@ use std::rc::Rc;
 use js::context::JSContext;
 use js::jsapi::ModuleType;
 use js::jsval::UndefinedValue;
-use js::modules::RequestedModule;
+use js::modules::{DynamicImport, ModuleHooks, RequestedModule};
 use js::realm::CurrentRealm;
-use net_traits::request::Referrer;
+use js::rust::HandleValue;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{Destination, Referrer};
 
-use crate::dom::bindings::error::{Error, ErrorToJsval};
-use crate::dom::bindings::root::Dom;
+use crate::dom::bindings::error::{Error, ErrorToJsval, throw_dom_exception};
+use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::globalscope::GlobalScope;
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::runtime::script_runtime::IntroductionType;
+use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
 use crate::scripting::import_map::{ImportMap, ReferringScript};
 use crate::scripting::module_loading::{LoadState, module_type_allowed};
-use crate::scripting::script_module::{ModuleTree, RethrowError, fetch_a_single_module_script};
+use crate::scripting::script_module::{
+    ModuleTree, RethrowError, fetch_a_single_module_script,
+    fetch_the_descendants_and_link_module_script,
+};
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 /// The loading of one graph.
@@ -200,41 +207,10 @@ fn load_one(
 ) {
     let global = GlobalScope::from_current_realm(cx);
     let base_script = referrer.base_script();
-    let referencing = base_script.as_deref().map(|script| ReferringScript {
-        script,
-        settings_object: global.clone(),
-    });
-
-    // Steps 7.1.4 and 7.1.5.
-    let module_type = match request.module_type.as_deref() {
-        None => ModuleType::JavaScript,
-        Some("json") => ModuleType::JSON,
-        Some("css") => ModuleType::CSS,
-        Some("text") => ModuleType::Text,
-        Some(_) => ModuleType::Unknown,
-    };
-    if !module_type_allowed(&global, module_type) {
-        let error = Error::Type(c"Found invalid module type attribute".to_owned());
-        return fail_with(cx, graph, &global, error);
-    }
-
-    // Steps 8 and 9.
-    let specifier = request.specifier.clone();
-    let url = match ImportMap::resolve_module_specifier(&global, referencing.as_ref(), specifier) {
-        Ok(url) => ensure_blob_referenced_by_url_is_kept_alive(&global, url),
+    let imported = match resolve_request(&global, base_script.as_deref(), &request) {
+        Ok(imported) => imported,
         Err(error) => return fail_with(cx, graph, &global, error),
     };
-
-    // Steps 4 to 6 and 10.
-    let (base_url, options) = match &referencing {
-        Some(referencing) => (
-            Some(referencing.script.base_url.clone()),
-            referencing.script.options.clone(),
-        ),
-        None => (None, Default::default()),
-    };
-    let fetch_options = options.descendant_fetch_options(&url.url(), &global);
-    let fetch_referrer = base_url.map_or_else(|| global.get_referrer(), Referrer::ReferrerUrl);
 
     let destination = graph.state.destination;
     let fetch_client = graph.state.fetch_client.clone();
@@ -266,15 +242,207 @@ fn load_one(
     // Steps 11 to 14. The imported module has the destination and the fetch client of the graph.
     fetch_a_single_module_script(
         cx,
-        url,
+        imported.url,
         fetch_client,
         &global,
         destination,
-        fetch_options,
-        fetch_referrer,
-        Some(module_type),
+        imported.options,
+        imported.referrer,
+        Some(imported.module_type),
         false,
         Some(IntroductionType::IMPORTED_MODULE),
         on_complete,
+    );
+}
+
+/// What to fetch for a request.
+struct Imported {
+    url: UrlWithBlobClaim,
+    module_type: ModuleType,
+    options: ScriptFetchOptions,
+    referrer: Referrer,
+}
+
+/// Steps 4 to 10 of <https://html.spec.whatwg.org/multipage/#hostloadimportedmodule>: what `request` of the script
+/// `base_script` (`None`: of no script) stands for.
+fn resolve_request(
+    global: &GlobalScope,
+    base_script: Option<&BaseScript>,
+    request: &RequestedModule,
+) -> Result<Imported, Error> {
+    // EvaluateImportCall refuses an attribute that the host does not support.
+    if request.unsupported_attribute {
+        return Err(Error::Type(c"unsupported import attribute".to_owned()));
+    }
+
+    // Steps 7.1.4 and 7.1.5.
+    let module_type = match request.module_type.as_deref() {
+        None => ModuleType::JavaScript,
+        Some("json") => ModuleType::JSON,
+        Some("css") => ModuleType::CSS,
+        Some("text") => ModuleType::Text,
+        Some(_) => ModuleType::Unknown,
+    };
+    if !module_type_allowed(global, module_type) {
+        return Err(Error::Type(
+            c"Found invalid module type attribute".to_owned(),
+        ));
+    }
+
+    // Steps 8 and 9.
+    let referencing = referring_script(global, base_script);
+    let url = ImportMap::resolve_module_specifier(
+        global,
+        referencing.as_ref(),
+        request.specifier.clone(),
+    )?;
+    let url = ensure_blob_referenced_by_url_is_kept_alive(global, url);
+
+    // Steps 4 to 6 and 10.
+    let (base_url, options) = match &referencing {
+        Some(referencing) => (
+            Some(referencing.script.base_url.clone()),
+            referencing.script.options.clone(),
+        ),
+        None => (None, Default::default()),
+    };
+    let options = options.descendant_fetch_options(&url.url(), global);
+    let referrer = base_url.map_or_else(|| global.get_referrer(), Referrer::ReferrerUrl);
+    Ok(Imported {
+        url,
+        module_type,
+        options,
+        referrer,
+    })
+}
+
+fn referring_script<'a>(
+    global: &GlobalScope,
+    base_script: Option<&'a BaseScript>,
+) -> Option<ReferringScript<'a>> {
+    base_script.map(|script| ReferringScript {
+        script,
+        settings_object: DomRoot::from_ref(global),
+    })
+}
+
+/// What `js` asks of `script` for `import()` and `import.meta`.
+pub(crate) const MODULE_HOOKS: ModuleHooks = ModuleHooks {
+    import: import_module,
+    url: module_url,
+    resolve: resolve_specifier,
+};
+
+/// The data that `script` gives a record is its [`BaseScript`].
+fn base_of(data: Option<Rc<dyn Any>>) -> Option<Rc<BaseScript>> {
+    data.and_then(|data| data.downcast::<BaseScript>().ok())
+}
+
+fn module_url(data: Option<Rc<dyn Any>>) -> String {
+    base_of(data).map_or_else(String::new, |base| base.base_url.as_str().to_owned())
+}
+
+/// Step 4 of <https://html.spec.whatwg.org/multipage/#hostgetimportmetaproperties>, `import.meta.resolve`.
+fn resolve_specifier(
+    cx: &mut JSContext,
+    data: Option<Rc<dyn Any>>,
+    specifier: String,
+) -> Option<String> {
+    let mut realm = CurrentRealm::assert(cx);
+    let cx = &mut realm;
+    let global = GlobalScope::from_current_realm(cx);
+    let base = base_of(data);
+    let referencing = referring_script(&global, base.as_deref());
+    match ImportMap::resolve_module_specifier(&global, referencing.as_ref(), specifier) {
+        Ok(url) => Some(url.as_str().to_owned()),
+        Err(error) => {
+            throw_dom_exception(cx, &global, error);
+            None
+        },
+    }
+}
+
+/// The `import()` that waits, in the hands of whichever callback ends it.
+type Waiting = Rc<Cell<Option<DynamicImport>>>;
+
+fn reject(cx: &mut JSContext, waiting: &Waiting, error: HandleValue) {
+    if let Some(import) = waiting.take() {
+        import.reject(cx, error);
+    }
+}
+
+fn reject_with(cx: &mut CurrentRealm, waiting: &Waiting, error: Error) {
+    let global = GlobalScope::from_current_realm(cx);
+    rooted!(&in(cx) let mut exception = UndefinedValue());
+    error.to_jsval(cx, &global, exception.handle_mut());
+    reject(cx, waiting, exception.handle());
+}
+
+fn fetching_failed() -> Error {
+    Error::Type(c"Module fetching failed".to_owned())
+}
+
+/// <https://html.spec.whatwg.org/multipage/#hostloadimportedmodule> for an `import()`: the module is fetched, its
+/// graph is loaded as that of a `<script type=module>` is, and `js` evaluates it.
+fn import_module(
+    cx: &mut JSContext,
+    data: Option<Rc<dyn Any>>,
+    request: RequestedModule,
+    import: DynamicImport,
+) {
+    let mut realm = CurrentRealm::assert(cx);
+    let cx = &mut realm;
+    let global = GlobalScope::from_current_realm(cx);
+    let waiting: Waiting = Rc::new(Cell::new(Some(import)));
+    let base = base_of(data);
+    let imported = match resolve_request(&global, base.as_deref(), &request) {
+        Ok(imported) => imported,
+        Err(error) => return reject_with(cx, &waiting, error),
+    };
+
+    // Steps 11 and 12.
+    let fetch_client = global.request_client(Some(cx.no_gc()));
+    let graph_client = fetch_client.clone();
+    let on_fetched = move |cx: &mut JSContext, module: Option<Rc<ModuleTree>>| {
+        let mut realm = CurrentRealm::assert(cx);
+        let cx = &mut realm;
+        let Some(module) = module else {
+            return reject_with(cx, &waiting, fetching_failed());
+        };
+        let global = GlobalScope::from_current_realm(cx);
+        let on_linked = move |cx: &mut JSContext, module: Option<Rc<ModuleTree>>| {
+            let mut realm = CurrentRealm::assert(cx);
+            let cx = &mut realm;
+            let Some(module) = module else {
+                return reject_with(cx, &waiting, fetching_failed());
+            };
+            if let Some(error) = module.rethrow_error() {
+                return reject(cx, &waiting, error.handle());
+            }
+            if let (Some(import), Some(record)) = (waiting.take(), module.record()) {
+                import.finish(cx, &record);
+            }
+        };
+        fetch_the_descendants_and_link_module_script(
+            cx,
+            &global,
+            module,
+            graph_client,
+            Destination::Script,
+            on_linked,
+        );
+    };
+    fetch_a_single_module_script(
+        cx,
+        imported.url,
+        fetch_client,
+        &global,
+        Destination::Script,
+        imported.options,
+        imported.referrer,
+        Some(imported.module_type),
+        false,
+        Some(IntroductionType::IMPORTED_MODULE),
+        on_fetched,
     );
 }
