@@ -155,6 +155,130 @@ fn the_first_use_is_not_stopped_by_an_interrupt_or_a_limit() {
     }
 }
 
+/// A module of the sections given: each its id and its content.
+fn of_sections(sections: &[(u8, &[u8])]) -> Vec<u8> {
+    let mut module = b"\0asm\x01\0\0\0".to_vec();
+    for (id, content) in sections {
+        module.push(*id);
+        module.extend(number(content.len()));
+        module.extend_from_slice(content);
+    }
+    module
+}
+
+/// A module with a memory and one function, of the type `ty` with the instructions `body`.
+fn of_body(ty: &[u8], body: &[u8]) -> Vec<u8> {
+    let types = [&[0x01][..], ty].concat();
+    let mut code = vec![0x00]; // No locals.
+    code.extend_from_slice(body);
+    code.push(0x0b); // `end`.
+    let code = [vec![0x01], number(code.len()), code].concat();
+    of_sections(&[
+        (1, &types),
+        (3, &[0x01, 0x00]),
+        (5, &[0x01, 0x00, 0x01]),
+        (10, &code),
+    ])
+}
+
+/// `body` in a function of the type `() -> ()`.
+fn of_code(body: &[u8]) -> Vec<u8> {
+    of_body(&[0x60, 0x00, 0x00], body)
+}
+
+/// One small module for each feature that is on.
+fn features_on() -> Vec<(&'static str, Vec<u8>)> {
+    // `v128.const 0`.
+    let v128 = [&[0xfd, 0x0c][..], &[0; 16]].concat();
+    vec![
+        (
+            "multi-value",
+            of_body(&[0x60, 0x00, 0x02, I32, I32], &[0x41, 0, 0x41, 0]),
+        ),
+        ("sign extension", of_code(&[0x41, 0, 0xc0, 0x1a])),
+        (
+            "saturating float to int",
+            of_code(&[0x43, 0, 0, 0, 0, 0xfc, 0x00, 0x1a]),
+        ),
+        (
+            "a mutable global that is exported",
+            of_sections(&[(6, &[1, I32, 1, 0x41, 0, 0x0b]), (7, &[1, 1, b'g', 3, 0])]),
+        ),
+        ("reference types", of_code(&[0xd0, 0x70, 0x1a])),
+        (
+            "bulk memory",
+            of_code(&[0x41, 0, 0x41, 0, 0x41, 0, 0xfc, 0x0b, 0x00]),
+        ),
+        ("multiple memories", of_sections(&[(5, &[2, 0, 1, 0, 1])])),
+        ("tail calls", of_code(&[0x12, 0x00])),
+        (
+            "extended constants",
+            of_sections(&[(6, &[1, I32, 0, 0x41, 1, 0x41, 2, 0x6a, 0x0b])]),
+        ),
+        ("SIMD", of_code(&[&v128[..], &[0x1a]].concat())),
+        (
+            "relaxed SIMD",
+            of_code(&[&v128[..], &v128, &[0xfd, 0x80, 0x02, 0x1a]].concat()),
+        ),
+    ]
+}
+
+/// One small module for each feature that is off and has something a module can say.
+fn features_off() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("memory64", of_sections(&[(5, &[1, 0x04, 1])])),
+        ("custom page sizes", of_sections(&[(5, &[1, 0x08, 1, 0])])),
+        ("externref", of_sections(&[(4, &[1, 0x6f, 0x00, 0])])),
+        ("shared memory", of_sections(&[(5, &[1, 0x03, 1, 1])])),
+        (
+            "a shared global",
+            of_sections(&[(6, &[1, I32, 2, 0x41, 0, 0x0b])]),
+        ),
+        ("try_table", of_code(&[0x1f, 0x40, 0x00, 0x0b])),
+        ("legacy exceptions", of_code(&[0x06, 0x40, 0x19, 0x0b])),
+        ("a struct type", of_sections(&[(1, &[1, 0x5f, 0])])),
+        ("call_ref", of_code(&[0xd0, 0x00, 0x14, 0x00])),
+        (
+            "a typed reference",
+            of_sections(&[(1, &[2, 0x60, 0, 0, 0x60, 1, 0x64, 0, 0])]),
+        ),
+        (
+            "stack switching",
+            of_sections(&[(1, &[2, 0x60, 0, 0, 0x5d, 0])]),
+        ),
+        (
+            "memory control",
+            of_code(&[0x41, 0, 0x41, 0, 0xfc, 0x12, 0x00]),
+        ),
+        (
+            "wide arithmetic",
+            of_code(&[0x42, 0, 0x42, 0, 0x42, 0, 0x42, 0, 0xfc, 0x13, 0x1a, 0x1a]),
+        ),
+        (
+            "custom descriptors",
+            of_sections(&[(1, &[1, 0x4e, 2, 0x4d, 1, 0x5f, 0, 0x4c, 0, 0x5f, 0])]),
+        ),
+        (
+            "compact imports",
+            of_sections(&[
+                (1, &[1, 0x60, 0, 0]),
+                (2, &[1, 3, b'e', b'n', b'v', 0, 0x7f, 1, 1, b'f', 0, 0]),
+            ]),
+        ),
+        ("a component", b"\0asm\x0d\0\x01\0".to_vec()),
+    ]
+}
+
+#[test]
+fn the_features_are_the_ones_written_down() {
+    for (feature, module) in features_on() {
+        assert!(wasm::validate(&module), "{feature} is on");
+    }
+    for (feature, module) in features_off() {
+        assert!(!wasm::validate(&module), "{feature} is off");
+    }
+}
+
 #[test]
 fn the_errors_have_their_types() {
     let mut context = with_levels();

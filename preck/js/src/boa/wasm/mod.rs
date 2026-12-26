@@ -25,7 +25,7 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 pub use limits::{MODULE_BYTES, in_use};
-use wasmtime::{Config, Engine, ExternType, OptLevel};
+use wasmtime::{Config, Engine, ExternType, OptLevel, WasmFeatures};
 
 use super::context::JSContext;
 use super::dom::interface::{Attributes, InterfaceObjects, define_to_string_tag, define_value};
@@ -34,6 +34,52 @@ use super::jsapi::JSObject;
 use super::object::{object_from_raw, object_to_raw};
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
+
+/// What a module may use. `v128` cannot cross into script.
+const FEATURES_ON: WasmFeatures = WasmFeatures::FLOATS
+    .union(WasmFeatures::MUTABLE_GLOBAL)
+    .union(WasmFeatures::SIGN_EXTENSION)
+    .union(WasmFeatures::SATURATING_FLOAT_TO_INT)
+    .union(WasmFeatures::MULTI_VALUE)
+    .union(WasmFeatures::BULK_MEMORY)
+    .union(WasmFeatures::BULK_MEMORY_OPT)
+    .union(WasmFeatures::REFERENCE_TYPES)
+    .union(WasmFeatures::CALL_INDIRECT_OVERLONG)
+    .union(WasmFeatures::MULTI_MEMORY)
+    .union(WasmFeatures::TAIL_CALL)
+    .union(WasmFeatures::EXTENDED_CONST)
+    .union(WasmFeatures::SIMD)
+    .union(WasmFeatures::RELAXED_SIMD);
+
+/// What a module may not use. `GC_TYPES` is what `externref` needs.
+const FEATURES_OFF: WasmFeatures = WasmFeatures::FUNCTION_REFERENCES
+    .union(WasmFeatures::GC)
+    .union(WasmFeatures::GC_TYPES)
+    .union(WasmFeatures::EXCEPTIONS)
+    .union(WasmFeatures::LEGACY_EXCEPTIONS)
+    .union(WasmFeatures::THREADS)
+    .union(WasmFeatures::SHARED_EVERYTHING_THREADS)
+    .union(WasmFeatures::STACK_SWITCHING)
+    .union(WasmFeatures::MEMORY64)
+    .union(WasmFeatures::CUSTOM_PAGE_SIZES)
+    .union(WasmFeatures::MEMORY_CONTROL)
+    .union(WasmFeatures::WIDE_ARITHMETIC)
+    .union(WasmFeatures::CUSTOM_DESCRIPTORS)
+    .union(WasmFeatures::COMPACT_IMPORTS)
+    .union(WasmFeatures::COMPONENT_MODEL)
+    .union(WasmFeatures::CM_VALUES)
+    .union(WasmFeatures::CM_NESTED_NAMES)
+    .union(WasmFeatures::CM_ASYNC)
+    .union(WasmFeatures::CM_ASYNC_STACKFUL)
+    .union(WasmFeatures::CM_MORE_ASYNC_BUILTINS)
+    .union(WasmFeatures::CM_THREADING)
+    .union(WasmFeatures::CM_ERROR_CONTEXT)
+    .union(WasmFeatures::CM_FIXED_LENGTH_LISTS)
+    .union(WasmFeatures::CM_GC)
+    .union(WasmFeatures::CM_MAP)
+    .union(WasmFeatures::CM64)
+    .union(WasmFeatures::CM_IMPLEMENTS)
+    .union(WasmFeatures::CM_CANON_NAMES);
 
 /// The engine of the process: Pulley, whose code is data, so that nothing is made executable.
 fn engine() -> &'static Engine {
@@ -53,18 +99,15 @@ fn engine() -> &'static Engine {
         config.memory_may_move(false);
         config.memory_guard_size(0);
         config.max_wasm_stack(512 * 1024);
-        // What a module may use, which Wasmtime's defaults would change between versions.
         // Compiling runs on the script's thread. With Cranelift's optimisations one body of the
         // largest size, or a module of many functions, takes over a second.
         config.cranelift_opt_level(OptLevel::None);
-        config.wasm_multi_value(true);
-        config.wasm_bulk_memory(true);
-        config.wasm_multi_memory(true);
-        config.wasm_tail_call(true);
-        config.wasm_simd(true);
-        config.wasm_relaxed_simd(true);
-        config.wasm_memory64(false);
-        config.wasm_custom_page_sizes(false);
+        // Every feature is named, on or off: Wasmtime turns on by default more than its
+        // switches suggest, and the set changes between versions.
+        config.wasm_features(FEATURES_ON, true);
+        config.wasm_features(FEATURES_OFF, false);
+        // Not among `WasmFeatures`. It reads hints for the compiler from a custom section.
+        config.wasm_branch_hinting(false);
         Engine::new(&config).expect("the engine's configuration is valid")
     })
 }
