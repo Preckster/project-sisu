@@ -529,6 +529,9 @@ impl Patience {
     /// Count the time since the last look, [`LOOK_COUNTS_AT_MOST`] at most.
     fn has_run_out(&mut self, now: Instant) -> bool {
         let passed = now.saturating_duration_since(self.last_look);
+        if passed > Duration::from_secs(5) {
+            eprintln!("T1910 a start was held for {passed:?}");
+        }
         self.left = self.left.saturating_sub(passed.min(LOOK_COUNTS_AT_MOST));
         self.last_look = now;
         self.left.is_zero()
