@@ -123,7 +123,7 @@ async function frames_() {
   refused("another origin: a function", () => o.theirFunction());
   refused("another origin: the global", () => o.window);
   refused("another origin: keys", () => Object.keys(o));
-  refused("another origin: prototype", () => Object.getPrototypeOf(o));
+  say("another origin: the prototype is null", Object.getPrototypeOf(o) === null);
   refused("another origin: define", () => Object.defineProperty(o, "planted", { value: 1 }));
   refused("another origin: delete", () => { delete o.theirs; });
   refused("another origin: a member called on it", () => Object.getOwnPropertyDescriptor(window, "document").get.call(o));
@@ -251,7 +251,7 @@ async function location_(o) {
   refused("document.domain: replace", () => kept.replace("child.html?no"));
   refused("document.domain: read a property", () => kept.handleEvent);
   refused("document.domain: keys", () => Object.keys(kept));
-  refused("document.domain: prototype", () => Object.getPrototypeOf(kept));
+  say("document.domain: the prototype is null", Object.getPrototypeOf(kept) === null);
   refused("document.domain: define", () => Object.defineProperty(kept, "planted", { value: 1 }));
   refused("document.domain: a getter of this window called on it", () => getter.call(kept));
   refused("document.domain: a setter of this window called on it", () => setter.call(kept, "child.html?no"));

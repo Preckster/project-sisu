@@ -20,9 +20,11 @@ The first process makes a new context and a new WebRender and gives it again eve
 
 - making the context current fails with "context lost" (EGL's `EGL_CONTEXT_LOST`);
 - `glGetError` answers `GL_CONTEXT_LOST`;
-- `glGetGraphicsResetStatus` names a reset. It needs a context that was asked to report resets. The published surfman does not ask; our copy can (`third_party/surfman/PRECK.md`), and the engine asks for it on Windows with ANGLE, and reads the status each time it makes the context current.
+- `glGetGraphicsResetStatus` names a reset. It needs a context that was asked to report resets. The published surfman does not ask; our copy can (`third_party/surfman/PRECK.md`). The engine asks for it on Windows with ANGLE and on Linux with Mesa (or another driver there), and reads the status each time it makes the context current. A driver that cannot give such a context gives one without, and a line in the log says so.
 
-**What ANGLE gives** (a probe on a Windows runner, on WARP, with the context lost by `GL_CHROMIUM_lose_context`): without reset notification no sign at all, neither of the first two; with it, the reset status, and nothing else (GL calls go on as before). So on Windows the third sign is the one that counts. **Not known yet:** what a real driver's loss gives, and which signs Mesa on Linux gives; Mesa is not asked for reset notification, and the first two signs are taken as a loss there.
+On Linux the GL contexts of WebGL ask for it too. Their thread is in the first process, and Mesa's AMD driver calls `abort()` when a context that did not ask meets a reset, so one page with WebGL would end the whole browser. This is known from Mesa's source only (25.0, `amdgpu_cs.cpp`), not tried on a card. The WebGL thread does not read the status: its contexts are lost when the engine's is.
+
+**What ANGLE gives** (a probe on a Windows runner, on WARP, with the context lost by `GL_CHROMIUM_lose_context`): without reset notification no sign at all, neither of the first two; with it, the reset status, and nothing else (GL calls go on as before). So on Windows the third sign is the one that counts. Mesa's software renderer takes the request too (seen by a test), but cannot be made to lose a device. **Not known yet:** what a real driver's loss gives, on either system.
 
 The question comes before the `debug_assert` on `glGetError` (`assert_no_gl_error`, `assert_gl_framebuffer_complete` in `painter.rs`): reading an error clears it, and in a debug build the assert panics on it. Both asserts take a lost context as the loss, not as a fault.
 
