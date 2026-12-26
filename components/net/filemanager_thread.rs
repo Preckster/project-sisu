@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::collections::hash_map::Entry;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -195,8 +196,8 @@ impl FileManager {
         blob_buf: BlobBuf,
         set_valid: bool,
         origin: ImmutableOrigin,
-    ) {
-        self.store.promote_memory(id, blob_buf, set_valid, origin);
+    ) -> bool {
+        self.store.promote_memory(id, blob_buf, set_valid, origin)
     }
 
     /// Message handler
@@ -252,8 +253,10 @@ impl FileManager {
                 self.read_file(sender, id, rel_pos, origin);
             },
             FileManagerThreadMsg::PromoteMemory(id, blob_buf, set_valid, origin) => {
-                self.promote_memory(id, blob_buf, set_valid, origin.clone());
-                if let Some(process) = process {
+                // Only what the message made is the process's own.
+                if self.promote_memory(id, blob_buf, set_valid, origin.clone()) &&
+                    let Some(process) = process
+                {
                     self.store.note_made(process, id, &origin, set_valid);
                 }
             },
@@ -940,71 +943,80 @@ impl FileManagerStore {
         }
     }
 
+    /// Give up a reference to `id`. A slice that goes lets go of what it was cut from, and so
+    /// on towards the bytes: in a loop, because a chain of slices has no limit.
     fn dec_ref(&self, id: &Uuid, origin_in: &ImmutableOrigin) -> Result<(), BlobURLStoreError> {
-        let (do_remove, opt_parent_id) = match self.entries.read().get(id) {
-            Some(entry) => {
-                if entry.origin == *origin_in {
-                    let old_refs = entry.refs.fetch_sub(1, Ordering::Release);
+        let mut id = *id;
+        loop {
+            let (do_remove, opt_parent_id) = match self.entries.read().get(&id) {
+                Some(entry) => {
+                    if entry.origin == *origin_in {
+                        let old_refs = entry.refs.fetch_sub(1, Ordering::Release);
 
-                    if old_refs > 1 {
-                        // not the last reference, no need to touch parent
-                        (false, None)
-                    } else {
-                        // last reference, and if it has a reference to parent id
-                        // dec_ref on parent later if necessary
-                        let is_valid = entry.is_valid_url.load(Ordering::Acquire);
-
-                        // Check if no fetch has acquired a token for this file.
-                        let no_outstanding_tokens = entry.outstanding_tokens.is_empty();
-
-                        // Can we remove this file?
-                        let do_remove = !is_valid && no_outstanding_tokens;
-
-                        if let FileImpl::Sliced(ref parent_id, ..) = entry.file_impl {
-                            (do_remove, Some(*parent_id))
+                        if old_refs > 1 {
+                            // not the last reference, no need to touch parent
+                            (false, None)
                         } else {
-                            (do_remove, None)
+                            // last reference, and if it has a reference to parent id
+                            // dec_ref on parent later if necessary
+                            let is_valid = entry.is_valid_url.load(Ordering::Acquire);
+
+                            // Check if no fetch has acquired a token for this file.
+                            let no_outstanding_tokens = entry.outstanding_tokens.is_empty();
+
+                            // Can we remove this file?
+                            let do_remove = !is_valid && no_outstanding_tokens;
+
+                            if let FileImpl::Sliced(ref parent_id, ..) = entry.file_impl {
+                                (do_remove, Some(*parent_id))
+                            } else {
+                                (do_remove, None)
+                            }
                         }
+                    } else {
+                        return Err(BlobURLStoreError::InvalidOrigin);
                     }
-                } else {
-                    return Err(BlobURLStoreError::InvalidOrigin);
-                }
-            },
-            None => return Err(BlobURLStoreError::InvalidFileID),
-        };
+                },
+                None => return Err(BlobURLStoreError::InvalidFileID),
+            };
 
-        // Trigger removing if its last reference is gone and it is
-        // not a part of a valid Blob URL
-        if do_remove {
-            atomic::fence(Ordering::Acquire);
-            self.remove(id);
-
-            if let Some(parent_id) = opt_parent_id {
-                return self.dec_ref(&parent_id, origin_in);
+            // Trigger removing if its last reference is gone and it is
+            // not a part of a valid Blob URL
+            if !do_remove {
+                return Ok(());
             }
-        }
+            atomic::fence(Ordering::Acquire);
+            self.remove(&id);
 
-        Ok(())
+            let Some(parent_id) = opt_parent_id else {
+                return Ok(());
+            };
+            id = parent_id;
+        }
     }
 
+    /// `false` if the number is taken. A content process chooses it, so what is there stays
+    /// as it is, with its count and with what it was cut from.
     fn promote_memory(
         &self,
         id: Uuid,
         blob_buf: BlobBuf,
         set_valid: bool,
         origin: ImmutableOrigin,
-    ) {
-        self.insert(
-            id,
-            FileStoreEntry {
-                origin,
-                file_impl: FileImpl::Memory(blob_buf),
-                refs: AtomicUsize::new(1),
-                is_valid_url: AtomicBool::new(set_valid),
-                outstanding_tokens: Default::default(),
-                policy: None,
-            },
-        );
+    ) -> bool {
+        let mut entries = self.entries.write();
+        let Entry::Vacant(vacant) = entries.entry(id) else {
+            return false;
+        };
+        vacant.insert(FileStoreEntry {
+            origin,
+            file_impl: FileImpl::Memory(blob_buf),
+            refs: AtomicUsize::new(1),
+            is_valid_url: AtomicBool::new(set_valid),
+            outstanding_tokens: Default::default(),
+            policy: None,
+        });
+        true
     }
 
     /// Only the origin that the entry belongs to says what its pages take over.

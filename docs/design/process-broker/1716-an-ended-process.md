@@ -21,6 +21,9 @@ gate sends `ProcessFilesEnded`: the blob URLs that the process made are revoked,
 process made the same one valid, and its references are given up. A content process may send
 neither of the two messages.
 
+**The number of a new blob** is the sender's to choose. A `PromoteMemory` for a number that is in
+the store changes nothing and counts nothing.
+
 **What another process still uses stays:** an entry that another process's slice is cut from, or
 that another process has a token for (a request that it made of the blob URL).
 

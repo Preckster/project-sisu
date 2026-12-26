@@ -29,17 +29,29 @@ use crate::create_generic_embedder_proxy_and_receiver;
 /// A memory blob of a content process, with a valid blob URL or not.
 fn promote(filemanager: &FileManager, process: u64, origin: &ImmutableOrigin, url: bool) -> Uuid {
     let id = Uuid::new_v4();
+    promote_as(filemanager, process, origin, id, b"shared", url);
+    id
+}
+
+/// [`promote`] under a number that the process chose.
+fn promote_as(
+    filemanager: &FileManager,
+    process: u64,
+    origin: &ImmutableOrigin,
+    id: Uuid,
+    bytes: &[u8],
+    url: bool,
+) {
     let buffer = BlobBuf {
         filename: None,
         type_string: String::new(),
-        size: 6,
-        bytes: b"shared".to_vec().into(),
+        size: bytes.len() as u64,
+        bytes: bytes.to_vec().into(),
     };
     filemanager.handle_for_process(
         process,
         FileManagerThreadMsg::PromoteMemory(id, buffer, url, origin.clone()),
     );
-    id
 }
 
 /// A slice of `parent` with a blob URL, made by a content process.
@@ -79,6 +91,15 @@ fn activate(filemanager: &FileManager, process: u64, origin: &ImmutableOrigin, i
         FileManagerThreadMsg::ActivateBlobURL(id, sender, origin.clone()),
     );
     receiver.recv().expect("an answer").expect("a valid URL");
+}
+
+fn revoke(filemanager: &FileManager, process: u64, origin: &ImmutableOrigin, id: Uuid) {
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    filemanager.handle_for_process(
+        process,
+        FileManagerThreadMsg::RevokeBlobURL(id, origin.clone(), sender),
+    );
+    receiver.recv().expect("an answer").expect("a revoked URL");
 }
 
 /// A token for the blob URL of `id`, `None` if the URL is not valid.
@@ -241,6 +262,57 @@ fn test_files_chosen_for_an_ended_process_are_not_kept() {
             assert!(!has_entry_for_testing(&id.to_string()));
         }
     }
+}
+
+/// Issue #1716: a blob made under the number of a slice does not take its place, so the slice
+/// still lets go of what it was cut from.
+#[test]
+fn test_a_number_in_use_is_not_taken_from_a_slice() {
+    let _runtime = init_async_runtime();
+    let (filemanager, origin) = a_filemanager();
+    let blob = promote(&filemanager, 1, &origin, true);
+    let cut = slice(&filemanager, 1, &origin, blob);
+
+    promote_as(&filemanager, 1, &origin, cut, b"other", true);
+    assert_eq!(read(&filemanager, &origin, cut), Some(b"shared".to_vec()));
+
+    filemanager.process_ended(1);
+    assert_eq!(filemanager.entry_count_for_testing(), 0);
+}
+
+/// Issue #1716: the same number twice is one reference, so the count stays true while another
+/// process uses the blob.
+#[test]
+fn test_a_number_made_twice_is_counted_once() {
+    let _runtime = init_async_runtime();
+    let (filemanager, origin) = a_filemanager();
+    let blob = promote(&filemanager, 1, &origin, true);
+    promote_as(&filemanager, 1, &origin, blob, b"shared", true);
+    activate(&filemanager, 2, &origin, blob);
+
+    filemanager.process_ended(1);
+    assert_eq!(read(&filemanager, &origin, blob), Some(b"shared".to_vec()));
+    filemanager.process_ended(2);
+    assert_eq!(filemanager.entry_count_for_testing(), 0);
+}
+
+/// Issue #1716: the end of a process lets go of a long chain of slices, of which it holds the
+/// last alone, without a call for each of them on the stack.
+#[test]
+fn test_an_ended_process_lets_go_of_a_long_chain_of_slices() {
+    let _runtime = init_async_runtime();
+    let (filemanager, origin) = a_filemanager();
+    let mut tip = promote(&filemanager, 1, &origin, true);
+    for _ in 0..100_000 {
+        let next = slice(&filemanager, 1, &origin, tip);
+        drop_ref(&filemanager, 1, &origin, tip).expect("a reference of its own");
+        revoke(&filemanager, 1, &origin, tip);
+        tip = next;
+    }
+    assert_eq!(filemanager.entry_count_for_testing(), 100_001);
+
+    filemanager.process_ended(1);
+    assert_eq!(filemanager.entry_count_for_testing(), 0);
 }
 
 #[test]
