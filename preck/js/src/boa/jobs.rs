@@ -466,6 +466,25 @@ pub fn unhandled(log: &[Rejection]) -> Vec<String> {
 }
 
 impl HostHooks for Hooks {
+    /// A window proxy and a `Location` are given no private element (HTML's `HostEnsureCanAddPrivateElement`):
+    /// their internal methods, and so the check between origins, would not see it.
+    fn ensure_can_add_private_element(
+        &self,
+        object: &JsObject,
+        context: &mut Context,
+    ) -> JsResult<()> {
+        #[cfg(target_pointer_width = "64")]
+        if super::dom::is_window_guarded(object) {
+            return Err(super::dom::window_type_error(
+                context,
+                "no private element can be added to this object",
+            ));
+        }
+        #[cfg(not(target_pointer_width = "64"))]
+        let _ = (object, context);
+        Ok(())
+    }
+
     /// The callback keeps the incumbent settings object of the time it was recorded.
     fn make_job_callback(&self, callback: JsFunction, context: &mut Context) -> JobCallback {
         let incumbent = settings_of(context)
