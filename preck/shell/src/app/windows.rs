@@ -552,9 +552,15 @@ mod tests {
             });
             let mut due = Vec::new();
             if let Some(mut stream) = task::into_stream(task) {
-                while let Some(Some(action)) = stream.next().now_or_never() {
-                    if let Action::Output(message) = action {
-                        due.push(message);
+                // A task of Iced's gives way once before its first message, so it is asked
+                // more than once. What the other windows do may never end: hence the limit.
+                for _ in 0..1000 {
+                    match stream.next().now_or_never() {
+                        Some(Some(Action::Output(message @ Routed::PrivateTimeUp(_)))) => {
+                            due.push(message);
+                        },
+                        Some(None) => break,
+                        _ => {},
                     }
                 }
             }
