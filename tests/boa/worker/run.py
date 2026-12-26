@@ -18,7 +18,8 @@ threads of the program and of the processes it started (a worker's begins with "
 3. A page whose worker is in an endless loop is closed: the same.
 4. A thousand workers, half of which close themselves and half of which are terminated at once: no thread of theirs
    may be left, and each of them says that no DOM object of its heap was left (a debug build's count).
-5. A worker whose thread panics takes down that worker alone: the program goes on, and a new worker runs.
+5. A worker whose thread panics takes down its page, as a panic in the page's own script does, and nothing else:
+   the program goes on, and a page of another site still starts workers.
 """
 
 import collections
@@ -83,7 +84,8 @@ async function run() {
     await say("all-started");
     await heard("thousand-checked");
 
-    new Worker("/panics.js");
+    // A page of another site, so that it has a script thread of its own: a worker's panic ends its page.
+    window.open(`http://localhost:${location.port}/panics`, "_blank", "noopener");
     await heard("panicking");
     await say("panic-called");
     await heard("panic-checked");
@@ -99,6 +101,7 @@ run().catch(error => say("error-" + encodeURIComponent(error)));
 FILES = {
     "/": ("text/html", MAIN),
     "/child": ("text/html", '<!doctype html><script>new Worker("/endless.js?closed");</script>'),
+    "/panics": ("text/html", '<!doctype html><script>new Worker("/panics.js");</script>'),
     "/imports.js": (
         "text/javascript",
         'importScripts("/library.js"); importScripts("/said/imported-" + answer(typeof window));',
