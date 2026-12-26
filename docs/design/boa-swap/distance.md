@@ -20,7 +20,7 @@
 | Is it many faults or few? | **Few.** Of the 5,384 missing subtests, 4,663 (86 %) name one of five missing parts: WebAssembly, structured cloning, workers, modules, the window of another origin. |
 | What helps the most? | **Structured cloning (6d-1):** 1,465 subtests name it, about 255 of 6e's wait for it too, and no test in a worker can report without it. |
 | Does Boa's build crash more? | Not in these directories: no test ends as `CRASH` on it. |
-| And speed? | @@SPEED@@ |
+| And speed? | **The kernels meet the gate:** 1.8 times SpiderMonkey without compilers, where 3 are allowed (section 3). Pages were not measured in the browser; the benchmark of scripts gives about 1.4 times, where 1.5 are allowed. |
 
 ## 1. The gate, line by line
 
@@ -28,8 +28,9 @@
 | --- | --- | --- | --- |
 | In every directory at least 95 % of the subtests that SpiderMonkey's build passes | Measured for the directories of milestones 5 to 8 only (section 2) | **No** | Milestones 6 to 8, then the whole run (10-3) |
 | No test crashes that does not crash on the baseline | In the directories of section 2: none | **So far** | The whole run (10-3) |
-| Real pages load, scroll and navigate; a first slice of the target sites on both builds | No target site was ever loaded on Boa's build, and the browser window cannot be built on it | **Not measured** | 10-1 and 10-2 |
-| The kernels take no more than 3 times SpiderMonkey without compilers | @@KERNELS_LINE@@ | @@KERNELS_MET@@ | @@KERNELS_CLOSE@@ |
+| Real pages load, scroll and navigate; a first slice of the target sites on both builds | No target site was ever loaded on Boa's build, and the browser window cannot be built on it | **Not measured** | 10-1 ([#1829](https://github.com/preck-dev/project-sisu/issues/1829)) and 10-2 ([#1830](https://github.com/preck-dev/project-sisu/issues/1830)) |
+| The kernels take no more than 3 times SpiderMonkey without compilers | 1.8 times: 2,662 against 1,468 ms (section 3) | **Yes** | Nothing. It is measured again at the gate |
+| A first visit to the heavy sites takes no more than 1.5 times SpiderMonkey without compilers | About 1.4 times, **put together from two runs**: Boa's first baseline of 306.4 s, made 5.2 times faster since, against 42.3 s ([`boa-speed.md`](../boa-speed.md), section 2 and "The distance to 100 times"). That is the scripts alone, with an allocator that the published browser does not have | **Probably, on the benchmark** | One run of both engines side by side, then 10-5 in the browser |
 | The content process loads pages under the ban on new machine code | On Linux the build-check page does, in CI. On Windows it was not tried | **In part** | 10-4 |
 | No "not yet ported" mark is left | 12 in the scripting crates and the stand-in, 10 in `script_bindings` and the generator's output | **No** | Milestones 6 and 7. The missing `WebAssembly` object has no mark, so a count of 0 would not show it |
 
@@ -82,7 +83,33 @@ Subtests that pass on SpiderMonkey's build only, without worker variants. A part
 
 ## 3. The kernels
 
-@@KERNELS@@
+The gate asks for no more than 3 times SpiderMonkey without compilers. **It is 1.8 times.** `servoshell` in release mode on one of GitHub's machines, the three builds in turns, seven runs each. Milliseconds by the page's clock, median (smallest to largest); the checksums agree in every run.
+
+| Kernel | Boa | SpiderMonkey, no compilers | SpiderMonkey | Boa against no compilers |
+| --- | ---: | ---: | ---: | ---: |
+| `fib(27)` | 72 (71 to 76) | 76 (75 to 90) | 4 (3 to 9) | 0.9 |
+| `sieve(2e6)` | 817 (808 to 833) | 589 (582 to 607) | 17 (12 to 20) | 1.4 |
+| `objects(3e5)` | 751 (742 to 762) | 414 (413 to 446) | 9 (8 to 14) | 1.8 |
+| `arrays(2e5)` | 424 (423 to 437) | 174 (173 to 187) | 15 (15 to 20) | 2.4 |
+| `strings(4e4)` | 156 (153 to 157) | 81 (81 to 83) | 19 (18 to 21) | 1.9 |
+| `json(2e4 x5)` | 437 (431 to 439) | 122 (122 to 127) | 110 (107 to 113) | **3.6** |
+| **Total** | **2,662** (2,636 to 2,668) | **1,468** (1,448 to 1,536) | **175** (169 to 192) | **1.8** |
+
+- **It was 5.6 times on 23 December** ([`milestone-5-kernels.md`](milestone-5-kernels.md)), on another machine, so compare the ratios and not the times.
+- **Which steps of [`boa-speed.md`](../boa-speed.md) led there:** step 2 first (`index-of-start`, `json-parse-direct`, `regexp-copies`), because `strings` and `json` were 3,055 of the 5,439 ms. With today's ratio for these two and the old one for the other four, the total would be at about 2.9 times (computed, not measured). The rest is steps 4 and 5: the build settings, the collector, cheaper calls. Nothing more is needed for this line of the gate.
+- **The gate looks at the total only.** `json` alone is still above 3 times.
+- **Against SpiderMonkey with its compilers it is 15 times.** The gate does not ask for that, and no step of the plan closes it without a compiler.
+
+**The collection pause** (risk R3), from the same job, five runs, milliseconds:
+
+| Nodes in the tree | Boa | SpiderMonkey, no compilers |
+| ---: | ---: | ---: |
+| 100,000 | 26.7 (26.5 to 27.1) | 20.2 (20.0 to 21.0) |
+| 1,000,000 | 349.3 (343.6 to 356.1) | 261.0 (254.0 to 263.8) |
+
+That is 1.3 times at both sizes. While the tree of 100,000 nodes is made, the longest stop is 32 ms on Boa and 3 ms on SpiderMonkey. The gate has no line for the pause; issue 10-5 measures it on real sites.
+
+The raw lines are in [`distance-kernels.txt`](distance-kernels.txt).
 
 ## 4. What this does not say
 

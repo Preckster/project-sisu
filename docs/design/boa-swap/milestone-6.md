@@ -19,7 +19,7 @@ Sizes are a judgement, of the pull request's own lines: **S** under 300, **M** 3
 | Question | Answer |
 | --- | --- |
 | What is left before the switch? | Milestones 6, 7 and 8, and the parts of 10 in section 6. **Milestone 9 need not come before it** (section 7). |
-| How far is it, in numbers? | 6a's and 6b's directories are at 91 to 100 % of what SpiderMonkey's build passes, 6c's under 7 %, 6d's at 0 to 46 %, 6e's at 18 to 73 %, `workers/` at 4 % and `wasm/` under 3 % ([`distance.md`](distance.md)). |
+| How far is it, in numbers? | 6a's and 6b's directories are at 91 to 100 % of what SpiderMonkey's build passes, 6c's under 7 %, 6d's at 0 to 46 %, 6e's at 18 to 73 %, `workers/` at 4 % and `wasm/` under 3 %. The kernels are at 1.8 times SpiderMonkey without compilers, and the gate allows 3 ([`distance.md`](distance.md)). |
 | What holds up the most? | **The serialiser of structured cloning (6d-1).** Nothing of a worker can be tested without it, because the test harness in a worker reports by `postMessage`, and more of 6e's missing subtests wait for it than for 6e. |
 | What is done already that the plan lists as open? | A running script can be stopped: the most of milestone 7's change to Boa. |
 | What did the plan not name? | The browser window (`preck-shell`) cannot be built on Boa: its feature `js_jit` brings SpiderMonkey. No target site was ever loaded on the Boa build. |
@@ -46,9 +46,9 @@ Five parts side by side, each with an owner. "Part of" the issue in the heading.
 
 ### Before the parts
 
-**X1. One list of failing tests for each directory.** Size S, depends on nothing.
+**X1. One list of failing tests for each directory** ([#1826](https://github.com/preck-dev/project-sisu/issues/1826), **done**). Size S, depends on nothing.
 
-- [ ] `etc/ci/boa_wpt.py` reads and writes `tests/boa/wpt/failures/<directory>.txt` in place of the one `failures.txt`, which five branches would change at once. No line is lost or added.
+- [x] `etc/ci/boa_wpt.py` reads and writes `tests/boa/wpt/failures/<directory>.txt` in place of the one `failures.txt`, which five branches would change at once. No line is lost or added.
 
 **X2. CI runs milestone 6's directories on Boa.** Size M, after X1 and the first two directories at 90 %.
 
@@ -106,13 +106,15 @@ Five parts side by side, each with an owner. "Part of" the issue in the heading.
 | | What | Depends on | Size |
 | --- | --- | --- | --- |
 | 7-1 | [#1822](https://github.com/preck-dev/project-sisu/issues/1822), smaller than its text: the library functions that `PRECK.md` lists as not stopped (a search for a long needle, `BigInt`, `Object.freeze`, `eval` of a long text), the time until a script stops, the same with content processes | nothing | M |
-| 7-2 | **Dedicated workers.** A context and a heap on the worker's thread; `importScripts`; `terminate()` ends an endless loop within a second, and so does closing the page; many workers started and ended leave no live DOM object and no thread. `workers/` (dedicated) to 90 %, and from then on the `.worker` variants of every other directory count | 6d-1; the thread, the context and the end can be written before | L |
+| 7-2 | **Dedicated workers** ([#1827](https://github.com/preck-dev/project-sisu/issues/1827)). A context and a heap on the worker's thread; `importScripts`; `terminate()` ends an endless loop within a second, and so does closing the page; many workers started and ended leave no live DOM object and no thread. `workers/` (dedicated) to 90 %, and from then on the `.worker` variants of every other directory count | 6d-1; the thread, the context and the end can be written before | L |
 | 7-3 | Module workers, `import()` in a worker | 7-2, 6c-2 | S |
 | 7-4 | Shared workers | 7-2, 6d-3 | M |
 | 7-5 | Service workers and paint worklets with their preferences on: they run or are refused, and nothing crashes. Both are off by default, so this does not hold up the switch | 7-2, 6d-3 | S |
 | 7-check | `milestone-7-check.md` | 7-1 to 7-4 | S |
 
 ## 4. Milestone 8: WebAssembly
+
+8-1 and 8-2 are [#1828](https://github.com/preck-dev/project-sisu/issues/1828).
 
 | | What | Depends on | Can start now? | Size |
 | --- | --- | --- | --- | --- |
@@ -136,8 +138,8 @@ Until 8-2 is in, `WebAssembly` is not defined on Boa, and a page that needs it d
 
 | | What | Depends on | Can start now? | Size |
 | --- | --- | --- | --- | --- |
-| 10-1 | **The window on Boa.** `preck-shell` gets the features `spidermonkey` (default) and `boa`, as `servoshell` has them; CI checks it; it opens a page and passes its smoke test, with content processes, on Linux and Windows | nothing | **Yes** | M |
-| 10-2 | **The target sites on both builds.** The first 50 of the list: does each open, what does the console say, what looks different, by cause. Run once now for the causes, again for the gate | nothing for the first run; most sites with modules wait for 6c | **Yes** | M |
+| 10-1 | **The window on Boa** ([#1829](https://github.com/preck-dev/project-sisu/issues/1829)). `preck-shell` gets the features `spidermonkey` (default) and `boa`, as `servoshell` has them; CI checks it; it opens a page and passes its smoke test, with content processes, on Linux and Windows | nothing | **Yes** | M |
+| 10-2 | **The target sites on both builds** ([#1830](https://github.com/preck-dev/project-sisu/issues/1830)). The first 50 of the list: does each open, what does the console say, what looks different, by cause. Run once now for the causes, again for the gate | nothing for the first run; most sites with modules wait for 6c | **Yes** | M |
 | 10-3 | **The whole web platform run on both builds,** against the gate's 95 %, with a list of what falls short, by directory. Reference tests with script are in it; those without script are done | nothing | **Yes** | M |
 | 10-4 | The ban on new machine code on Windows: the page tests on Boa in a content process with `ProhibitDynamicCode` | 10-1 | Then | S |
 | 10-5 | Speed and memory in the window: a page load of the target sites on both builds, the collection pause on them (risk R3), and memory for each tab. The release's profile is recorded with Boa | 10-1, 10-2 | Then | M |
@@ -148,7 +150,7 @@ Until 8-2 is in, `WebAssembly` is not defined on Boa, and a page that needs it d
 
 1. **Milestone 9 should not come before the switch.** The plan has milestone 10 wait for 6 to 9. Nothing in the gate needs a second world, SpiderMonkey's build has none, and only extensions use it, which are phase 4. *Change:* milestone 10 depends on 6, 7 and 8.
 2. **The gate's baseline cannot judge WebAssembly.** It is SpiderMonkey with its compilers off, which runs no WebAssembly: 25 of 2,414 subtests of `wasm/` pass there ([`baseline/wpt-nojit.tsv`](baseline/wpt-nojit.tsv)). Boa would pass that line without a `WebAssembly` object. *Change:* `wasm/` is held against the default build.
-3. **"3 times" for the kernels is nearly met, and says little about pages.** The 6.2 of the plan is from before the work on speed ([`distance.md`](distance.md), section 3). *Change:* keep the 3 for the kernels, and add a line for pages: **a first visit to the heavy sites takes no more than 1.5 times SpiderMonkey without compilers** (*proposed*). That is what a person waits for, and it is what [`boa-speed.md`](../boa-speed.md) measures already.
+3. **"3 times" for the kernels is met, and says little about pages.** It is 1.8 times today; the 6.2 of the plan is from before the work on speed ([`distance.md`](distance.md), section 3). *Change:* keep the 3 for the kernels, and add a line for pages: **a first visit to the heavy sites takes no more than 1.5 times SpiderMonkey without compilers**. That is what a person waits for, and it is what [`boa-speed.md`](../boa-speed.md) measures already.
 4. **"Every directory at 95 %" needs a floor.** In a directory with 15 subtests one failure is 7 %. *Change:* a directory with fewer than 100 subtests may fall short by up to five, each named.
 5. **`SharedArrayBuffer` and `Atomics` between threads leave milestone 7.** Pages do not have them on SpiderMonkey's build either (`sharedMemoryAndAtomics_ = false`; Boa's `remove_shared_memory` does the same). On either engine they need cross-origin isolation first. *Change:* an issue of its own, after the switch.
 6. **The 32 collections can stay on proxies.** The plan moves them to internal methods in 6e. A read through the proxy costs 6 times a read of an array, and the limit set for this was 50 ([`proxies.md`](proxies.md)). *Change:* it is work on speed, and leaves milestone 6.
