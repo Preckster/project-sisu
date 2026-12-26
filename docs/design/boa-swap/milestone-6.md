@@ -6,7 +6,7 @@
 
 # Milestones 6 to 10: broken into issues
 
-- **Status:** proposed; it becomes the breakdown when its pull request is merged
+- **Status:** the breakdown in force. The changes of section 7 were decided on 26 December 2026
 - **Date:** 26 December 2026
 - **Issue:** [#1817](https://github.com/preck-dev/project-sisu/issues/1817)
 - **Builds on:** [the plan](../boa-swap.md), section 5; [milestone 5's check](milestone-5-check.md); [how far it is to the switch](distance.md), which has the measurements
@@ -19,7 +19,8 @@ Sizes are a judgement, of the pull request's own lines: **S** under 300, **M** 3
 | Question | Answer |
 | --- | --- |
 | What is left before the switch? | Milestones 6, 7 and 8, and the parts of 10 in section 6. **Milestone 9 need not come before it** (section 7). |
-| What holds up the most? | **The serialiser of structured cloning (6d-1).** Nothing of a worker can be tested without it, because the test harness in a worker reports by `postMessage`. |
+| How far is it, in numbers? | 6a's and 6b's directories are at 91 to 100 % of what SpiderMonkey's build passes, 6c's under 7 %, 6d's at 0 to 46 %, 6e's at 18 to 73 %, `workers/` at 4 % and `wasm/` under 3 % ([`distance.md`](distance.md)). |
+| What holds up the most? | **The serialiser of structured cloning (6d-1).** Nothing of a worker can be tested without it, because the test harness in a worker reports by `postMessage`, and more of 6e's missing subtests wait for it than for 6e. |
 | What is done already that the plan lists as open? | A running script can be stopped: the most of milestone 7's change to Boa. |
 | What did the plan not name? | The browser window (`preck-shell`) cannot be built on Boa: its feature `js_jit` brings SpiderMonkey. No target site was ever loaded on the Boa build. |
 | What can start before milestone 6 ends? | Of 8: the `WebAssembly` object without shared memory. Of 9: a script in a second world. Of 10: the window on Boa, the target sites, the full test run. |
@@ -29,7 +30,7 @@ Sizes are a judgement, of the pull request's own lines: **S** under 300, **M** 3
 | Part | Marks left | What works on Boa today |
 | --- | ---: | --- |
 | 6a | 1 | Buffers that own their bytes, typed arrays, data views, detaching. Not: a buffer over memory of the host (`NewExternalArrayBuffer`) |
-| 6b | 0 | Promises, the job queue, the report of rejections; `components/script/dom/stream` is built whole. How much of it works is measured in [`distance.md`](distance.md) |
+| 6b | 0 | Promises, the job queue, the report of rejections; `components/script/dom/stream` is built whole. It passes 91.73 % of `streams/` ([`distance.md`](distance.md)) |
 | 6c | 7 | Nothing: a module script and every `import()` end in a `NotSupportedError`. Boa has the pieces: `Module`, `ModuleLoader`, `Module::synthetic` |
 | 6d | 2 | Nothing is written or read; script gets a `NotSupportedError` |
 | 6e | 10, in `script_bindings` and the generator's output | A `WindowProxy` and a `Location` for the same origin, `window[n]`, `window.open`; another origin gets a `SecurityError`. Not: the members that another origin may reach; a frame of another script thread is an empty object |
@@ -59,14 +60,14 @@ Five parts side by side, each with an owner. "Part of" the issue in the heading.
 | --- | --- | --- | --- |
 | 6a-1 | Topic `foreign-buffers` of our Boa: an `ArrayBuffer` over memory of the host, which answers for its life. It is detached when the memory grows or goes, and nothing can use it afterwards. `unsafe`, so a second review | nothing | M |
 | 6a-2 | `NewExternalArrayBuffer` on top of it; `script_webgpu/datablock.rs` works; the `6a` stub goes. Tests with a collection at every allocation | 6a-1 | S |
-| 6a-3 | `encoding/`, `FileAPI/`, `fetch/api/body/` to 90 % | nothing | M |
+| 6a-3 | `encoding/`, `FileAPI/`, `fetch/api/body/` to 90 %. **They are there already:** 99.99, 94.07 and 100 % ([`distance.md`](distance.md), section 2). What is left is a look at the 6 subtests that fail for no other milestone's reason, and the directories on CI's list (X2) | nothing | S |
 
 ### 6b: promises in full, and streams ([#1819](https://github.com/preck-dev/project-sisu/issues/1819))
 
 | | What | Depends on | Size |
 | --- | --- | --- | --- |
 | 6b-1 | The order of jobs, and a rejected promise reported once: a page for each case, compared on both builds | nothing | S |
-| 6b-2 | `streams/`, `fetch/api/response/` to 90 % | nothing | M |
+| 6b-2 | `streams/`, `fetch/api/response/` to 90 %. **They are there already:** 91.73 and 94.75 %. Of the 134 subtests that are missing, 104 wait for 6d, 7 and 8; what is left is a look at the other 30, which are in 4 tests | nothing | S |
 | 6b-3 | Streams that are transferred | 6d-3 | S |
 
 ### 6c: modules ([#1820](https://github.com/preck-dev/project-sisu/issues/1820))
@@ -94,7 +95,7 @@ Five parts side by side, each with an owner. "Part of" the issue in the heading.
 | 6e-1 | Topic `host-objects` of our Boa: the host writes an object's internal methods. `InternalObjectMethods` is public today, but its fields are not. Second review of the design | nothing | M |
 | 6e-2 | `WindowProxy` on it, for a frame of another script thread too. `cross-origin-objects/` with every difference explained. Second review | 6e-1 | L |
 | 6e-3 | `Location` and `DissimilarOriginWindow` across origins. Second review | 6e-1, merges after 6e-2 | M |
-| 6e-4 | The marks that are left; `the-window-object/` and `windows/` to 90 % | 6e-2, 6e-3 | M |
+| 6e-4 | The marks that are left; `the-window-object/` and `windows/` to 90 %. About 255 of the 404 subtests that 6e's directories lack are in tests whose windows report by message | 6e-2, 6e-3, **6d-1** | M |
 
 ### The check
 
@@ -161,7 +162,7 @@ Until 8-2 is in, `WebAssembly` is not defined on Boa, and a page that needs it d
 | --- | --- | --- |
 | 1 | X1, 6a-1, 6a-3, 6b-1, 6b-2, 6c-1, 6d-1, 6e-1, 7-1, 8-1, 10-1, 10-2 (first run), 10-3 | now |
 | 2 | 6a-2, 6c-2, 6c-3, 6d-2, 6d-3, 6d-4, 6e-2, 7-2, 8-2, X2 | their first parts are merged |
-| 3 | 6b-3, 6c-4, 6e-3, 6e-4, 7-3, 7-4, 7-5, 8-3, 8-4, 8-5, 10-4, 10-5 | wave 2 |
+| 3 | 6b-3, 6c-4, 6e-3, 6e-4 (also after 6d-1), 7-3, 7-4, 7-5, 8-3, 8-4, 8-5, 10-4, 10-5 | wave 2 |
 | 4 | the three checks, the gate, 10-6; one monthly merge later 10-7 | wave 3 |
 
 **The longest chain** is 6d-1, 7-2 or 6d-3, 7-4, then the checks and the gate. Milestone 8 is the second: 8-1, 8-2, 8-3, with 6a-1 beside it.
