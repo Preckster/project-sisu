@@ -865,14 +865,13 @@ impl HTMLMediaElement {
         // seek back to start in case loop was set after playback ended.
         // <https://github.com/whatwg/html/issues/4487>
         if self.ended_playback(LoopCondition::Ignored) &&
-            self.direction_of_playback() == PlaybackDirection::Forwards
+            self.direction_of_playback() == PlaybackDirection::Forwards &&
+            !self.start_again_without_a_seek(cx)
         {
-            if !self.start_again_without_a_seek(cx) {
-                self.seek(
-                    self.earliest_possible_position(),
-                    /* approximate_for_speed */ false,
-                );
-            }
+            self.seek(
+                self.earliest_possible_position(),
+                /* approximate_for_speed */ false,
+            );
         }
 
         self.player_use.started.set(true);
