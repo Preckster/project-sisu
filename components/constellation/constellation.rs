@@ -8585,6 +8585,8 @@ where
         self.tell_processes_what_the_tab_shows(webview_id);
 
         if let Some(new_pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
+            new_pipeline.brought_back = true;
+
             #[cfg(feature = "devtools")]
             if let Some(ref chan) = self.devtools_sender {
                 let state = NavigationState::Start(new_pipeline.url().clone());
@@ -10754,6 +10756,25 @@ where
             },
         };
         self.keep_state_of_let_go(webview_id, pipeline_id);
+        // A page is asked to unload before it says that it cannot be kept, and the history may
+        // be back at it in between, as when the next page calls `history.back()` at once. What
+        // is shown then is an unloaded document: it is loaded again in its place.
+        if let Some(pipeline) = self.pipelines.get(&pipeline_id) &&
+            pipeline.brought_back &&
+            is_shown(&self.pipelines, &self.browsing_contexts, pipeline_id)
+        {
+            let browsing_context_id = pipeline.browsing_context_id;
+            let history_state_id = pipeline.history_state_id;
+            let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
+                return;
+            };
+            self.activate_history_entry_in_browsing_context(
+                browsing_context_id,
+                NeedsToReload::Yes(pipeline_id, load_data),
+                history_state_id,
+            );
+            return;
+        }
         // A page that closes itself asks for this before it asks for its tab to be closed.
         // Frames that were told before are not told again.
         self.hide_frames(pipeline_id);
