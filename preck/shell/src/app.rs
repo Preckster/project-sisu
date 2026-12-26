@@ -481,11 +481,11 @@ enum Message {
     PanelPressed(Control),
     /// A click outside the panel, which closes it and does nothing else (section 9.3).
     ClosePanel,
-    /// A key was pressed that may be a shortcut.
     /// The system asks for the window to be closed.
     CloseRequested,
     /// An answer of the question before closing (`app/private.rs`).
     CloseQuestion(crate::close_question::Stop),
+    /// A key was pressed that may be a shortcut.
     Key(Shortcut),
     /// A key was pressed or released: the page has it if the keyboard is on the page and the key
     /// is not the window's (issue #331).

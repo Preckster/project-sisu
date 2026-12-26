@@ -87,9 +87,13 @@ fn make(downloads: &Path) -> io::Result<(PathBuf, File)> {
     let process = std::process::id();
     for number in 0..1000 {
         let folder = downloads.join(format!("{PREFIX}{process}-{number}"));
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let builder = {
+            let mut builder = builder;
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder
+        };
         match builder.create(&folder) {
             Ok(()) => {},
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
