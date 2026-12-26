@@ -21,7 +21,7 @@ pub(crate) fn current_js_engine_handle() -> JSEngineHandle {
 #[cfg(feature = "spidermonkey")]
 static RUNTIMES: AtomicUsize = AtomicUsize::new(0);
 /// Whether a thread that ended by a panic left its runtime (issue #1816). Its handle to the engine
-/// is never given back, so the engine is not shut down.
+/// is never given back, so `JSEngine` is not dropped.
 #[cfg(feature = "spidermonkey")]
 static RUNTIME_LEFT: AtomicBool = AtomicBool::new(false);
 
@@ -59,6 +59,13 @@ impl Drop for JSEngineSetup {
         while !self.0.can_shutdown() {
             #[cfg(feature = "spidermonkey")]
             if RUNTIME_LEFT.load(Ordering::SeqCst) && RUNTIMES.load(Ordering::SeqCst) == 0 {
+                // The engine's handle is never given back, so `JSEngine` cannot be dropped. The
+                // engine must be shut down all the same: without that the end of the process
+                // destroys a lock that the helper threads still use, and crashes. SpiderMonkey
+                // allows the call while a runtime is left.
+                // SAFETY: the engine was initialized, no runtime is in use any more, and this
+                // is the only place that shuts the engine down when a runtime was left.
+                unsafe { js::jsapi::JS_ShutDown() };
                 return;
             }
             thread::sleep(Duration::from_millis(50));
