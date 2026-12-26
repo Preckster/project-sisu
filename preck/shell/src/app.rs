@@ -124,6 +124,7 @@ mod location;
 mod menu;
 mod motion;
 mod notices;
+mod open_tabs;
 mod page_area;
 mod page_input;
 mod permissions;
@@ -850,6 +851,12 @@ struct App {
     /// Once the engine draws no more: the tabs that were kept for the next start, and whether
     /// the window may say that they come back (issue #1032).
     after_restart: Option<(SavedTabs, bool)>,
+    /// The id that this window's tabs are known by among those of the program's windows
+    /// (`app/open_tabs.rs`).
+    row: u64,
+    /// The tabs of the other windows of last time, which the start still has to open, and whether
+    /// their pages wait until they are gone to (`app/windows.rs`).
+    more_windows: Vec<(SavedTabs, bool)>,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
