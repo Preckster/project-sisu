@@ -511,7 +511,9 @@ pub mod wrappers2 {
             nbytes,
             "the length of the buffer that the contents were stolen from"
         );
-        match JsArrayBuffer::from_byte_block(*bytes, &mut cx.state().ctx) {
+        // Not `from_byte_block`, which reports the bytes to the collector as new: a reader of a byte stream
+        // passes its buffer on at every read, and each time a large one would bring a collection.
+        match JsArrayBuffer::from_detached(*bytes, &mut cx.state().ctx) {
             Ok(buffer) => object_to_raw(&JsObject::from(buffer)),
             Err(error) => fail(cx, error),
         }
