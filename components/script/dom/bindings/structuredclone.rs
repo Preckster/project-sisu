@@ -7,8 +7,8 @@
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
 // SpiderMonkey's: the callbacks that its structured clone calls, with the reader and the writer that it passes in.
-// Writing and reading is milestone 6d's on Boa (the serialiser of 4.4 of the plan), so everything below that is
-// built on those is under `spidermonkey`, and Boa has the stubs at the end of the file.
+// Boa has a serialiser of our own (`js::structured_clone`), so everything below that is built on those is under
+// `spidermonkey`, and Boa's `write` and `read` are at the end of the file.
 #[cfg(feature = "spidermonkey")]
 use std::ffi::CStr;
 #[cfg(feature = "spidermonkey")]
@@ -100,7 +100,6 @@ use crate::dom::types::{
     DOMException, DOMMatrix, DOMMatrixReadOnly, DOMQuad, DOMRect, DOMRectReadOnly,
     QuotaExceededError, TransformStream,
 };
-#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 
 // TODO: Should we add Min and Max const to https://github.com/servo/rust-mozjs/blob/master/src/consts.rs?
@@ -851,32 +850,49 @@ pub(crate) fn read(
 
 /// Writes a structured clone. Returns a `DataClone` error if that fails.
 ///
-/// **A stub on Boa,** which returns a `NotSupported` error (decision D6 of `docs/design/boa-swap/milestone-5.md`). The
-/// serialiser of 4.4 of the plan is milestone 6d's; what this file has for SpiderMonkey is built on its callbacks and
-/// its reader and writer, which Boa has no counterpart of.
+/// On Boa the bytes are those of `js::structured_clone` (4.4 of the plan). Platform objects (6d-2) are refused with a
+/// `DataClone` error, and transfer (6d-3) is a stub.
 #[cfg(feature = "boa")]
 pub(crate) fn write(
-    _cx: &mut JSContext,
-    _message: HandleValue,
-    _transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
+    cx: &mut JSContext,
+    message: HandleValue,
+    transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
 ) -> Fallible<StructuredSerializedData> {
-    Err(Error::NotSupported(Some(
-        js::boa_stub_message!("writing a structured clone", "6d").to_owned(),
-    )))
+    if transfer.is_some_and(|transfer| !transfer.is_empty()) {
+        return Err(Error::NotSupported(Some(
+            js::boa_stub_message!("transferring an object", "6d").to_owned(),
+        )));
+    }
+    let serialized = js::structured_clone::write(cx, message).map_err(boa_error)?;
+    Ok(StructuredSerializedData {
+        serialized,
+        ..Default::default()
+    })
 }
 
 /// Read structured serialized data, possibly containing transferred objects.
 /// Returns a vec of rooted transfer-received ports, or an error.
 ///
-/// **A stub on Boa**, as [`write`] is.
+/// On Boa nothing is transferred yet, so there are no ports.
 #[cfg(feature = "boa")]
 pub(crate) fn read(
-    _cx: &mut JSContext,
-    _global: &GlobalScope,
-    _data: StructuredSerializedData,
-    _rval: MutableHandleValue,
+    cx: &mut JSContext,
+    global: &GlobalScope,
+    data: StructuredSerializedData,
+    rval: MutableHandleValue,
 ) -> Fallible<Vec<DomRoot<MessagePort>>> {
-    Err(Error::NotSupported(Some(
-        js::boa_stub_message!("reading a structured clone", "6d").to_owned(),
-    )))
+    let mut realm = enter_auto_realm(cx, global);
+    let cx = &mut realm.current_realm();
+    js::structured_clone::read(cx, &data.serialized, rval).map_err(boa_error)?;
+    Ok(vec![])
+}
+
+#[cfg(feature = "boa")]
+fn boa_error(error: js::structured_clone::CloneError) -> Error {
+    match error {
+        js::structured_clone::CloneError::DataClone(message) => {
+            Error::DataClone(Some(message.to_owned()))
+        },
+        js::structured_clone::CloneError::Thrown => Error::JSFailed,
+    }
 }

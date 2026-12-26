@@ -1,0 +1,1149 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `StructuredSerialize` and `StructuredDeserialize` of the HTML Standard
+//! (<https://html.spec.whatwg.org/multipage/#safe-passing-of-structured-data>) for the language's own types
+//! (milestone 6d of `docs/design/boa-swap.md`, section 4.4). SpiderMonkey has its own, so this is Boa's only.
+//!
+//! **Not yet:** the platform objects (6d-2) and transfer (6d-3). Both are refused with a `DataCloneError`.
+//!
+//! # The format
+//!
+//! The bytes leave the thread and the process, and IndexedDB keeps them on disk, so they are ours and have a
+//! version: [`MAGIC`], then [`VERSION`] (`u32`), then one value and nothing after it. All numbers are little-endian.
+//! A value is a tag and what the tag says. An object is numbered when its tag is read, before what is in it, and a
+//! later [`tag::REFERENCE`] to it gives the same object again, also inside itself. A change of the layout takes a new
+//! version, and [`read`] then has to read the old one or refuse it.
+//!
+//! **[`read`] trusts nothing:** another process or an old disk may have written the bytes. Every length is checked
+//! against the bytes that are left before memory is taken for it, a count only bounds a loop that reads at least one
+//! byte each time round, and every other wrong byte is an error too.
+
+use std::collections::HashMap;
+
+use boa_engine::ast::stack;
+use boa_engine::builtins::array_buffer::ArrayBuffer;
+use boa_engine::builtins::dataview::DataView;
+use boa_engine::builtins::date::Date;
+use boa_engine::builtins::error::Error;
+use boa_engine::builtins::regexp::RegExp;
+use boa_engine::builtins::typed_array::{TypedArray, TypedArrayKind};
+use boa_engine::object::builtins::{
+    JsArray, JsArrayBuffer, JsDataView, JsDate, JsMap, JsRegExp, JsSet, JsTypedArray,
+};
+use boa_engine::object::{JsObject, ObjectInitializer};
+use boa_engine::property::{PropertyDescriptor, PropertyKey};
+use boa_engine::{
+    Context, JsBigInt, JsError, JsNativeError, JsResult, JsString, JsValue, JsVariant, js_string,
+};
+
+use crate::boa::context::JSContext;
+use crate::boa::gc::{HandleValue, MutableHandleValue};
+use crate::boa::value::{from_jsval, set_pending, to_jsval};
+
+/// The first bytes of every message.
+const MAGIC: [u8; 4] = *b"SCLN";
+/// The version of the layout that [`write()`] writes and [`read`] reads.
+pub const VERSION: u32 = 1;
+
+mod tag {
+    pub(super) const UNDEFINED: u8 = 0;
+    pub(super) const NULL: u8 = 1;
+    pub(super) const FALSE: u8 = 2;
+    pub(super) const TRUE: u8 = 3;
+    pub(super) const NUMBER: u8 = 4;
+    pub(super) const BIGINT: u8 = 5;
+    pub(super) const STRING: u8 = 6;
+    pub(super) const REFERENCE: u8 = 7;
+    pub(super) const BOOLEAN_OBJECT: u8 = 8;
+    pub(super) const NUMBER_OBJECT: u8 = 9;
+    pub(super) const STRING_OBJECT: u8 = 10;
+    pub(super) const BIGINT_OBJECT: u8 = 11;
+    pub(super) const DATE: u8 = 12;
+    pub(super) const REGEXP: u8 = 13;
+    pub(super) const ARRAY_BUFFER: u8 = 14;
+    pub(super) const TYPED_ARRAY: u8 = 15;
+    pub(super) const DATA_VIEW: u8 = 16;
+    pub(super) const MAP: u8 = 17;
+    pub(super) const SET: u8 = 18;
+    pub(super) const ARRAY: u8 = 19;
+    pub(super) const OBJECT: u8 = 20;
+    pub(super) const ERROR: u8 = 21;
+
+    /// In an array or an object: a key and a value follow.
+    pub(super) const PROPERTY: u8 = 1;
+    /// In an array or an object: no more properties.
+    pub(super) const END: u8 = 0;
+}
+
+/// The names of errors that are kept; an error of another name becomes the first.
+const ERROR_NAMES: [&str; 7] = [
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+];
+const HAS_MESSAGE: u8 = 1;
+const HAS_CAUSE: u8 = 2;
+
+/// The typed arrays, in the order of their number in the format.
+const KINDS: [TypedArrayKind; 12] = [
+    TypedArrayKind::Int8,
+    TypedArrayKind::Uint8,
+    TypedArrayKind::Uint8Clamped,
+    TypedArrayKind::Int16,
+    TypedArrayKind::Uint16,
+    TypedArrayKind::Int32,
+    TypedArrayKind::Uint32,
+    TypedArrayKind::BigInt64,
+    TypedArrayKind::BigUint64,
+    TypedArrayKind::Float16,
+    TypedArrayKind::Float32,
+    TypedArrayKind::Float64,
+];
+
+/// The largest `maxByteLength` that is read: `ToIndex` allows no more.
+const MAX_INDEX: u64 = (1 << 53) - 1;
+
+/// Why a value was not written or read.
+#[derive(Debug)]
+pub enum CloneError {
+    /// The caller throws a `DataCloneError` with this message.
+    DataClone(&'static str),
+    /// An exception is pending: script that ran threw it, or the value is nested too deeply (`RangeError`).
+    Thrown,
+}
+
+enum Stop {
+    DataClone(&'static str),
+    Js(JsError),
+}
+
+impl From<JsError> for Stop {
+    fn from(error: JsError) -> Self {
+        Stop::Js(error)
+    }
+}
+
+impl Stop {
+    fn report(self, cx: &mut JSContext) -> CloneError {
+        match self {
+            Stop::DataClone(message) => CloneError::DataClone(message),
+            Stop::Js(error) => {
+                set_pending(cx, error);
+                CloneError::Thrown
+            },
+        }
+    }
+}
+
+fn too_deep() -> Stop {
+    Stop::Js(
+        JsNativeError::range()
+            .with_message("too much recursion")
+            .into(),
+    )
+}
+
+/// `StructuredSerialize` of `value`.
+pub fn write(cx: &mut JSContext, value: HandleValue) -> Result<Vec<u8>, CloneError> {
+    // SAFETY: the handle holds a live value.
+    let value = unsafe { from_jsval(value.get()) };
+    let result = serialize(&value, &mut cx.state().ctx);
+    result.map_err(|stop| stop.report(cx))
+}
+
+fn serialize(value: &JsValue, context: &mut Context) -> Result<Vec<u8>, Stop> {
+    let mut writer = Writer {
+        bytes: MAGIC.to_vec(),
+        seen: HashMap::new(),
+    };
+    writer.bytes.extend(VERSION.to_le_bytes());
+    writer.value(value, context)?;
+    Ok(writer.bytes)
+}
+
+fn deserialize(bytes: &[u8], context: &mut Context) -> Result<JsValue, Stop> {
+    Reader {
+        bytes,
+        objects: Vec::new(),
+    }
+    .message(context)
+}
+
+/// `StructuredDeserialize` of `bytes` in the current realm, into `rval`.
+pub fn read(
+    cx: &mut JSContext,
+    bytes: &[u8],
+    mut rval: MutableHandleValue,
+) -> Result<(), CloneError> {
+    let result = deserialize(bytes, &mut cx.state().ctx);
+    match result {
+        Ok(value) => {
+            rval.set(to_jsval(cx, &value).expect("every value has a `JSVal`"));
+            Ok(())
+        },
+        Err(stop) => Err(stop.report(cx)),
+    }
+}
+
+struct Writer {
+    bytes: Vec<u8>,
+    /// The number of every object that was written. The map keeps them alive, so that an object that a getter made
+    /// and dropped cannot give its address, and with it its number, to another.
+    seen: HashMap<JsObject, u32>,
+}
+
+impl Writer {
+    fn byte(&mut self, byte: u8) {
+        self.bytes.push(byte);
+    }
+
+    fn u32(&mut self, number: usize) -> Result<(), Stop> {
+        let number =
+            u32::try_from(number).map_err(|_| Stop::DataClone("the value is too large"))?;
+        self.bytes.extend(number.to_le_bytes());
+        Ok(())
+    }
+
+    fn u64(&mut self, number: u64) {
+        self.bytes.extend(number.to_le_bytes());
+    }
+
+    fn f64(&mut self, number: f64) {
+        self.u64(number.to_bits());
+    }
+
+    /// A length in code units, whether a unit takes two bytes, and the units.
+    fn string(&mut self, string: &JsString) -> Result<(), Stop> {
+        let units = string.to_vec();
+        self.u32(units.len())?;
+        let wide = units.iter().any(|unit| *unit > 0xFF);
+        self.byte(u8::from(wide));
+        for unit in units {
+            if wide {
+                self.bytes.extend(unit.to_le_bytes());
+            } else {
+                self.bytes.push(unit as u8);
+            }
+        }
+        Ok(())
+    }
+
+    fn value(&mut self, value: &JsValue, context: &mut Context) -> Result<(), Stop> {
+        match value.variant() {
+            JsVariant::Undefined => self.byte(tag::UNDEFINED),
+            JsVariant::Null => self.byte(tag::NULL),
+            JsVariant::Boolean(false) => self.byte(tag::FALSE),
+            JsVariant::Boolean(true) => self.byte(tag::TRUE),
+            JsVariant::Integer32(number) => {
+                self.byte(tag::NUMBER);
+                self.f64(number.into());
+            },
+            JsVariant::Float64(number) => {
+                self.byte(tag::NUMBER);
+                self.f64(number);
+            },
+            JsVariant::BigInt(number) => {
+                self.byte(tag::BIGINT);
+                self.string(&JsString::from(number.to_string_radix(16).as_str()))?;
+            },
+            JsVariant::String(string) => {
+                self.byte(tag::STRING);
+                self.string(&string)?;
+            },
+            JsVariant::Symbol(_) => return Err(Stop::DataClone("a symbol cannot be cloned")),
+            JsVariant::Object(object) => {
+                return stack::guard(|| self.object(&object, context)).ok_or_else(too_deep)?;
+            },
+        }
+        Ok(())
+    }
+
+    /// An object. What it is, is decided by its internal slots, which script cannot change; what is in none of the
+    /// branches (a function, a proxy, a window proxy, a platform object, a promise, ...) is refused.
+    fn object(&mut self, object: &JsObject, context: &mut Context) -> Result<(), Stop> {
+        if let Some(number) = self.seen.get(object) {
+            let number = *number;
+            self.byte(tag::REFERENCE);
+            return self.u32(number as usize);
+        }
+        let number = u32::try_from(self.seen.len())
+            .map_err(|_| Stop::DataClone("the value is too large"))?;
+        self.seen.insert(object.clone(), number);
+
+        if let Some(value) = object.downcast_ref::<bool>().map(|value| *value) {
+            self.byte(tag::BOOLEAN_OBJECT);
+            self.byte(u8::from(value));
+        } else if let Some(value) = object.downcast_ref::<f64>().map(|value| *value) {
+            self.byte(tag::NUMBER_OBJECT);
+            self.f64(value);
+        } else if let Some(value) = object.downcast_ref::<JsString>().map(|value| value.clone()) {
+            self.byte(tag::STRING_OBJECT);
+            self.string(&value)?;
+        } else if let Some(value) = object.downcast_ref::<JsBigInt>().map(|value| value.clone()) {
+            self.byte(tag::BIGINT_OBJECT);
+            self.string(&JsString::from(value.to_string_radix(16).as_str()))?;
+        } else if object.is::<Date>() {
+            let time = JsDate::from_object(object.clone())?.get_time(context)?;
+            self.byte(tag::DATE);
+            self.f64(time.as_number().unwrap_or(f64::NAN));
+        } else if let Some((source, flags)) = object.downcast_ref::<RegExp>().map(|regexp| {
+            (
+                regexp.original_source().clone(),
+                regexp.original_flags().clone(),
+            )
+        }) {
+            self.byte(tag::REGEXP);
+            self.string(&source)?;
+            self.string(&flags)?;
+        } else if object.is::<ArrayBuffer>() {
+            self.array_buffer(object)?;
+        } else if object.is::<TypedArray>() {
+            self.typed_array(object, context)?;
+        } else if object.is::<DataView>() {
+            self.data_view(object, context)?;
+        } else if let Ok(map) = JsMap::from_object(object.clone()) {
+            // The entries as they are now: what a getter does to the map later changes nothing here.
+            let mut entries = Vec::new();
+            map.for_each_native(|key, value| {
+                entries.push((key, value));
+                Ok(())
+            })?;
+            self.byte(tag::MAP);
+            self.u32(entries.len())?;
+            for (key, value) in entries {
+                self.value(&key, context)?;
+                self.value(&value, context)?;
+            }
+        } else if let Ok(set) = JsSet::from_object(object.clone()) {
+            let mut entries = Vec::new();
+            set.for_each_native(|value| {
+                entries.push(value);
+                Ok(())
+            })?;
+            self.byte(tag::SET);
+            self.u32(entries.len())?;
+            for value in entries {
+                self.value(&value, context)?;
+            }
+        } else if object.is::<Error>() {
+            self.error(object, context)?;
+        } else if object.is_array() {
+            let length = object.get(js_string!("length"), context)?.to_u32(context)?;
+            self.byte(tag::ARRAY);
+            self.u32(length as usize)?;
+            self.properties(object, context)?;
+        } else if object.is_ordinary() && !object.is_callable() {
+            self.byte(tag::OBJECT);
+            self.properties(object, context)?;
+        } else {
+            return Err(Stop::DataClone("the object cannot be cloned"));
+        }
+        Ok(())
+    }
+
+    fn array_buffer(&mut self, object: &JsObject) -> Result<(), Stop> {
+        let Some(buffer) = object.downcast_ref::<ArrayBuffer>() else {
+            return Err(Stop::DataClone("the object cannot be cloned"));
+        };
+        let Some(data) = buffer.data() else {
+            return Err(Stop::DataClone("a detached ArrayBuffer cannot be cloned"));
+        };
+        self.byte(tag::ARRAY_BUFFER);
+        match buffer.max_byte_length() {
+            Some(max) => {
+                self.byte(1);
+                self.u64(max);
+            },
+            None => self.byte(0),
+        }
+        self.u64(data.len() as u64);
+        self.bytes.extend_from_slice(data);
+        Ok(())
+    }
+
+    /// The kind, the buffer, the offset in bytes and the length in elements, or none if it follows the buffer.
+    fn typed_array(&mut self, object: &JsObject, context: &mut Context) -> Result<(), Stop> {
+        let array = JsTypedArray::from_object(object.clone())?;
+        let buffer = array.buffer(context)?;
+        let buffer_length = buffer
+            .as_object()
+            .and_then(|buffer| {
+                buffer
+                    .downcast_ref::<ArrayBuffer>()
+                    .and_then(|buffer| buffer.data().map(<[u8]>::len))
+            })
+            .ok_or(Stop::DataClone("the buffer of a view cannot be cloned"))?;
+        let Some((out_of_bounds, auto, offset)) =
+            object.downcast_ref::<TypedArray>().map(|array| {
+                (
+                    array.is_out_of_bounds(buffer_length),
+                    array.is_auto_length(),
+                    array.byte_offset(),
+                )
+            })
+        else {
+            return Err(Stop::DataClone("the object cannot be cloned"));
+        };
+        if out_of_bounds {
+            return Err(Stop::DataClone("a view out of bounds cannot be cloned"));
+        }
+        let kind = array
+            .kind()
+            .and_then(|kind| KINDS.iter().position(|known| *known == kind))
+            .ok_or(Stop::DataClone("the object cannot be cloned"))?;
+        let length = array.length(context)?;
+        self.byte(tag::TYPED_ARRAY);
+        self.byte(kind as u8);
+        self.value(&buffer, context)?;
+        self.view_range(offset, (!auto).then_some(length as u64));
+        Ok(())
+    }
+
+    fn data_view(&mut self, object: &JsObject, context: &mut Context) -> Result<(), Stop> {
+        let view = JsDataView::from_object(object.clone())?;
+        let Some((auto, offset)) = object
+            .downcast_ref::<DataView>()
+            .map(|view| (view.is_auto_length(), view.byte_offset()))
+        else {
+            return Err(Stop::DataClone("the object cannot be cloned"));
+        };
+        // It throws for a view that is out of bounds or whose buffer is detached.
+        let length = view
+            .byte_length(context)
+            .map_err(|_| Stop::DataClone("a view out of bounds cannot be cloned"))?;
+        let buffer = view.buffer(context)?;
+        self.byte(tag::DATA_VIEW);
+        self.value(&buffer, context)?;
+        self.view_range(offset, (!auto).then_some(length));
+        Ok(())
+    }
+
+    fn view_range(&mut self, offset: u64, length: Option<u64>) {
+        self.u64(offset);
+        match length {
+            Some(length) => {
+                self.byte(1);
+                self.u64(length);
+            },
+            None => self.byte(0),
+        }
+    }
+
+    fn error(&mut self, object: &JsObject, context: &mut Context) -> Result<(), Stop> {
+        let name = object.get(js_string!("name"), context)?;
+        let name = name
+            .as_string()
+            .and_then(|name| name.to_std_string().ok())
+            .and_then(|name| ERROR_NAMES.iter().position(|known| *known == name))
+            .unwrap_or(0);
+        // Own data properties only: no getter runs for them.
+        let own_value = |key: &str| {
+            let key = PropertyKey::from(JsString::from(key));
+            let descriptor = object.borrow().properties().get(&key);
+            descriptor.and_then(|descriptor| descriptor.value().cloned())
+        };
+        let message = match own_value("message") {
+            Some(message) => Some(message.to_string(context)?),
+            None => None,
+        };
+        let cause = own_value("cause");
+        self.byte(tag::ERROR);
+        self.byte(name as u8);
+        let mut flags = 0;
+        if message.is_some() {
+            flags |= HAS_MESSAGE;
+        }
+        if cause.is_some() {
+            flags |= HAS_CAUSE;
+        }
+        self.byte(flags);
+        if let Some(message) = message {
+            self.string(&message)?;
+        }
+        if let Some(cause) = cause {
+            self.value(&cause, context)?;
+        }
+        Ok(())
+    }
+
+    /// The enumerable own properties with a string as their key. The keys are those of the start; a property that
+    /// a getter deleted meanwhile is left out.
+    fn properties(&mut self, object: &JsObject, context: &mut Context) -> Result<(), Stop> {
+        let mut keys = object.own_property_keys(context)?;
+        keys.retain(|key| {
+            !matches!(key, PropertyKey::Symbol(_)) &&
+                object
+                    .borrow()
+                    .properties()
+                    .get(key)
+                    .is_some_and(|descriptor| descriptor.enumerable() == Some(true))
+        });
+        for key in keys {
+            if !object.has_own_property(key.clone(), context)? {
+                continue;
+            }
+            let value = object.get(key.clone(), context)?;
+            let name = match key {
+                PropertyKey::String(name) => name,
+                PropertyKey::Index(index) => JsString::from(index.get().to_string().as_str()),
+                PropertyKey::Symbol(_) => continue,
+            };
+            self.byte(tag::PROPERTY);
+            self.string(&name)?;
+            self.value(&value, context)?;
+        }
+        self.byte(tag::END);
+        Ok(())
+    }
+}
+
+/// The bytes are wrong.
+const CORRUPT: Stop = Stop::DataClone("the data cannot be read");
+
+struct Reader<'a> {
+    /// What is left to read.
+    bytes: &'a [u8],
+    /// The objects in the order of their numbers. `None` while a view waits for its buffer.
+    objects: Vec<Option<JsObject>>,
+}
+
+impl<'a> Reader<'a> {
+    fn message(&mut self, context: &mut Context) -> Result<JsValue, Stop> {
+        if self.array::<4>()? != MAGIC || u32::from_le_bytes(self.array()?) != VERSION {
+            return Err(Stop::DataClone("the data has another format"));
+        }
+        let value = self.value(context)?;
+        if !self.bytes.is_empty() {
+            return Err(CORRUPT);
+        }
+        Ok(value)
+    }
+
+    fn take(&mut self, length: u64) -> Result<&'a [u8], Stop> {
+        let length = usize::try_from(length).map_err(|_| CORRUPT)?;
+        let (taken, left) = self.bytes.split_at_checked(length).ok_or(CORRUPT)?;
+        self.bytes = left;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Stop> {
+        self.take(N as u64)?.try_into().map_err(|_| CORRUPT)
+    }
+
+    fn byte(&mut self) -> Result<u8, Stop> {
+        Ok(self.array::<1>()?[0])
+    }
+
+    fn flag(&mut self) -> Result<bool, Stop> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(CORRUPT),
+        }
+    }
+
+    fn u32(&mut self) -> Result<u32, Stop> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    fn u64(&mut self) -> Result<u64, Stop> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    fn f64(&mut self) -> Result<f64, Stop> {
+        Ok(f64::from_bits(self.u64()?))
+    }
+
+    fn string(&mut self) -> Result<JsString, Stop> {
+        let length = u64::from(self.u32()?);
+        let wide = self.flag()?;
+        let bytes = self.take(length * if wide { 2 } else { 1 })?;
+        let units: Vec<u16> = if wide {
+            bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect()
+        } else {
+            bytes.iter().map(|byte| u16::from(*byte)).collect()
+        };
+        Ok(JsString::from(units.as_slice()))
+    }
+
+    fn bigint(&mut self) -> Result<JsBigInt, Stop> {
+        let digits = self.string()?.to_std_string().map_err(|_| CORRUPT)?;
+        JsBigInt::from_string_radix(&digits, 16).ok_or(CORRUPT)
+    }
+
+    fn value(&mut self, context: &mut Context) -> Result<JsValue, Stop> {
+        Ok(match self.byte()? {
+            tag::UNDEFINED => JsValue::undefined(),
+            tag::NULL => JsValue::null(),
+            tag::FALSE => JsValue::from(false),
+            tag::TRUE => JsValue::from(true),
+            tag::NUMBER => JsValue::from(self.f64()?),
+            tag::BIGINT => JsValue::from(self.bigint()?),
+            tag::STRING => JsValue::from(self.string()?),
+            tag::REFERENCE => {
+                let number = self.u32()? as usize;
+                self.objects
+                    .get(number)
+                    .cloned()
+                    .flatten()
+                    .ok_or(CORRUPT)?
+                    .into()
+            },
+            other => stack::guard(|| self.object(other, context))
+                .ok_or_else(too_deep)??
+                .into(),
+        })
+    }
+
+    /// Gives the next number to `object`.
+    fn number(&mut self, object: impl Into<JsObject>) -> JsObject {
+        let object = object.into();
+        self.objects.push(Some(object.clone()));
+        object
+    }
+
+    fn object(&mut self, kind: u8, context: &mut Context) -> Result<JsObject, Stop> {
+        let object = match kind {
+            tag::BOOLEAN_OBJECT => {
+                let value = self.flag()?;
+                let object = JsValue::from(value).to_object(context)?;
+                self.number(object)
+            },
+            tag::NUMBER_OBJECT => {
+                let value = self.f64()?;
+                let object = JsValue::from(value).to_object(context)?;
+                self.number(object)
+            },
+            tag::STRING_OBJECT => {
+                let value = self.string()?;
+                let object = JsValue::from(value).to_object(context)?;
+                self.number(object)
+            },
+            tag::BIGINT_OBJECT => {
+                let value = self.bigint()?;
+                let object = JsValue::from(value).to_object(context)?;
+                self.number(object)
+            },
+            tag::DATE => {
+                let time = self.f64()?;
+                let date = JsDate::new(context);
+                date.set_time(time, context)?;
+                self.number(date)
+            },
+            tag::REGEXP => {
+                let source = self.string()?;
+                let flags = self.string()?;
+                let regexp = JsRegExp::new(source, flags, context).map_err(|_| CORRUPT)?;
+                self.number(regexp)
+            },
+            tag::ARRAY_BUFFER => {
+                let max = if self.flag()? {
+                    Some(self.u64()?)
+                } else {
+                    None
+                };
+                let length = self.u64()?;
+                if max.is_some_and(|max| max < length || max > MAX_INDEX) {
+                    return Err(CORRUPT);
+                }
+                // Taken from the input first, so that no more is allocated than is there.
+                let data = self.take(length)?;
+                let buffer = JsArrayBuffer::new(data.len(), context)?;
+                if let Some(mut target) = buffer.data_mut() {
+                    target.copy_from_slice(data);
+                }
+                let buffer = match max {
+                    Some(max) => buffer.with_max_byte_length(max),
+                    None => buffer,
+                };
+                self.number(buffer)
+            },
+            tag::TYPED_ARRAY => {
+                let kind = *KINDS.get(usize::from(self.byte()?)).ok_or(CORRUPT)?;
+                let constructors = context.intrinsics().constructors();
+                let constructor = match kind {
+                    TypedArrayKind::Int8 => constructors.typed_int8_array(),
+                    TypedArrayKind::Uint8 => constructors.typed_uint8_array(),
+                    TypedArrayKind::Uint8Clamped => constructors.typed_uint8clamped_array(),
+                    TypedArrayKind::Int16 => constructors.typed_int16_array(),
+                    TypedArrayKind::Uint16 => constructors.typed_uint16_array(),
+                    TypedArrayKind::Int32 => constructors.typed_int32_array(),
+                    TypedArrayKind::Uint32 => constructors.typed_uint32_array(),
+                    TypedArrayKind::BigInt64 => constructors.typed_bigint64_array(),
+                    TypedArrayKind::BigUint64 => constructors.typed_biguint64_array(),
+                    TypedArrayKind::Float16 => constructors.typed_float16_array(),
+                    TypedArrayKind::Float32 => constructors.typed_float32_array(),
+                    TypedArrayKind::Float64 => constructors.typed_float64_array(),
+                }
+                .constructor();
+                self.view(constructor, context)?
+            },
+            tag::DATA_VIEW => {
+                let constructor = context
+                    .intrinsics()
+                    .constructors()
+                    .data_view()
+                    .constructor();
+                self.view(constructor, context)?
+            },
+            tag::MAP => {
+                let map = JsMap::new(context);
+                self.number(map.clone());
+                for _ in 0..self.u32()? {
+                    let key = self.value(context)?;
+                    let value = self.value(context)?;
+                    map.set(key, value, context)?;
+                }
+                map.into()
+            },
+            tag::SET => {
+                let set = JsSet::new(context);
+                self.number(set.clone());
+                for _ in 0..self.u32()? {
+                    let value = self.value(context)?;
+                    set.add(value, context)?;
+                }
+                set.into()
+            },
+            tag::ARRAY => {
+                let length = self.u32()?;
+                let array: JsObject = self.number(JsArray::new(context)?);
+                // It takes no memory: the elements that follow do.
+                array.set(js_string!("length"), length, true, context)?;
+                self.properties(&array, context)?;
+                array
+            },
+            tag::OBJECT => {
+                let object = ObjectInitializer::new(context).build();
+                let object = self.number(object);
+                self.properties(&object, context)?;
+                object
+            },
+            tag::ERROR => self.error(context)?,
+            _ => return Err(CORRUPT),
+        };
+        Ok(object)
+    }
+
+    /// A typed array or a `DataView`: its buffer, its offset and its length, if it has one of its own.
+    fn view(&mut self, constructor: JsObject, context: &mut Context) -> Result<JsObject, Stop> {
+        let number = self.objects.len();
+        self.objects.push(None);
+        let buffer = self.value(context)?;
+        if !buffer
+            .as_object()
+            .is_some_and(|buffer| buffer.is::<ArrayBuffer>())
+        {
+            return Err(CORRUPT);
+        }
+        let mut arguments = vec![buffer, JsValue::from(self.u64()? as f64)];
+        if self.flag()? {
+            arguments.push(JsValue::from(self.u64()? as f64));
+        }
+        // It checks the offset and the length against the buffer.
+        let view = constructor
+            .construct(&arguments, None, context)
+            .map_err(|_| CORRUPT)?;
+        self.objects[number] = Some(view.clone());
+        Ok(view)
+    }
+
+    fn properties(&mut self, object: &JsObject, context: &mut Context) -> Result<(), Stop> {
+        while self.flag()? {
+            let name = self.string()?;
+            // An array has its own, which a property of the data cannot be.
+            if object.is_array() && name == js_string!("length") {
+                return Err(CORRUPT);
+            }
+            let value = self.value(context)?;
+            object.create_data_property_or_throw(name, value, context)?;
+        }
+        Ok(())
+    }
+
+    fn error(&mut self, context: &mut Context) -> Result<JsObject, Stop> {
+        let name = usize::from(self.byte()?);
+        let constructors = context.intrinsics().constructors();
+        let constructor = match ERROR_NAMES.get(name) {
+            Some(&"Error") => constructors.error(),
+            Some(&"EvalError") => constructors.eval_error(),
+            Some(&"RangeError") => constructors.range_error(),
+            Some(&"ReferenceError") => constructors.reference_error(),
+            Some(&"SyntaxError") => constructors.syntax_error(),
+            Some(&"TypeError") => constructors.type_error(),
+            Some(&"URIError") => constructors.uri_error(),
+            _ => return Err(CORRUPT),
+        }
+        .constructor();
+        let flags = self.byte()?;
+        if flags & !(HAS_MESSAGE | HAS_CAUSE) != 0 {
+            return Err(CORRUPT);
+        }
+        let error = constructor.construct(&[], None, context)?;
+        let error = self.number(error);
+        if flags & HAS_MESSAGE != 0 {
+            let message = self.string()?;
+            define_hidden(&error, js_string!("message"), message.into(), context)?;
+        }
+        if flags & HAS_CAUSE != 0 {
+            let cause = self.value(context)?;
+            define_hidden(&error, js_string!("cause"), cause, context)?;
+        }
+        Ok(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use boa_engine::property::Attribute;
+    use boa_engine::{Context, Source, js_string};
+
+    use super::*;
+
+    fn eval(context: &mut Context, source: &str) -> JsValue {
+        context
+            .eval(Source::from_bytes(source))
+            .unwrap_or_else(|error| panic!("{source}: {error}"))
+    }
+
+    /// Copies the value of `make` and then runs `check`, which sees the copy as `c` and has to give `true`.
+    #[track_caller]
+    fn copies(make: &str, check: &str) {
+        let context = &mut Context::default();
+        let value = eval(context, make);
+        let Ok(bytes) = serialize(&value, context) else {
+            panic!("{make} is not written");
+        };
+        let Ok(copy) = deserialize(&bytes, context) else {
+            panic!("{make} is not read");
+        };
+        context
+            .register_global_property(js_string!("c"), copy, Attribute::all())
+            .unwrap();
+        assert!(
+            eval(context, check).to_boolean(),
+            "{make}: {check} is false"
+        );
+    }
+
+    #[track_caller]
+    fn refused(make: &str) {
+        let context = &mut Context::default();
+        let value = eval(context, make);
+        assert!(
+            matches!(serialize(&value, context), Err(Stop::DataClone(_))),
+            "{make} is not refused"
+        );
+    }
+
+    #[test]
+    fn primitives() {
+        copies("undefined", "c === undefined");
+        copies("null", "c === null");
+        copies("true", "c === true");
+        copies("false", "c === false");
+        copies("-0", "Object.is(c, -0)");
+        copies("NaN", "Object.is(c, NaN)");
+        copies("7", "c === 7");
+        copies(
+            "-(2n ** 100n) - 1n",
+            "c === -1267650600228229401496703205377n",
+        );
+        copies("0n", "c === 0n");
+        copies("'a\\0\\xff'", "c === 'a\\0\\xff'");
+        copies("'\\u{1F600}\\uD800'", "c === '\\u{1F600}\\uD800'");
+    }
+
+    #[test]
+    fn built_in_objects() {
+        copies(
+            "[new Boolean(false), new Number(-0), new String('ab'), Object(5n)]",
+            "c.every(x => typeof x === 'object') && c[0].valueOf() === false && Object.is(c[1].valueOf(), -0) \
+             && c[2] instanceof String && c[2].valueOf() === 'ab' && c[3].valueOf() === 5n",
+        );
+        copies(
+            "new Date(12345)",
+            "c instanceof Date && c.getTime() === 12345",
+        );
+        copies("new Date(NaN)", "Number.isNaN(c.getTime())");
+        copies(
+            "var r = /a\\//gv; Object.defineProperty(r, 'flags', { value: 'i' }); r.lastIndex = 3; r",
+            "c instanceof RegExp && c.source === 'a\\\\/' && c.global && c.unicodeSets && !c.ignoreCase \
+             && c.lastIndex === 0",
+        );
+        copies(
+            "new Map([[{ a: 1 }, new Set([2, 'x'])]])",
+            "c instanceof Map && c.size === 1 && [...c][0][0].a === 1 && [...c][0][1].has('x')",
+        );
+        copies(
+            "var a = [1, , 3]; a.extra = 'e'; a",
+            "Array.isArray(c) && c.length === 3 && !(1 in c) && c[2] === 3 && c.extra === 'e'",
+        );
+        copies(
+            "var o = Object.create({ inherited: 1 }, { hidden: { value: 2 } }); o['__proto__x'] = 3; \
+             o[Symbol()] = 4; o[7] = 8; Object.defineProperty(o, '__proto__', { value: 5, enumerable: true }); o",
+            "Object.getPrototypeOf(c) === Object.prototype && !('inherited' in c) && !('hidden' in c) \
+             && c['__proto__x'] === 3 && Object.getOwnPropertySymbols(c).length === 0 && c[7] === 8 \
+             && Object.getOwnPropertyDescriptor(c, '__proto__').value === 5",
+        );
+        copies(
+            "class A { #x = 1; constructor() { this.y = 2 } }; new A()",
+            "c.y === 2 && Object.getPrototypeOf(c) === Object.prototype",
+        );
+    }
+
+    #[test]
+    fn errors() {
+        copies(
+            "new TypeError('no', { cause: [1] })",
+            "c instanceof TypeError && c.message === 'no' && c.cause[0] === 1 \
+             && !Object.keys(c).length",
+        );
+        copies(
+            "var e = new RangeError(); e.name = 'Mine'; e",
+            "Object.getPrototypeOf(c) === Error.prototype && !Object.hasOwn(c, 'message')",
+        );
+        copies("var e = new Error('x'); e.cause = e; e", "c.cause === c");
+        copies(
+            "var e = new Error(); Object.defineProperty(e, 'message', { get() { throw 1 } }); e",
+            "!Object.hasOwn(c, 'message')",
+        );
+    }
+
+    #[test]
+    fn buffers_and_views() {
+        copies(
+            "new Uint8Array([1, 2, 3]).buffer",
+            "c instanceof ArrayBuffer && !c.resizable && String(new Uint8Array(c)) === '1,2,3'",
+        );
+        copies(
+            "var b = new ArrayBuffer(8, { maxByteLength: 16 }); \
+             [new Int16Array(b, 2, 2), new Uint8Array(b, 1), new DataView(b, 1, 2), new DataView(b, 4), b]",
+            "var [i, u, d, e, b] = c; [i, u, d, e].every(v => v.buffer === b) && b.maxByteLength === 16 \
+             && i instanceof Int16Array && i.byteOffset === 2 && i.length === 2 && d.byteOffset === 1 \
+             && d.byteLength === 2 && (b.resize(12), u.length === 11 && e.byteLength === 8 && i.length === 2)",
+        );
+        copies(
+            "[new BigUint64Array([5n]), new Float16Array([1.5])]",
+            "c[0][0] === 5n && c[1] instanceof Float16Array && c[1][0] === 1.5",
+        );
+        refused("var b = new ArrayBuffer(1); b.transfer(); b");
+        refused(
+            "var b = new ArrayBuffer(4, { maxByteLength: 4 }); var v = new Uint8Array(b, 2, 2); \
+             b.resize(1); v",
+        );
+        refused(
+            "var b = new ArrayBuffer(4, { maxByteLength: 4 }); var v = new DataView(b, 2); b.resize(1); v",
+        );
+        refused("new SharedArrayBuffer(1)");
+    }
+
+    #[test]
+    fn what_cannot_be_cloned() {
+        for make in [
+            "Symbol()",
+            "Object(Symbol())",
+            "(function () {})",
+            "Math.max",
+            "new Proxy({}, {})",
+            "new Proxy([], {})",
+            "new WeakMap()",
+            "new WeakSet()",
+            "Promise.resolve()",
+            "new WeakRef({})",
+            "(function* () {})()",
+            "[1][Symbol.iterator]()",
+            "(function () { return arguments })(1)",
+            "(function () { 'use strict'; return arguments })(1)",
+            "new Intl.NumberFormat()",
+            "({ deep: [new Map([[1, () => 1]])] })",
+        ] {
+            refused(make);
+        }
+    }
+
+    #[test]
+    fn one_object_stays_one_object() {
+        copies(
+            "var o = {}; var a = [o, o, new Map(), new Set()]; a[2].set(a, a[2]); a[3].add(a[3]); o.a = a; a",
+            "c[0] === c[1] && c[0].a === c && c[2].get(c) === c[2] && c[3].has(c[3])",
+        );
+    }
+
+    #[test]
+    fn what_a_getter_changes_is_not_copied_twice_or_taken_back() {
+        copies(
+            "var first = { v: 1 }; var o = { first, get second() { first.v = 2; delete o.third; o.fourth = 4; \
+             return 2 }, third: 3 }; o",
+            "c.first.v === 1 && c.second === 2 && !('third' in c) && !('fourth' in c)",
+        );
+        copies(
+            "var m = new Map([[1, { get x() { m.set(2, 2); m.delete(3); return 0 } }], [3, 3]]); m",
+            "c.size === 2 && c.get(3) === 3",
+        );
+        // Objects that getters make and drop do not share a number.
+        copies(
+            "var o = {}; for (let i = 0; i < 200; i++) Object.defineProperty(o, 'k' + i, \
+             { enumerable: true, get() { return { i } } }); o",
+            "Object.keys(c).every((k, i) => c[k].i === i)",
+        );
+    }
+
+    #[test]
+    fn a_getter_that_throws_is_the_exception() {
+        let context = &mut Context::default();
+        let value = eval(context, "({ get a() { throw new SyntaxError('mine') } })");
+        let Err(Stop::Js(error)) = serialize(&value, context) else {
+            panic!("the exception is lost");
+        };
+        assert!(error.to_string().contains("mine"));
+    }
+
+    #[test]
+    fn deep_nesting_is_an_exception_in_both_directions() {
+        // On a small stack, as a worker may have one.
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                copies(
+                    "var a = []; for (let i = 0; i < 5000; i++) a = [a]; a",
+                    "var n = 0; while (c.length) { c = c[0]; n++ } n === 5000",
+                );
+                let context = &mut Context::default();
+                let value = eval(
+                    context,
+                    "var a = {}; for (let i = 0; i < 1000000; i++) a = { a }; a",
+                );
+                assert!(matches!(serialize(&value, context), Err(Stop::Js(_))));
+
+                let mut bytes = MAGIC.to_vec();
+                bytes.extend(VERSION.to_le_bytes());
+                // Sets of one set, a million deep.
+                for _ in 0..1_000_000 {
+                    bytes.extend([tag::SET, 1, 0, 0, 0]);
+                }
+                assert!(matches!(deserialize(&bytes, context), Err(Stop::Js(_))));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A message with the header and `value`.
+    fn message(value: &[u8]) -> Vec<u8> {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend(VERSION.to_le_bytes());
+        bytes.extend_from_slice(value);
+        bytes
+    }
+
+    /// The layout of version 1. What IndexedDB wrote stays readable: a change here needs a new version.
+    #[test]
+    fn the_bytes_of_version_1() {
+        let context = &mut Context::default();
+        let value = eval(context, "({ a: [true, 'b'] })");
+        let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
+        let mut expected = b"SCLN\x01\0\0\0".to_vec();
+        expected.extend([20, 1, 1, 0, 0, 0, 0, b'a']);
+        expected.extend([19, 2, 0, 0, 0]);
+        expected.extend([1, 1, 0, 0, 0, 0, b'0', 3]);
+        expected.extend([1, 1, 0, 0, 0, 0, b'1', 6, 1, 0, 0, 0, 0, b'b']);
+        expected.extend([0, 0]);
+        assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn wrong_bytes_are_an_error_and_take_no_memory() {
+        let context = &mut Context::default();
+        let max = [0xFF; 8];
+        let wrong: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"SCLN".to_vec(),
+            b"XXXX\x01\0\0\0\0".to_vec(),
+            b"SCLN\x02\0\0\0\0".to_vec(),
+            message(&[]),
+            message(&[200]),
+            // Something after the value.
+            message(&[tag::NULL, 0]),
+            // Lengths that the input does not have.
+            message(&[tag::STRING, 0xFF, 0xFF, 0xFF, 0xFF, 1]),
+            message(&[&[tag::ARRAY_BUFFER, 0][..], &max].concat()),
+            message(&[&[tag::MAP][..], &max[..4]].concat()),
+            message(&[&[tag::SET][..], &max[..4]].concat()),
+            // A `maxByteLength` below the length, and one that is too large.
+            message(&[&[tag::ARRAY_BUFFER, 1][..], &[0; 8], &[1], &[0; 7], &[0]].concat()),
+            message(&[&[tag::ARRAY_BUFFER, 1][..], &max, &[0; 8]].concat()),
+            // A reference to nothing, and a view's to itself.
+            message(&[tag::REFERENCE, 0, 0, 0, 0]),
+            message(&[tag::TYPED_ARRAY, 1, tag::REFERENCE, 0, 0, 0, 0]),
+            // A view of what is no buffer, one of no kind, and one that does not fit.
+            message(&[&[tag::TYPED_ARRAY, 1, tag::NULL][..], &[0; 8], &[0]].concat()),
+            message(&[tag::TYPED_ARRAY, 99]),
+            message(
+                &[
+                    &[tag::DATA_VIEW, tag::ARRAY_BUFFER, 0][..],
+                    &[0; 8],
+                    &max,
+                    &[0],
+                ]
+                .concat(),
+            ),
+            // Bad flags, names, digits and keys.
+            message(&[tag::ARRAY_BUFFER, 7]),
+            message(&[tag::ERROR, 7, 0]),
+            message(&[tag::ERROR, 0, 4]),
+            message(&[tag::BIGINT, 1, 0, 0, 0, 0, b'x']),
+            message(&[tag::REGEXP, 1, 0, 0, 0, 0, b'(', 0, 0, 0, 0, 0]),
+            message(
+                &[
+                    &[tag::ARRAY, 0, 0, 0, 0, 1, 6, 0, 0, 0, 0][..],
+                    b"length",
+                    &[tag::NULL, 0],
+                ]
+                .concat(),
+            ),
+        ];
+        for bytes in wrong {
+            assert!(
+                matches!(deserialize(&bytes, context), Err(Stop::DataClone(_))),
+                "{bytes:?} is read"
+            );
+        }
+        // Every shorter piece of a good message is wrong too.
+        let value = eval(
+            context,
+            "[1.5, 'é€', 2n, /x/g, new Date(0), new Int8Array(2), new Map([[1, 2]]), new Error('m')]",
+        );
+        let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
+        for length in 0..bytes.len() {
+            assert!(deserialize(&bytes[..length], context).is_err(), "{length}");
+        }
+        assert!(deserialize(&bytes, context).is_ok());
+    }
+}
+
+/// An own property that is not enumerable, as `message` of an error is.
+fn define_hidden(
+    object: &JsObject,
+    key: JsString,
+    value: JsValue,
+    context: &mut Context,
+) -> JsResult<bool> {
+    let descriptor = PropertyDescriptor::builder()
+        .value(value)
+        .writable(true)
+        .enumerable(false)
+        .configurable(true);
+    object.define_property_or_throw(key, descriptor, context)
+}
