@@ -94,6 +94,18 @@ impl<'a> Tab<'a> {
         );
     }
 
+    #[track_caller]
+    fn wait_until(&self, condition: &str) {
+        let script = format!(
+            "(() => {{ const w = {}; return {condition}; }})()",
+            self.window
+        );
+        assert!(
+            crate::comes_true(self.servo_test, &self.webview, &script),
+            "never: {condition}"
+        );
+    }
+
     fn push(&self, path: &str) {
         self.run(&format!(
             "w.history.pushState('x'.repeat({STATE_SIZE}), '', '{path}')"
@@ -105,6 +117,53 @@ impl<'a> Tab<'a> {
         self.run("w.history.back()");
         self.wait_for(place);
     }
+}
+
+/// A `replaceState` that runs when the history has already left the entry, before the
+/// document heard of it, is for the entry it was called on. The entry arrived at keeps its
+/// state.
+fn replace_while_going_back(tab: &Tab, wait: &dyn Fn(usize)) {
+    tab.push("/one");
+    tab.push("/two");
+    tab.run(&format!(
+        "w.addEventListener('popstate', e => \
+             w.document.body.dataset.popped = String(e.state)[0]); \
+         w.history.back(); \
+         w.history.replaceState('y'.repeat({STATE_SIZE}), '')"
+    ));
+    tab.wait_for("/one");
+    tab.wait_until("w.document.body.dataset.popped === 'x'");
+    wait(2);
+    tab.run("w.history.forward()");
+    tab.wait_for("/two");
+    tab.wait_until("w.history.state[0] === 'y'");
+    tab.back("/one");
+    tab.wait_until("w.history.state[0] === 'x'");
+}
+
+/// A tab that is closed runs `pagehide` when its web view is gone already. What it stores
+/// there goes too: over the state it has, and as its first one. `kept` is another tab of the
+/// same kind, through which the test hears that the handler has run.
+fn replace_from_pagehide_of_a_closed_tab(
+    kept: &Tab,
+    tab: Tab,
+    over_its_own: bool,
+    wait: &dyn Fn(usize),
+) {
+    kept.run("w.localStorage.removeItem('gone')");
+    if over_its_own {
+        tab.push("/last");
+    }
+    tab.run(&format!(
+        "w.addEventListener('pagehide', () => {{ \
+             w.history.replaceState('z'.repeat({STATE_SIZE}), ''); \
+             w.localStorage.setItem('gone', 'yes') }})"
+    ));
+    drop(tab);
+    kept.wait_until("w.localStorage.getItem('gone') === 'yes'");
+    // What the handler sent is on its way still.
+    spin_for_at_most(kept.servo_test, Duration::from_millis(500), || true);
+    wait(0);
 }
 
 /// Every way in which entries go, from a history that starts at `/page`. `wait` waits until
@@ -228,6 +287,16 @@ fn test_removed_history_states_are_deleted(multiprocess: bool) {
             others(2);
             drop(tab);
             others(0);
+        }
+
+        let tab = Tab::open(&servo_test, page.clone(), "window", private);
+        replace_while_going_back(&tab, &others);
+        drop(tab);
+        others(0);
+
+        for over_its_own in [true, false] {
+            let tab = Tab::open(&servo_test, page.clone(), "window", private);
+            replace_from_pagehide_of_a_closed_tab(&kept, tab, over_its_own, &others);
         }
         drop(kept);
         wait_for_stored(&servo_test, private, 0);

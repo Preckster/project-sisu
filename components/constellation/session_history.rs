@@ -341,6 +341,42 @@ impl JointSessionHistory {
         })
     }
 
+    /// Give the entries of `pipeline_id` that have the state `state` the address `url`.
+    pub(crate) fn set_address_of_state(
+        &mut self,
+        pipeline_id: PipelineId,
+        state: HistoryStateId,
+        url: &ServoUrl,
+    ) {
+        for diff in self.past.iter_mut().chain(&mut self.future) {
+            if !diff.changes_document(pipeline_id) {
+                continue;
+            }
+            if let SessionHistoryDiff::Pipeline {
+                old_history_state_id,
+                old_url,
+                new_history_state_id,
+                new_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                old_history_state_id,
+                old_url,
+                new_history_state_id,
+                new_url,
+                ..
+            } = diff
+            {
+                if *old_history_state_id == Some(state) {
+                    *old_url = url.clone();
+                }
+                if *new_history_state_id == Some(state) {
+                    *new_url = url.clone();
+                }
+            }
+        }
+    }
+
     /// The document of `pipeline_id` replaced the state of the entry it is on. That entry is
     /// `behind` entries after the one the history is on.
     pub fn replace_history_state(

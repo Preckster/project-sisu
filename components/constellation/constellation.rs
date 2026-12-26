@@ -8762,6 +8762,13 @@ where
         url: ServoUrl,
         url_before: ServoUrl,
     ) {
+        if self.page_is_gone(pipeline_id) {
+            self.delete_state_of_a_gone_page(history_state_id);
+            return warn!(
+                "{}: Push history state {} for closed page",
+                pipeline_id, history_state_id,
+            );
+        }
         let ended = self.end_traversal_of_frames(pipeline_id);
         // After it: ending a traversal can close pages, and so prune what is kept of states
         // that no entry names.
@@ -8774,7 +8781,6 @@ where
                 (pipeline.webview_id, old_history_state_id, old_url)
             },
             None => {
-                self.delete_state_of_a_gone_page(history_state_id);
                 return warn!(
                     "{}: Push history state {} for closed pipeline",
                     pipeline_id, history_state_id,
@@ -8907,11 +8913,68 @@ where
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
-        if !self.pipelines.contains_key(&pipeline_id) {
+        if self.page_is_gone(pipeline_id) {
             self.delete_state_of_a_gone_page(history_state_id);
+            return warn!("{}: Replaced an entry of a closed page", pipeline_id);
         }
         self.note_history_state(pipeline_id, history_state_id);
-        self.replace_current_entry(pipeline_id, Some(history_state_id), url);
+        if !self.replace_entry_left(pipeline_id, history_state_id, &url) {
+            self.replace_current_entry(pipeline_id, Some(history_state_id), url);
+        }
+    }
+
+    /// Whether no tab or frame shows the document of `pipeline_id` or will show it again. It
+    /// may still run its last handlers: those of a tab run after its web view is gone.
+    fn page_is_gone(&self, pipeline_id: PipelineId) -> bool {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return true;
+        };
+        let Some(webview) = self.webviews.get(&pipeline.webview_id) else {
+            return true;
+        };
+        // A page that is still loading may have no browsing context yet.
+        !self
+            .browsing_contexts
+            .contains_key(&pipeline.browsing_context_id) &&
+            !webview
+                .pending_changes
+                .iter()
+                .any(|change| change.new_pipeline_id == pipeline_id)
+    }
+
+    /// The history can have left an entry before its document heard of it: a `replaceState`
+    /// that names the state of another of the document's entries is for that one. Its state is
+    /// stored by now, so only its address changes here. Returns whether this was such a one.
+    fn replace_entry_left(
+        &mut self,
+        pipeline_id: PipelineId,
+        history_state_id: HistoryStateId,
+        url: &ServoUrl,
+    ) -> bool {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return false;
+        };
+        if pipeline.history_state_id == Some(history_state_id) {
+            return false;
+        }
+        let webview_id = pipeline.webview_id;
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return false;
+        };
+        // A document that is held is on the entry that it added: `replace_current_entry`.
+        if webview.not_put_back.contains(&pipeline_id) ||
+            !webview
+                .session_history
+                .states_of(pipeline_id)
+                .contains(&history_state_id)
+        {
+            return false;
+        }
+        webview
+            .session_history
+            .set_address_of_state(pipeline_id, history_state_id, url);
+        self.notify_history_changed(webview_id);
+        true
     }
 
     /// Note the origin of the document that stores the state `id`: only a document of that
