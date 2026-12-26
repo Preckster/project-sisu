@@ -4866,6 +4866,7 @@ mod tests {
             image_key: None,
             size: Size2D::new(4, 4),
             alpha: true,
+            image_buffer_kind: ImageBufferKind::Texture2D,
         };
         let [first, second] = [1, 2].map(|key| ImageKey::new(IdNamespace(1), key));
         for key in [first, second] {
