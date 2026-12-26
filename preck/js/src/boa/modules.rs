@@ -215,17 +215,19 @@ fn handle(cx: &mut JSContext, promise: &JsPromise) {
     let _ = promise.catch(nothing, context);
 }
 
-/// What the host does for `import()` and `import.meta`. The data is that of the script or module that asks, if it
-/// was given any.
+/// What the host keeps on a script or module, if it was given any.
+pub type HostData = Option<Rc<dyn Any>>;
+
+/// What the host does for `import()` and `import.meta`. The data is that of the script or module that asks.
 #[derive(Clone, Copy)]
 pub struct ModuleHooks {
     /// Loads what an `import()` asks for, and ends it with [`DynamicImport::finish`] or
     /// [`DynamicImport::reject`], at once or later. Called in the realm of the `import()`.
-    pub import: fn(&mut JSContext, Option<Rc<dyn Any>>, RequestedModule, DynamicImport),
+    pub import: fn(&mut JSContext, HostData, RequestedModule, DynamicImport),
     /// `import.meta.url`.
-    pub url: fn(Option<Rc<dyn Any>>) -> String,
+    pub url: fn(HostData) -> String,
     /// `import.meta.resolve(specifier)`: `None` with an exception pending.
-    pub resolve: fn(&mut JSContext, Option<Rc<dyn Any>>, String) -> Option<String>,
+    pub resolve: fn(&mut JSContext, HostData, String) -> Option<String>,
 }
 
 /// Gives the runtime of `cx` its [`ModuleHooks`].
