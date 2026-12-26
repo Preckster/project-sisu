@@ -93,11 +93,6 @@ pub(crate) struct ClassicScript {
     #[cfg(feature = "boa")]
     #[ignore_malloc_size_of = "Boa"]
     compiled: js::rust::CompiledScript,
-    /// The base URL and the fetch options.
-    #[cfg(feature = "boa")]
-    #[no_trace]
-    #[ignore_malloc_size_of = "shared with the list of running scripts for as long as the script runs"]
-    base: Rc<BaseScript>,
     /// The options that were used when compiling this script.
     options: ScriptOptions,
 }
@@ -508,14 +503,9 @@ impl GlobalScope {
         if options.contains(ScriptOptions::MutedErrors) {
             js::rust::mute_rejections_of(cx, url.as_str());
         }
-        let base = Rc::new(BaseScript::new(url, fetch_options));
         // What an `import()` of this script resolves against.
-        compiled.set_host_data(base.clone());
-        RootedTraceableBox::new(ClassicScript {
-            compiled,
-            base,
-            options,
-        })
+        compiled.set_host_data(Rc::new(BaseScript::new(url, fetch_options)));
+        RootedTraceableBox::new(ClassicScript { compiled, options })
     }
 
     /// <https://html.spec.whatwg.org/multipage/#run-a-module-script>
