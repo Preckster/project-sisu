@@ -19,12 +19,16 @@ use std::sync::{Mutex, OnceLock, mpsc};
 
 use js::context::JSContext;
 use js::dom::testing;
-use js::jsapi::{CallArgs, HandleValueArray, Heap, JS_GetFunctionObject, OnNewGlobalHookOption};
+use js::jsapi::{
+    CallArgs, HandleValueArray, Heap, JS_GetFunctionObject, OnNewGlobalHookOption,
+    PromiseRejectionHandlingState,
+};
 use js::jsval::{JSVal, UndefinedValue};
 use js::realm::AutoRealm;
 use js::rooted;
 use js::rust::wrappers2::{
     Call, JS_ClearPendingException, JS_DefineProperty, JS_NewFunction, JS_NewGlobalObject,
+    SetAnyPromiseIsHandled,
 };
 use js::rust::{
     HandleValue, JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, StackEntry,
@@ -573,5 +577,41 @@ fn the_name_of_a_timer_s_script_lasts_as_long_as_its_call() {
         });
         assert!(call(cx, page));
         assert_eq!(told(cx, "made();"), 0);
+    });
+}
+
+thread_local! {
+    static TOLD: RefCell<Vec<(bool, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes whether each promise is unhandled, and the line that script is at.
+fn note_told(cx: &mut JSContext) {
+    let line = describe_scripted_caller(cx).map_or(0, |caller| caller.line);
+    for (_, state, _) in rejections::take(cx) {
+        let unhandled = state == PromiseRejectionHandlingState::Unhandled;
+        TOLD.with_borrow_mut(|told| told.push((unhandled, line)));
+    }
+}
+
+#[test]
+fn the_host_is_told_of_a_rejection_at_once() {
+    in_a_realm(|cx| {
+        rejections::track(cx);
+        rejections::tell(cx, note_told);
+        run(
+            cx,
+            "var p = Promise.reject(1);\n\np.catch(() => {});\n",
+            "page.js",
+        );
+        assert_eq!(TOLD.take(), [(true, 1), (false, 3)]);
+        // Handled by the host, with no script running.
+        let script = compile_script(cx, "Promise.reject(2)", "page.js", 1);
+        rooted!(&in(cx) let mut rval = UndefinedValue());
+        execute_script(cx, &script, Some(rval.handle_mut())).expect("the script runs");
+        rooted!(&in(cx) let promise = rval.to_object());
+        TOLD.take();
+        // SAFETY: the handle holds a live promise.
+        assert!(unsafe { SetAnyPromiseIsHandled(cx, promise.handle()) });
+        assert_eq!(TOLD.take(), [(false, 0)]);
     });
 }
