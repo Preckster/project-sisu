@@ -74,6 +74,14 @@ impl<Tab: PartialEq> ClosedTabs<Tab> {
     }
 
     /// The last private window was closed: its tabs are forgotten.
+    #[cfg(test)]
+    pub(crate) fn private_tabs(&self) -> usize {
+        self.closed
+            .iter()
+            .filter(|closed| closed.window == WindowKind::Private)
+            .count()
+    }
+
     pub fn forget_private(&mut self) {
         self.closed
             .retain(|closed| closed.window != WindowKind::Private);

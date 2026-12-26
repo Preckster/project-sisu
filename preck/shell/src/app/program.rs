@@ -123,6 +123,12 @@ impl Program {
         self.private_windows.get()
     }
 
+    pub(super) fn ordinary_windows(&self) -> usize {
+        self.windows
+            .get()
+            .saturating_sub(self.private_windows.get())
+    }
+
     /// Whether a window of this kind that goes now is the last private one.
     pub(super) fn is_last_private(&self, kind: WindowKind) -> bool {
         kind.is_private() && self.private_windows.get() <= 1
@@ -480,13 +486,47 @@ mod tests {
         a.window_width = 900.0;
         a.window_height = 700.0;
         let _ = a.run(Command::NewWindow);
-        assert!(a.wants_window);
-        let (new, _) = a.another();
+        assert_eq!(a.wants_window, Some(WindowKind::Ordinary));
+        let (new, _) = a.another(WindowKind::Ordinary);
         assert_eq!(new.tabs.len(), 1);
         assert_eq!(new.tabs.active().content, Content::Start(StartPage::NewTab));
         assert_eq!(new.focus, Focus::Address);
         assert_eq!(new.options.size, (900, 700));
-        assert!(!new.wants_window);
+        assert_eq!(new.wants_window, None);
+    }
+
+    /// Both keys open a private window, from either kind of window, and "New window" opens an
+    /// ordinary one from a private window (rule WN9).
+    #[test]
+    fn each_command_opens_its_kind_of_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut ordinary, _) = two_windows(folder.path());
+        for key in ['n', 'p'] {
+            let _ = ordinary.update(Message::Key(crate::commands::Shortcut {
+                ctrl: true,
+                alt: false,
+                shift: true,
+                key: crate::commands::Key::Char(key),
+            }));
+            assert_eq!(
+                ordinary.wants_window.take(),
+                Some(WindowKind::Private),
+                "Ctrl+Shift+{key}"
+            );
+        }
+        let (mut private, _) = ordinary.another(WindowKind::Private);
+        assert_eq!(private.title(), "Private window");
+        assert_eq!(private.tabs.len(), 1);
+        assert_eq!(private.focus, Focus::Address);
+        assert_eq!(ordinary.program.ordinary_windows(), 1);
+        let _ = private.run(Command::NewPrivateWindow);
+        assert_eq!(private.wants_window.take(), Some(WindowKind::Private));
+        let _ = private.run(Command::NewWindow);
+        assert_eq!(private.wants_window, Some(WindowKind::Ordinary));
+        assert_eq!(
+            private.another(WindowKind::Ordinary).0.kind,
+            WindowKind::Ordinary
+        );
     }
 
     /// A page of settings that is open in one window does not write old values over what another

@@ -23,7 +23,7 @@ use crate::group_row::{self, Hit, Sizes, Strip};
 use crate::permission::Kind;
 use crate::tab::Closed;
 use crate::tab::group::GroupId;
-use crate::{data_folder, group_view, title_bar};
+use crate::{data_folder, group_view, private_mark, title_bar};
 
 /// What stands on a tab, given what its page is using now.
 fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
@@ -45,14 +45,14 @@ pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
 }
 
 /// The room and the sizes of the row of tabs in a window of this width.
-fn row_sizes(window_width: f32, own_buttons: bool) -> Sizes {
+fn row_sizes(window_width: f32, own_buttons: bool, mark: f32) -> Sizes {
     let width = window_width - 2.0 * look::GAP;
     // The window's own buttons take their room at the right of the row.
     let taken = if own_buttons {
         title_bar::BUTTONS_ROOM
     } else {
         0.0
-    };
+    } + mark;
     // The ring of a tab is drawn in the space round it, which is the space between two tabs.
     let pad = look::RING_WIDTH;
     // The button that opens a tab, with its own room for the ring.
@@ -67,6 +67,15 @@ fn row_sizes(window_width: f32, own_buttons: bool) -> Sizes {
 }
 
 impl App {
+    /// The room that the mark of a private window takes at the left of the row.
+    pub(super) fn mark_room(&self) -> f32 {
+        if self.kind.is_private() {
+            private_mark::width() + look::GAP
+        } else {
+            0.0
+        }
+    }
+
     /// The labels of the groups of tabs.
     pub(super) fn group_labels(&self) -> Vec<group_view::Label> {
         let mut labels: Vec<group_view::Label> = Vec::new();
@@ -88,7 +97,7 @@ impl App {
                 .find(|label| label.group == id)
                 .map(|label| (label.width, label.folded))
         });
-        let sizes = row_sizes(self.window_width, self.chrome.is_some());
+        let sizes = row_sizes(self.window_width, self.chrome.is_some(), self.mark_room());
         Strip::new(&entries, sizes)
     }
 
@@ -342,6 +351,15 @@ impl App {
         let Some(folder) = self.options.profile.clone() else {
             return Task::none();
         };
+        // What comes from outside never opens in a private window: it is another program's, or
+        // another start's, and the person did not ask for it there. An ordinary window takes
+        // it, and one is opened if there is none.
+        if self.kind.is_private() {
+            if self.program.ordinary_windows() == 0 && data_folder::has_requests(&folder) {
+                self.wants_window = Some(WindowKind::Ordinary);
+            }
+            return Task::none();
+        }
         let addresses = data_folder::take_requests(&folder);
         if addresses.is_empty() {
             return Task::none();
@@ -1000,15 +1018,15 @@ mod tests {
     fn a_full_row_is_as_wide_as_the_window() {
         let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
         let entries = group_row::entries((0..40).map(|_| None), |_| None);
-        let row = Strip::new(&entries, row_sizes(600.0, true));
+        let row = Strip::new(&entries, row_sizes(600.0, true, 0.0));
         let used = 2.0 * look::GAP + row.seen_width() + button + title_bar::BUTTONS_ROOM;
         assert_eq!(used, 600.0);
     }
 
     #[test]
     fn the_windows_buttons_take_their_room_from_the_row() {
-        let with = row_sizes(600.0, true).room;
-        let without = row_sizes(600.0, false).room;
+        let with = row_sizes(600.0, true, 0.0).room;
+        let without = row_sizes(600.0, false, 0.0).room;
         assert_eq!(without - with, title_bar::BUTTONS_ROOM);
     }
 

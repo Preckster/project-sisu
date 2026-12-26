@@ -233,6 +233,9 @@ fn tab<'a, M: Clone + 'a>(
         let cross = Picture::new(Icon::CloseTab, look::ICON_CLOSE, tabs.scale);
         let style: CrossStyle = if shown {
             Box::new(paint.tool_button(look::SMALL_RADIUS))
+        } else if pointed {
+            // The tab under the pointer has a ground of its own.
+            Box::new(paint.own_ground().band_button(Role::Background))
         } else {
             Box::new(paint.band_button(Role::Background))
         };
@@ -373,6 +376,12 @@ fn list<'a, M: Clone + 'a>(
                 let marked = tabs.marked == Some(Hit::Label(group));
                 let ringed = tabs.label_keyboard == Some(group) || marked;
                 let paint = paint.with_rings(paint.rings() || marked);
+                // An open group's label stands on its band; a folded one's ring is on the row.
+                let paint = if label.folded {
+                    paint
+                } else {
+                    paint.own_ground()
+                };
                 (
                     Key::Label(group),
                     group_view::label(paint, label, ringed, tabs.hints),
@@ -384,7 +393,19 @@ fn list<'a, M: Clone + 'a>(
                 before = flat;
                 (
                     Key::Tab(tabs.ids[index]),
-                    tab(paint, tabs, index, placed.width, line, close),
+                    tab(
+                        // A tab of a group stands on the group's band.
+                        if group.is_some() {
+                            paint.own_ground()
+                        } else {
+                            paint
+                        },
+                        tabs,
+                        index,
+                        placed.width,
+                        line,
+                        close,
+                    ),
                 )
             },
         };

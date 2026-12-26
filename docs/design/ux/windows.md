@@ -6,7 +6,7 @@
 
 # A second window, and a private window
 
-- **Status:** specification. The window has a second window (steps 1 and 2 of section 7) and no private window yet
+- **Status:** specification. The window has a second window and a private window; a tab cannot be moved to another window yet (step 5 of section 7)
 - **Date:** 22 December 2026
 - **Issue:** [#554](https://github.com/Preckster/project-sisu/issues/554)
 - **Builds on:** [the UX direction](../ux-direction.md), section 5.8; [the tabs](tabs.md) (TB); [the menu](menu.md) (MN); [the commands](commands.md); [the permission questions](permission-prompts.md) (PA9); [the site button](site-button.md) (SW6, SD7); [the settings](settings.md) (EL8, EG1, EG2); [the address field](address-field.md), section 4.4 and W8; [the pages for a broken site](broken-site.md) (NM6, NC5, NH4, NR10); [crash reports](crash-reports.md) (CR8); [history](history.md), [downloads](downloads.md), [find and zoom](find-and-zoom.md), [bookmarks](bookmarks.md)
@@ -129,7 +129,7 @@ Read in the code on the development branch, 22 December 2026. Nothing was run fo
 
 **The shell had one window.** `preck/shell/src/app.rs` used `iced::application` and one `App` that holds tabs, pages, permissions and every file of the profile together. `engine.rs` draws all pages into one `SoftwareRenderingContext`; two windows that show pages at once need one each. A page's id holds the painter it was made for (`WebViewId` in `components/shared/base/id.rs`); the engine can move a page to another window without loading it again (step 4, below), and the window does not use that yet (WN5). `bridge.rs` holds one AccessKit adapter. The shell gives the engine no storage folder, so the engine's own data is in a temporary folder and is gone at exit.
 
-**The shell's private state** ([#607](https://github.com/preck-dev/project-sisu/issues/607)). A window has a kind (`window_kind.rs`), and in a private one its pages are private pages and history, the tabs of last time, the count of blocked requests, answers to sites, the blocking switch, the broken-site memory, zoom and the list of downloads are kept apart or not at all (PV2). No person can open a private window yet: only the tests make one (`app/private_tests.rs`). Step 10 must also set `exit_on_close_request` to false for it, so that the system's close asks too (PV5). Nothing in the shell calls `WebView::move_to_rendering_context` yet; when it does (WN5), it must not carry a page between a private and an ordinary window.
+**The shell's private state** ([#607](https://github.com/preck-dev/project-sisu/issues/607)). A window has a kind (`window_kind.rs`), and in a private one its pages are private pages and history, the tabs of last time, the count of blocked requests, answers to sites, the blocking switch, the broken-site memory, zoom and the list of downloads are kept apart or not at all (PV2). **The private window** ([#608](https://github.com/preck-dev/project-sisu/issues/608)) is opened by `window.new_private` and its menu entry. It does not close by itself, so that the system's close asks too (PV5). What a second start of the program hands over opens in an ordinary window, never a private one. The page test of PV7 is `etc/ci/check_private_session.py`, which runs `preck-shell --check-private` (`app/windows/private_check.rs`) on Linux. Nothing in the shell calls `WebView::move_to_rendering_context` yet; when it does (WN5), it must not carry a page between a private and an ordinary window.
 
 ## 7. The build issues, in order
 

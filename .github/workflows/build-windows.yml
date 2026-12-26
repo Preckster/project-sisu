@@ -649,6 +649,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-windows failed' }
           if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-windows did not finish' }
 
+      # The mark, title and pictures of a private window (issue #608).
+      - name: A private window is marked (preck-shell --check-private-look)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
+        timeout-minutes: 10
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'preck-shell-private-look.log'
+          target\debug\preck-shell.exe --check-private-look --size 600x700 --screenshot "$env:RUNNER_TEMP\preck-shell-check-windows-look.png" 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-private-look failed' }
+          if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-private-look did not finish' }
+
       - name: Keep the pictures of the page test of a second window (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -782,7 +792,7 @@ jobs:
           # Starts the window on an address, runs uia-dump on it, and ends the window and everything
           # it started, whatever happened. The exit code of uia-dump goes to $script:codes.
           $script:codes = @{}
-          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @()) {
+          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @(), [string]$Ready = '') {
             $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
             $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
             # A window that is not given a folder keeps nothing: no read touches the account's.
@@ -793,6 +803,11 @@ jobs:
             "preck-shell process ($Label): $($shell.Id)"
             $script:codes[$Label] = 2
             try {
+              # A window that changes by itself after it opens is read once it says it is ready.
+              for ($look = 0; $Ready -and $look -lt 600 -and -not $shell.HasExited; $look++) {
+                if (Select-String -Path $log -Pattern $Ready -Quiet) { break }
+                Start-Sleep -Milliseconds 200
+              }
               & target\debug\uia-dump.exe --pid $shell.Id --wait 120 @Commands
               $script:codes[$Label] = $LASTEXITCODE
               # Keys, as a person presses them (SendKeys notation), and then a second reading of
@@ -1093,6 +1108,13 @@ jobs:
             'check-tree', 'preck\shell\uia-expected-tree-tabs-chosen.txt',
             'dump'
           )
+
+          # A private window (issue #608, rule PM4 of docs/design/ux/windows.md): its name and
+          # its first item are "Private window".
+          Read-Window 'private' @('--check-private-look') @(
+            'check-tree', 'preck\shell\uia-expected-tree-private.txt',
+            'dump'
+          ) -Ready 'preck-shell: the check passed'
 
           # The downloads button, its panel and the page of downloads (issue #348, rules DL5 to
           # DL8 of docs/design/ux/downloads.md): the window is given the address of a small file

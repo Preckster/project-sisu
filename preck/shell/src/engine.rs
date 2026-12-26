@@ -1706,11 +1706,14 @@ impl Engine {
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
+        kind: WindowKind,
     ) -> Result<Engine, EngineError> {
         let clock = Clock::default();
         let driver = Rc::new(Paced(clock.clone()));
         let context = page_context(size, driver)?;
-        let engine = Engine::over(self.core.clone(), context, clock, scale, self.zoom.get());
+        let mut engine = Engine::over(self.core.clone(), context, clock, scale, self.zoom.get());
+        // Before the first page: it is of its window's kind from its first request.
+        engine.kind = kind;
         Ok(engine.with_first_page(url))
     }
 
@@ -1773,6 +1776,12 @@ impl Engine {
             shared,
             private: self.kind.is_private(),
         }
+    }
+
+    /// What is kept of closed pages, which outlives the window.
+    #[cfg(test)]
+    pub(crate) fn closed_pages(&self) -> Rc<RefCell<ClosedTabs<WebViewId>>> {
+        self.closed.clone()
     }
 
     /// The last private window is going: what closed private pages left is

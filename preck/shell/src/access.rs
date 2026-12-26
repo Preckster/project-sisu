@@ -164,6 +164,12 @@ pub const ZOOM: NodeId = NodeId(27);
 /// The area of the window where the page is: a group named "Page". The page's own tree hangs
 /// below it, at [`PAGE_GRAFT`], when there is one.
 pub const PAGE: NodeId = NodeId(30);
+/// The mark of a private window, the first thing in it (rule PM4 of
+/// `docs/design/ux/windows.md`).
+pub const PRIVATE_MARK: NodeId = NodeId(44);
+/// The words of the first page of a private window, and each of its lines after it.
+const PRIVATE_PAGE: NodeId = NodeId(45);
+const PRIVATE_PAGE_LINE: u64 = 46;
 /// Holds the graft. It is hidden while the window shows one of its own pages instead of a page
 /// of the web, so that the engine's blank page behind it is not offered to anyone.
 pub const PAGE_HOLDER: NodeId = NodeId(31);
@@ -504,6 +510,7 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::ReopenTab |
         Command::NewWindow |
         Command::CloseWindow |
+        Command::NewPrivateWindow |
         Command::MoveTabLeft |
         Command::MoveTabRight |
         Command::GoToTab(_) |
@@ -536,6 +543,8 @@ pub enum Part {
     Tab(usize),
     /// The label of a group of tabs.
     Group(GroupId),
+    /// The mark of a private window at the left of the row.
+    PrivateMark,
     /// One of the window's three buttons.
     WindowButton(WindowButton),
     Toolbar,
@@ -676,6 +685,10 @@ pub struct State {
     pub history: Option<HistoryTree>,
     /// The title of the window.
     pub title: String,
+    /// Whether the window is a private one.
+    pub private: bool,
+    /// Whether it shows the first page of a private window.
+    pub private_page: bool,
     /// The label of each tab, and the number of the active one.
     pub tabs: Vec<String>,
     pub active_tab: usize,
@@ -783,6 +796,7 @@ impl State {
             Command::ReopenTab |
             Command::NewWindow |
             Command::CloseWindow |
+            Command::NewPrivateWindow |
             Command::MoveTabLeft |
             Command::MoveTabRight |
             Command::GoToTab(_) |
@@ -834,7 +848,11 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if layout.scale != 1.0 {
         window.set_transform(Affine::scale(layout.scale));
     }
-    let mut window_children = vec![TAB_LIST];
+    let mut window_children = Vec::new();
+    if state.private {
+        window_children.push(PRIVATE_MARK);
+    }
+    window_children.push(TAB_LIST);
     if state.window_buttons.is_some() {
         window_children.push(TITLE_BAR);
     }
@@ -896,6 +914,12 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     window.set_children(window_children);
     let mut nodes = vec![(WINDOW, window)];
+    if state.private {
+        let mut mark = Node::new(Role::Label);
+        mark.set_value(strings::private::WINDOW);
+        set_bounds(&mut mark, layout, Part::PrivateMark);
+        nodes.push((PRIVATE_MARK, mark));
+    }
 
     // The row of tabs. The name of each tab is the words drawn on it.
     let mut tab_list = Node::new(Role::TabList);
@@ -1110,6 +1134,23 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     let mut page_children = Vec::new();
     if state.page_tree.is_some() {
         page_children.push(PAGE_HOLDER);
+    }
+    if state.private_page {
+        page_children.push(PRIVATE_PAGE);
+        let mut words = Node::new(Role::Group);
+        words.set_label(strings::private::WINDOW);
+        set_bounds(&mut words, layout, Part::Page);
+        let lines: Vec<NodeId> = (0..strings::private::PAGE.len() as u64)
+            .map(|line| NodeId(PRIVATE_PAGE_LINE + line))
+            .collect();
+        words.set_children(lines.clone());
+        nodes.push((PRIVATE_PAGE, words));
+        for (id, (lead, rest)) in lines.into_iter().zip(strings::private::PAGE) {
+            let mut line = Node::new(Role::Label);
+            line.set_value(format!("{lead} {rest}"));
+            set_bounds(&mut line, layout, Part::Page);
+            nodes.push((id, line));
+        }
     }
     // The sidebar is read before the page it stands beside.
     if state.side.is_some() {

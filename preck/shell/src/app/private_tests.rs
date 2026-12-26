@@ -136,7 +136,7 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
     assert!(!ordinary.settings_facts().private);
 
     // "New window" from a private window opens an ordinary one (rule WN1).
-    let (new, _) = private.another();
+    let (new, _) = private.another(WindowKind::Ordinary);
     assert_eq!(new.kind, WindowKind::Ordinary);
     drop(new);
 
@@ -196,7 +196,7 @@ fn a_private_window_has_no_part_in_the_tabs_of_last_time() {
     assert_eq!(written(), [[PAGE]]);
 
     // A new ordinary window that shows a page takes the place of the one that was closed.
-    let (mut next, _) = private.another();
+    let (mut next, _) = private.another(WindowKind::Ordinary);
     show(&mut next, "https://example.net/next");
     next.remember_tabs();
     assert_eq!(written(), [["https://example.net/next"]]);
@@ -630,7 +630,13 @@ fn one_run() {
     assert_eq!(app.close_question, Some(Stop::Cancel));
     let _ = app.update(key(Key::Enter));
     let manager = app.downloads.clone();
+    // A private tab is closed, then its window: no address of a private page is left.
+    let engine = app.engine.as_ref().expect("an engine");
+    let closed = engine.closed_pages();
+    let _ = app.close_tab(0);
+    assert!(closed.borrow().private_tabs() > 0);
     drop(app);
+    assert_eq!(closed.borrow().private_tabs(), 0);
 
     // Gone with the window: the rows, the `.part` file, and every word of what it visited.
     assert!(manager.borrow().list_of(WindowKind::Private).is_empty());

@@ -18,6 +18,9 @@ use crate::resting_view::RestingText;
 use crate::surfaces::{self, Surface};
 use crate::{group_row, motion, resting};
 
+/// How high the line under the row of a private window is, in high contrast.
+const PRIVATE_LINE: f32 = 2.0;
+
 impl App {
     /// What the system says, with the person's own light or dark in the place of the system's.
     fn chosen_system(&self) -> look::System {
@@ -80,10 +83,13 @@ impl App {
             .or_else(|| state.question.is_some().then_some(Message::OutsideQuestion));
         let groups = self.group_labels();
         let strip = self.tab_strip(&groups);
+        // The row of a private window is turned round, and begins with its mark (PM1, PM2).
+        let private = self.kind.is_private();
+        let row_paint = if private { paint.private_row() } else { paint };
         let ids: Vec<_> = self.tabs.iter().map(|tab| tab.id).collect();
         let tab_row = watch(
             tab_view::tab_row(
-                paint,
+                row_paint,
                 &tab_view::Tabs {
                     labels: &state.tabs,
                     ids: &ids,
@@ -338,10 +344,16 @@ impl App {
             },
             Content::Start(StartPage::NewTab) => start_view::new_tab(
                 paint,
+                self.kind.is_private(),
                 &self.pinned,
-                self.blocked_days
-                    .borrow()
-                    .line(self.site.blocks_anything(), blocked_days::today()),
+                // Nothing of a private window is counted, and its page says no number.
+                (!self.kind.is_private())
+                    .then(|| {
+                        self.blocked_days
+                            .borrow()
+                            .line(self.site.blocks_anything(), blocked_days::today())
+                    })
+                    .flatten(),
                 self.pixel_scale(),
                 stop,
                 Message::OpenSite,
@@ -620,12 +632,24 @@ impl App {
             .width(Fill)
             .height(Fill);
 
+        let tab_row: Element<'_, Message> = if private {
+            row![
+                private_mark::mark(row_paint, scale),
+                Space::new().width(look::GAP),
+                Element::from(tab_row)
+            ]
+            .align_y(iced::Center)
+            .into()
+        } else {
+            tab_row.into()
+        };
+
         // The band of the row. While the window draws its own title bar the three buttons stand
         // at its right end, and its empty part drags the window.
         let band = match self.chrome {
             Some(chrome) => {
                 let buttons = title_bar_view::buttons(
-                    paint,
+                    row_paint,
                     &title_bar_view::Buttons {
                         maximised: chrome.maximised,
                         hover: chrome.hover,
@@ -648,12 +672,37 @@ impl App {
                     .align_y(iced::Center),
                 )
             },
-            None => tab_row.into(),
+            None => tab_row,
+        };
+        // In high contrast a line under the row tells a private window (PM3). It takes its
+        // height from the row's own room, so that the page is as large as in any window
+        // (PV8).
+        let line = if private && !row_paint.is_turned() {
+            PRIVATE_LINE
+        } else {
+            0.0
         };
         let strip = container(band)
-            .padding([look::STRIP_PADDING, look::GAP])
+            .padding(iced::Padding {
+                top: look::STRIP_PADDING,
+                right: look::GAP,
+                bottom: look::STRIP_PADDING - line,
+                left: look::GAP,
+            })
             .width(Fill)
-            .style(paint.strip());
+            .style(row_paint.strip());
+        let strip: Element<'_, Message> = if line > 0.0 {
+            column![
+                strip,
+                container(Space::new())
+                    .width(Fill)
+                    .height(line)
+                    .style(paint.private_line())
+            ]
+            .into()
+        } else {
+            strip.into()
+        };
         let strip: Element<'_, Message> = if self.chrome.is_some() {
             mouse_area(strip)
                 .on_press(Message::Chrome(ChromeMessage::Drag))
@@ -661,7 +710,7 @@ impl App {
                 .on_right_press(Message::Chrome(ChromeMessage::Menu))
                 .into()
         } else {
-            strip.into()
+            strip
         };
         let mut rows: Vec<Element<'_, Message>> = Vec::new();
         // The line has a row of its own between the toolbar and the page, so it covers nothing
@@ -831,7 +880,8 @@ impl App {
                 group_row::Entry::Tab { index, .. } => at == Hit::Tab(index),
                 group_row::Entry::Label { group, .. } => at == Hit::Label(group),
             })
-            .map_or(0.0, |placed| placed.x - self.tab_scroll);
+            .map_or(0.0, |placed| placed.x - self.tab_scroll) +
+            self.mark_room();
         let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
         let below = 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
         let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
