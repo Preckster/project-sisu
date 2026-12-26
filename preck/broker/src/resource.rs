@@ -2286,7 +2286,8 @@ fn only_a_referrer_of_its_own(record: &ProcessRecord, message: &mut CoreResource
                             Destination::SharedWorker |
                             Destination::ServiceWorker |
                             Destination::Json |
-                            Destination::Style
+                            Destination::Style |
+                            Destination::Text
                     ) &&
                     record.was_answered_script_of(referrer)
             },

@@ -209,6 +209,7 @@ fn check_67_a_module_that_a_script_of_another_site_imports_keeps_it_as_referrer(
             Destination::Worker,
             Destination::Json,
             Destination::Style,
+            Destination::Text,
         ] {
             assert_eq!(
                 goes_with(&record, import(cors.clone(), destination)).as_deref(),

@@ -15,7 +15,7 @@ Part of [The first process checks what a content process asks for](../process-br
 **What the first process lets through.** An `http`, `https`, `ws`, `wss` or `blob` address of a site that the process holds, a `file:` address if it holds a `file:` page, and `about:` and `data:` (the network sends nothing for them). And, because an honest page gives these too:
 
 - **For a navigation**, an address of the origin of a load that the constellation sent this process: the page that made the load may run in another process.
-- **For the import of a module** (a `GET` in mode `cors` for a script, a worker, JSON or a style sheet), an address of the origin of a script that the network answered this process with: a script of another site imports with its own address as the referrer.
+- **For the import of a module** (a `GET` in mode `cors` for a script, a worker, JSON, a style sheet or a text), an address of the origin of a script that the network answered this process with: a script of another site imports with its own address as the referrer.
 
 A load that a content process sends (`LoadUrl`, a load in an iframe, a new window, a middle-clicked link) is held to the same, without the second point, because its referrer goes with it to the process of the new page. The pictures, fonts and style sheets of a page are asked for with the document's address, so they need nothing more.
 
@@ -25,6 +25,7 @@ A load that a content process sends (`LoadUrl`, a load in an iframe, a new windo
 
 - A process may name an origin whose script it can load itself, for the import of a module only: a `GET` in mode `cors`, whose answer it reads only if the server allows its true origin.
 - A process that was sent a load from another site's page may name that page's origin on a navigation of its own.
+- A paint worklet's imports are not covered, and lose a referrer of another site. Worklets are off by preference.
 - Origins are compared, not addresses: a process may name another path of an origin that passes.
 - A record keeps 256 origins of each of the two kinds. Beyond that the oldest is forgotten, and a request goes without a referrer.
 
