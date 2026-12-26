@@ -11,7 +11,7 @@
 //! gives each the record that stands for it ([`set_imported`](CompiledModule::set_imported)), and then calls
 //! [`link`] and [`evaluate`].
 
-use boa_engine::module::Module;
+use boa_engine::module::{Module, ModuleRequest};
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::{JsError, JsNativeError, JsValue, NativeFunction};
 use boa_gc::{Finalize, Trace};
@@ -29,6 +29,7 @@ pub struct RequestedModule {
     pub specifier: String,
     /// The `type` import attribute, if there is one.
     pub module_type: Option<String>,
+    request: ModuleRequest,
 }
 
 /// ParseModule, for the current realm. `filename` and `first_line` are as for
@@ -86,17 +87,18 @@ impl CompiledModule {
                 module_type: request
                     .get_attribute("type")
                     .map(|value| value.to_std_string_lossy()),
+                request: request.clone(),
             })
             .collect()
     }
 
-    /// Records `module` as what the request at `index` of [`requests`](Self::requests) stands for.
+    /// Records `module` as what `request`, one of [`requests`](Self::requests), stands for.
     ///
     /// # Panics
-    /// If there is no such request.
-    pub fn set_imported(&self, index: usize, module: &CompiledModule) {
-        let request = self.0.requested_modules().swap_remove(index);
-        self.0.set_imported_module(request, &module.0);
+    /// If the request is another record's.
+    pub fn set_imported(&self, request: &RequestedModule, module: &CompiledModule) {
+        self.0
+            .set_imported_module(request.request.clone(), &module.0);
     }
 }
 
@@ -142,11 +144,12 @@ pub fn evaluate(cx: &mut JSContext, module: &CompiledModule) -> Evaluation {
     })
 }
 
-/// Gives a rejected promise a handler that does nothing.
+/// Gives a rejected promise a handler that does nothing. `catch` reads the page's `Symbol.species`, so
+/// this runs the page's code.
 fn handle(cx: &mut JSContext, promise: &JsPromise) {
     let context = &mut cx.state().ctx;
     let nothing = NativeFunction::from_copy_closure(|_, _, _| Ok(JsValue::undefined()))
         .to_js_function(context.realm());
-    // `then` of a native promise fails only if the engine is being interrupted.
+    // What the page's code throws here is dropped: the caller reports the error of the evaluation.
     let _ = promise.catch(nothing, context);
 }

@@ -39,6 +39,11 @@ struct GraphLoad {
     pending: Cell<usize>,
     /// Whether the result is decided: [`settle`] runs once.
     settled: Cell<bool>,
+    /// The requests that wait to be loaded, the next one last. A module that is in the module map already
+    /// answers at once, so a walk that calls itself would be as deep as the graph.
+    to_load: RefCell<Vec<(Rc<ModuleTree>, RequestedModule)>>,
+    /// Whether [`load_requests`] is going through `to_load`.
+    walking: Cell<bool>,
 }
 
 /// <https://tc39.es/ecma262/#sec-LoadRequestedModules> of the module script of `state`, then steps 6 and 7 of
@@ -52,6 +57,8 @@ pub(crate) fn load_requested_modules(cx: &mut CurrentRealm, state: Rc<LoadState>
         visited: RefCell::default(),
         pending: Cell::new(1),
         settled: Cell::new(false),
+        to_load: RefCell::default(),
+        walking: Cell::new(false),
     });
     load_requests(cx, &graph, top);
     one_answered(cx, &graph);
@@ -156,7 +163,7 @@ fn fail_with(cx: &mut CurrentRealm, graph: &GraphLoad, global: &GlobalScope, err
     fail(cx, graph, Some(error));
 }
 
-/// Loads what each request of `module` stands for.
+/// Loads what each request of `module` stands for, depth first.
 fn load_requests(cx: &mut CurrentRealm, graph: &Rc<GraphLoad>, module: Rc<ModuleTree>) {
     let Some(record) = module.record() else {
         return;
@@ -164,20 +171,31 @@ fn load_requests(cx: &mut CurrentRealm, graph: &Rc<GraphLoad>, module: Rc<Module
     if !graph.visited.borrow_mut().insert(Rc::as_ptr(&module)) {
         return;
     }
-    for (index, request) in record.requests().into_iter().enumerate() {
-        if is_over(graph) {
-            return;
-        }
-        load_one(cx, graph, &module, index, request);
+    graph.to_load.borrow_mut().extend(
+        record
+            .requests()
+            .into_iter()
+            .rev()
+            .map(|request| (module.clone(), request)),
+    );
+    // A walk further up the stack goes on with them. It holds one of `pending` until it has ended.
+    if graph.walking.replace(true) {
+        return;
     }
+    while !is_over(graph) {
+        let Some((referrer, request)) = graph.to_load.borrow_mut().pop() else {
+            break;
+        };
+        load_one(cx, graph, &referrer, request);
+    }
+    graph.walking.set(false);
 }
 
-/// <https://html.spec.whatwg.org/multipage/#hostloadimportedmodule> for the request at `index` of `referrer`.
+/// <https://html.spec.whatwg.org/multipage/#hostloadimportedmodule> for `request` of `referrer`.
 fn load_one(
     cx: &mut CurrentRealm,
     graph: &Rc<GraphLoad>,
     referrer: &Rc<ModuleTree>,
-    index: usize,
     request: RequestedModule,
 ) {
     let global = GlobalScope::from_current_realm(cx);
@@ -201,12 +219,11 @@ fn load_one(
     }
 
     // Steps 8 and 9.
-    let url =
-        match ImportMap::resolve_module_specifier(&global, referencing.as_ref(), request.specifier)
-        {
-            Ok(url) => ensure_blob_referenced_by_url_is_kept_alive(&global, url),
-            Err(error) => return fail_with(cx, graph, &global, error),
-        };
+    let specifier = request.specifier.clone();
+    let url = match ImportMap::resolve_module_specifier(&global, referencing.as_ref(), specifier) {
+        Ok(url) => ensure_blob_referenced_by_url_is_kept_alive(&global, url),
+        Err(error) => return fail_with(cx, graph, &global, error),
+    };
 
     // Steps 4 to 6 and 10.
     let (base_url, options) = match &referencing {
@@ -237,7 +254,7 @@ fn load_one(
                         referrer
                             .record()
                             .unwrap()
-                            .set_imported(index, &module.record().unwrap());
+                            .set_imported(&request, &module.record().unwrap());
                         load_requests(cx, &graph, module);
                     }
                 },

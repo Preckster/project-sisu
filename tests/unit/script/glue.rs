@@ -855,8 +855,8 @@ fn the_errors_of_a_module_script_reach_the_window() {
         for code in [
             "var = 1;",
             "globalThis.ran = true; import 'bare';",
-            "globalThis.ran = true; import './a.js' with { type: 'nothing' };",
-            "globalThis.ran = true; import './a.js' with { kind: 'json' };",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { type: 'nothing' };",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { kind: 'json' };",
             "throw new RangeError('thrown');",
         ] {
             page.run_module_script(code);
