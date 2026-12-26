@@ -36,7 +36,7 @@ use js::rust::transform_str_to_source_text;
 use js::rust::wrappers2::CurrentGlobalOrNull;
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{Compile1, JS_ExecuteScript};
-use js::rust::{HandleValue, MutableHandleValue, ParentRuntime, get_object_class};
+use js::rust::{HandleValue, MutableHandleValue, get_object_class};
 use js::{JSCLASS_IS_DOMJSCLASS, JSCLASS_IS_GLOBAL};
 use net_traits::blob_url_store::BlobBuf;
 use net_traits::filemanager_thread::{
@@ -169,7 +169,7 @@ use crate::fetch::network_listener::{FetchResponseListener, NetworkListener};
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
-use crate::runtime::script_runtime::ThreadSafeJSContext;
+use crate::runtime::script_runtime::{ParentOfWorker, ThreadSafeJSContext};
 use crate::scripting::fetching_options::ScriptFetchOptions;
 #[cfg(feature = "boa")]
 use crate::scripting::fetching_options::{BaseScript, while_running};
@@ -948,9 +948,13 @@ impl GlobalScope {
         self.remove_message_ports_router();
         self.remove_broadcast_channel_router();
 
-        // Drop each ref to a worker explicitly now,
-        // which will send a shutdown signal,
-        // and join on the worker thread.
+        self.end_dedicated_workers();
+    }
+
+    /// Drop each ref to a worker explicitly now,
+    /// which will send a shutdown signal,
+    /// and join on the worker thread.
+    pub(crate) fn end_dedicated_workers(&self) {
         self.list_auto_close_worker
             .borrow_mut()
             .drain(0..)
@@ -3280,7 +3284,7 @@ impl GlobalScope {
         unreachable!();
     }
 
-    pub(crate) fn runtime_handle(&self) -> ParentRuntime {
+    pub(crate) fn runtime_handle(&self) -> ParentOfWorker {
         if self.is::<Window>() {
             ScriptThread::runtime_handle()
         } else if let Some(worker) = self.downcast::<WorkerGlobalScope>() {

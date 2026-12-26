@@ -1464,6 +1464,20 @@ jobs:
           shell --multiprocess --sandbox --check 2>&1 | tee "$log"
           grep -q '^\[content [0-9]*\] preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
 
+      # A private window on Boa (issue #1874, rules PV7, PM1 and PM4 of docs/design/ux/windows.md):
+      # nothing of its session is in a file or in the output, and it has its mark and title.
+      - name: A private window on Boa leaves nothing behind (preck-shell --check-private)
+        if: ${{ !cancelled() && steps.boa-shell.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          command -v strace || sudo apt-get install -y --no-install-recommends strace
+          python3 etc/ci/check_private_session.py target/debug/preck-shell
+          python3 etc/ci/check_private_session.py target/debug/preck-shell --multiprocess
+          log="$RUNNER_TEMP/preck-boa-private-look.log"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-private-look --size 600x700 --screenshot "$RUNNER_TEMP/preck-boa-private-look.png" 2>&1 | tee "$log"
+          grep -q 'preck-shell: the check passed' "$log"
+
       # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
       # through WebDriver by the program that the build step made. tests/boa/wpt/failures/ lists what fails; the
       # step fails on a new failure, a new crash, a listed line that passes and a run that did not end (docs/checks.md,
