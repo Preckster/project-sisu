@@ -213,6 +213,7 @@ impl App {
             by_the_screen: timing.by_the_screen,
             window_drawer: crate::drawing::said(),
             window_adapter: crate::drawing::adapter(),
+            driver: crate::card_list::kept(),
             adapters: self.engine.as_ref().and_then(Engine::adapters_note),
             picture: self.engine.as_ref().map(Engine::picture_way),
         };

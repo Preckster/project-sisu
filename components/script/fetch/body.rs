@@ -21,7 +21,7 @@ use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException, JS_P
 use js::typedarray::{ArrayBufferU8, Uint8};
 use mime::{self, Mime};
 use net_traits::request::{
-    BodyChunkRequest, BodyChunkResponse, BodySource as NetBodySource, RequestBody,
+    BodyChunkRequest, BodyChunkResponse, BodySource as NetBodySource, RequestBody, next_body_chunk,
 };
 use script_bindings::reflector::DomObject;
 use servo_base::generic_channel::GenericSharedMemory;
@@ -98,6 +98,8 @@ pub(crate) enum BodySource {
 enum SendableBody {
     InMemory {
         data: GenericSharedMemory,
+        /// How many bytes of `data` were sent.
+        sent: usize,
         done: bool,
     },
     Stream {
@@ -131,7 +133,8 @@ impl TransmitBodyConnectHandler {
     /// Reset the `done` flag when this is an in-memory body, called when a stream is
     /// re-extracted from the source to support a re-direct.
     fn reset_in_memory_done(&mut self) {
-        if let SendableBody::InMemory { done, .. } = &mut self.body {
+        if let SendableBody::InMemory { sent, done, .. } = &mut self.body {
+            *sent = 0;
             *done = false;
         }
     }
@@ -160,7 +163,7 @@ impl TransmitBodyConnectHandler {
     }
 
     /// In case of re-direct, and of a source available in memory,
-    /// send it all in one chunk.
+    /// send it again from memory.
     ///
     /// TODO: this method should be deprecated
     /// in favor of making `re_extract` actually re-extract a stream from the source.
@@ -171,14 +174,15 @@ impl TransmitBodyConnectHandler {
                 // Step 5.1.3
                 self.stop_reading();
             },
-            SendableBody::InMemory { data, done } => {
+            SendableBody::InMemory { data, sent, done } => {
+                let chunk = next_body_chunk(data, sent);
                 // The memoized bytes are sent so we mark it as done again
-                *done = true;
+                *done = *sent == data.len();
                 let _ = self
                     .bytes_sender
                     .as_ref()
                     .expect("No bytes sender to transmit source.")
-                    .send(BodyChunkResponse::Chunk(data.clone()));
+                    .send(BodyChunkResponse::Chunk(chunk));
             },
             // There is nothing to send again. `net` waits for an answer, so say so.
             SendableBody::Stream { .. } | SendableBody::Unreadable => self.fail(),
@@ -242,13 +246,14 @@ impl TransmitBodyConnectHandler {
                 // Step 5.1.3
                 self.stop_reading();
             },
-            SendableBody::InMemory { data, done } => {
-                // In case of the data being in-memory, send everything in one chunk,
+            SendableBody::InMemory { data, sent, done } => {
+                // In case of the data being in-memory, send it from here,
                 // by-passing SpiderMonkey.
-                let _ = bytes_sender.send(BodyChunkResponse::Chunk(data.clone()));
+                let chunk = next_body_chunk(data, sent);
                 // Mark this body as `done` so that we can stop reading in the next tick,
                 // matching the behavior of the promise-based flow
-                *done = true;
+                *done = *sent == data.len();
+                let _ = bytes_sender.send(BodyChunkResponse::Chunk(chunk));
             },
             SendableBody::Stream {
                 stream,
@@ -299,8 +304,11 @@ impl TransmitBodyConnectHandler {
 pub(crate) fn in_memory_request_body(data: GenericSharedMemory) -> RequestBody {
     let total_bytes = data.len();
     let (chunk_request_sender, chunk_request_receiver) = ipc::channel().unwrap();
-    let mut body_handler =
-        TransmitBodyConnectHandler::new(SendableBody::InMemory { data, done: false });
+    let mut body_handler = TransmitBodyConnectHandler::new(SendableBody::InMemory {
+        data,
+        sent: 0,
+        done: false,
+    });
     ROUTER.add_typed_route(
         chunk_request_receiver,
         Box::new(move |message| match message.unwrap() {
@@ -473,7 +481,11 @@ impl ExtractedBody {
             .map(|data| data.to_vec());
 
         let body = match in_memory {
-            Some(data) => SendableBody::InMemory { data, done: false },
+            Some(data) => SendableBody::InMemory {
+                data,
+                sent: 0,
+                done: false,
+            },
             None if unreadable => SendableBody::Unreadable,
             None => {
                 let global = stream.global();

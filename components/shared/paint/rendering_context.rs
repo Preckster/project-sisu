@@ -490,6 +490,17 @@ fn require_software(on_mesa: bool, renderer: &str) -> Result<(), Error> {
     Err(Error::DeviceOpenFailed)
 }
 
+/// What the system says of the graphics driver behind an adapter.
+#[derive(Clone, Debug)]
+pub struct SystemDriver {
+    /// OpenGL's `GL_VENDOR`, `GL_RENDERER` and `GL_VERSION`.
+    pub vendor: String,
+    pub renderer: String,
+    pub version: String,
+    /// See [`SoftwareRenderingContext::driver_of_adapter`].
+    pub adapter: Option<(u32, [u16; 4])>,
+}
+
 /// A software rendering context that uses a software OpenGL implementation to render
 /// Servo. This will generally have bad performance, but can be used in situations where
 /// it is more convenient to have consistent, but slower display output.
@@ -734,17 +745,40 @@ impl SoftwareRenderingContext {
         }
     }
 
-    /// Whether a context can be made on the system's graphics adapter. On Linux this
-    /// initialises the display for the card, after which the same process may not be able to
-    /// draw in software: ask in a process of its own.
-    pub fn try_system_adapter() -> Result<(), Error> {
-        Self::new_with_optional_refresh_driver(
-            PhysicalSize::new(1, 1),
-            None,
-            Connection::create_low_power_adapter,
-            false,
-        )
-        .map(drop)
+    /// Which driver answers on the system's graphics adapter, the one that
+    /// [`Self::new_on_system_adapter`] would take. An error where no context can be made there.
+    /// On Linux this initialises the display for the card, after which the same process may not
+    /// be able to draw in software: ask in a process of its own.
+    pub fn system_adapter_driver(high_performance: bool) -> Result<SystemDriver, Error> {
+        let adapter = if high_performance {
+            window_adapter::or_hardware
+        } else {
+            window_adapter::or_low_power
+        };
+        let context =
+            Self::new_with_optional_refresh_driver(PhysicalSize::new(1, 1), None, adapter, false)?;
+        context.make_current()?;
+        let gl_api = context.gleam_gl_api();
+        Ok(SystemDriver {
+            vendor: gl_api.get_string(gl::VENDOR),
+            renderer: gl_api.get_string(gl::RENDERER),
+            version: gl_api.get_string(gl::VERSION),
+            adapter: context.adapter_luid().and_then(Self::driver_of_adapter),
+        })
+    }
+
+    /// The maker's PCI number and the driver's version of the adapter `luid`. Only Windows
+    /// with ANGLE says them.
+    pub fn driver_of_adapter(luid: AdapterLuid) -> Option<(u32, [u16; 4])> {
+        #[cfg(all(windows, feature = "no-wgl"))]
+        {
+            window_adapter::dxgi::driver_of(luid)
+        }
+        #[cfg(not(all(windows, feature = "no-wgl")))]
+        {
+            let _ = luid;
+            None
+        }
     }
 
     pub fn new(size: PhysicalSize<u32>) -> Result<Self, Error> {
@@ -793,6 +827,14 @@ impl SoftwareRenderingContext {
     /// [`RenderingContext::adapter_changed`]. Only Windows with ANGLE can follow it.
     pub fn draw_beside(adapter: Option<AdapterLuid>) {
         window_adapter::want(adapter);
+    }
+
+    /// Has every context on a card in this process be on an adapter that `rule` permits,
+    /// also where the named one cannot be had and the system chooses another. Where none is
+    /// permitted, making or renewing such a context fails. Only Windows with ANGLE can tell
+    /// adapters apart; elsewhere the rule is not asked.
+    pub fn draw_only_on(rule: Option<fn(AdapterLuid) -> bool>) {
+        window_adapter::only(rule);
     }
 
     /// Whether this context was made to draw on a card, and not in software.

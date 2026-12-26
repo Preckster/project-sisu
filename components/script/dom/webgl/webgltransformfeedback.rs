@@ -95,16 +95,19 @@ impl WebGLTransformFeedback {
         reflect_dom_object(cx, default, &*context.global())
     }
 
-    pub(crate) fn new(cx: &mut JSContext, context: &WebGLRenderingContext) -> DomRoot<Self> {
+    pub(crate) fn new(
+        cx: &mut JSContext,
+        context: &WebGLRenderingContext,
+    ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::CreateTransformFeedback(sender));
-        let id = receiver.recv().unwrap();
+        let id = context.answer(receiver)?;
 
-        reflect_dom_object(
+        Some(reflect_dom_object(
             cx,
             Box::new(WebGLTransformFeedback::new_inherited(context, id)),
             &*context.global(),
-        )
+        ))
     }
 }
 

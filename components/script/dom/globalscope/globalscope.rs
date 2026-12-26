@@ -85,6 +85,8 @@ use uuid::Uuid;
 use webgpu_traits::{DeviceLostReason, WebGPUDevice};
 
 use crate::DomTypeHolder;
+#[cfg(feature = "webgl")]
+use crate::canvas_context::CanvasContext as _;
 use crate::dom::bindings::codegen::Bindings::BroadcastChannelBinding::BroadcastChannelMethods;
 use crate::dom::bindings::codegen::Bindings::EventSourceBinding::EventSource_Binding::EventSourceMethods;
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
@@ -148,6 +150,8 @@ use crate::dom::types::DebuggerGlobalScope;
 use crate::dom::types::{AbortSignal, MessageEvent};
 #[cfg(feature = "webgl")]
 use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
+#[cfg(feature = "webgl")]
+use crate::dom::webgl::webglrenderingcontext::WebGLRenderingContext;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::gpudevice::GPUDevice;
 #[cfg(feature = "webgpu")]
@@ -210,6 +214,10 @@ pub(crate) struct GlobalScope {
     #[no_trace]
     #[ignore_malloc_size_of = "A list of the contexts"]
     webgl_object_senders: DomRefCell<Vec<Weak<WebGLObjectSender>>>,
+
+    /// The WebGL contexts made here, to be told when their graphics device is lost.
+    #[cfg(feature = "webgl")]
+    webgl_contexts: DomRefCell<Vec<WeakRef<WebGLRenderingContext>>>,
 
     /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-registration-object-map>
     registration_map: DomRefCell<
@@ -485,6 +493,8 @@ impl GlobalScope {
             blob_state: Default::default(),
             #[cfg(feature = "webgl")]
             webgl_object_senders: Default::default(),
+            #[cfg(feature = "webgl")]
+            webgl_contexts: Default::default(),
             eventtarget: EventTarget::new_inherited(),
             registration_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             indexeddb: Default::default(),
@@ -831,6 +841,29 @@ impl GlobalScope {
         self.webgl_object_senders
             .borrow_mut()
             .push(Rc::downgrade(sender));
+    }
+
+    #[cfg(feature = "webgl")]
+    pub(crate) fn track_webgl_context(&self, context: &WebGLRenderingContext) {
+        let mut contexts = self.webgl_contexts.borrow_mut();
+        contexts.retain(|context| context.root().is_some());
+        contexts.push(WeakRef::new(context));
+    }
+
+    /// The first process says that these contexts have lost their graphics device (#1416).
+    #[cfg(feature = "webgl")]
+    pub(crate) fn lose_webgl_contexts(&self, ids: &[u64]) {
+        let contexts: Vec<_> = self
+            .webgl_contexts
+            .borrow()
+            .iter()
+            .filter_map(|context| context.root())
+            .collect();
+        for context in contexts {
+            if ids.contains(&context.context_id().0) {
+                context.lose();
+            }
+        }
     }
 
     /// Delete what the WebGL objects held that the collector has freed (issue #1671).

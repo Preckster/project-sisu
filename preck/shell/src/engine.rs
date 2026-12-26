@@ -1332,6 +1332,35 @@ pub fn draw_pages_on_the_card(high_performance: bool) {
     let _ = CARD_FOR_PAGES.set(high_performance);
 }
 
+/// Set if the card draws the pages because its driver is on the list (`card_list.rs`).
+static ONLY_LISTED: OnceLock<()> = OnceLock::new();
+
+/// Has the engine draw only on an adapter whose driver is on the list too: when it follows the
+/// window, and when it gets a new device after a loss. For a card that was taken from the list, and not asked for. Call it before the
+/// engine is started.
+pub fn follow_only_listed_adapters() {
+    let _ = ONLY_LISTED.set(());
+    SoftwareRenderingContext::draw_only_on(Some(is_listed));
+}
+
+/// Whether the pages may go to the adapter `luid`.
+fn may_follow(luid: (u32, i32)) -> bool {
+    ONLY_LISTED.get().is_none() || is_listed(luid)
+}
+
+/// Whether the driver of the adapter `luid` is on the list.
+fn is_listed(luid: (u32, i32)) -> bool {
+    SoftwareRenderingContext::driver_of_adapter(luid).is_some_and(|(vendor_id, version)| {
+        let driver = crate::card_list::Driver::of_windows(vendor_id, version, "");
+        crate::card_list::compare(
+            crate::card_list::TRIED,
+            crate::card_list::System::this(),
+            &driver,
+        )
+        .is_ok()
+    })
+}
+
 /// Set if the picture is to be handed to the window as a shared texture.
 static SHARE_PICTURE: OnceLock<()> = OnceLock::new();
 
@@ -2522,13 +2551,15 @@ impl Engine {
         if !crate::drawing::window_has_answered(window, has_device, processor) {
             return;
         }
-        if window.is_some() {
-            SoftwareRenderingContext::draw_beside(window);
-        }
         let now = (window, Some(pages));
         let before = self.adapters.replace(Some(now));
         if before == Some(now) {
             return;
+        }
+        if let Some(luid) = window &&
+            may_follow(luid)
+        {
+            SoftwareRenderingContext::draw_beside(window);
         }
         eprintln!(
             "preck-shell: the pages' graphics adapter: {}",

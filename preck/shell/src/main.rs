@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use preck_shell::cli::{self, Command, Options};
 use preck_shell::data_folder::{self, Held, Nothing, Opened};
-use preck_shell::{address, content_process, drawing, first_run, licences, limit};
+use preck_shell::{address, card_list, content_process, drawing, first_run, licences, limit};
 
 /// The folder of this run, or why there is none. Looking writes nothing.
 fn folder_of(options: &Options) -> Result<PathBuf, Nothing> {
@@ -167,15 +167,48 @@ fn run() -> ExitCode {
     // SAFETY: the program has started no thread yet.
     unsafe { drawing::choose(options.software) };
 
-    // What the engine draws with: before the first display is initialised, which on Linux is
-    // when that is settled.
-    let on_the_card =
-        drawing::pages_on_the_card(options.card_for_pages, drawing::card_starts, || {
+    // What the engine draws the pages with: before the first display is initialised, which on
+    // Linux is when that is settled.
+    let fast = drawing::fast_card_preferred();
+    let system = card_list::System::this();
+    let way = drawing::pages_on_the_card(
+        || {
+            let needed = card_list::needs_asking(
+                card_list::TRIED,
+                system,
+                options.software,
+                options.card_for_pages,
+                options.check_smooth,
+                drawing::PROBE_FIRST,
+            );
+            let asked = if needed {
+                // The driver that is asked is that of the adapter that the pages would take.
+                drawing::draw_pages_beside_the_window();
+                drawing::ask_driver(fast)
+            } else {
+                card_list::Asked::Not
+            };
+            let way = card_list::decide(
+                card_list::TRIED,
+                system,
+                options.software,
+                options.card_for_pages,
+                &asked,
+            );
+            eprintln!("preck-shell: {way}");
+            card_list::keep(card_list::report_lines(&asked, &way));
+            way
+        },
+        || {
             // SAFETY: the program has started no thread yet.
             unsafe { servo::SoftwareRenderingContext::ask_for_software_rendering() }
-        });
-    if on_the_card {
-        preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+        },
+    );
+    if way.card {
+        preck_shell::engine::draw_pages_on_the_card(fast);
+        if way.by_the_list {
+            preck_shell::engine::follow_only_listed_adapters();
+        }
         drawing::draw_pages_beside_the_window();
     }
     if options.share_picture {
