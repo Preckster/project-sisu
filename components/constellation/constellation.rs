@@ -224,7 +224,7 @@ use crate::media_processes::{MediaProcessSetup, MediaProcesses, web_view_of_page
 use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
 use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortSender, what_goes_after};
-use crate::port_transfer::TransferState;
+use crate::port_transfer::{MessagePortInfo, TransferState};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 #[cfg(feature = "multiprocess")]
 use crate::redirect::{Redirected, follow_redirect, redirected_load};
@@ -291,24 +291,6 @@ fn send_what_goes_after(
     if disentangled {
         let _ = router.send(MessagePortMsg::CompleteDisentanglement(port_id));
     }
-}
-
-#[derive(Debug)]
-/// Info related to a message-port tracked by the constellation.
-struct MessagePortInfo {
-    /// The current state of the messageport.
-    state: TransferState,
-
-    /// The id of the entangled port, if any.
-    entangled_with: Option<MessagePortId>,
-
-    /// The event loop that last sent the port off: a port that is never finished ends with it.
-    sent_off_by: Option<ScriptEventLoopId>,
-
-    /// While messages are kept for the port: the process that keeps it on its way, which they
-    /// are counted against. Held from the sending, since the event loop goes with its last
-    /// page and the port may stay on its way for longer.
-    keeper: Option<PortSender>,
 }
 
 #[cfg(feature = "webgpu")]
@@ -2399,6 +2381,8 @@ where
             return;
         }
 
+        self.note_carried_ports(&content, source_pipeline_id);
+
         match content {
             ScriptToConstellationMessage::ConnectSharedWorker(request) => {
                 self.connect_shared_worker(webview_id, source_pipeline_id, request);
@@ -3888,12 +3872,34 @@ where
         }
     }
 
-    #[servo_tracing::instrument(skip_all)]
-    fn handle_messageport_shipped(
+    /// Who sends a port in a message has given it up (check 65). A port that was not said to be
+    /// sent off starts to wait here, and is noted as its sender's.
+    fn note_carried_ports(
         &mut self,
-        port_id: MessagePortId,
+        content: &ScriptToConstellationMessage,
         source_pipeline_id: PipelineId,
     ) {
+        let mut ports = Vec::new();
+        content.for_each_carried_port(&mut |port| ports.push(port));
+        if ports.is_empty() {
+            return;
+        }
+        let (sent_off_by, keeper) = self.sending_of(source_pipeline_id);
+        for port_id in ports {
+            if let Some(info) = self.message_ports.get_mut(&port_id) &&
+                info.carried(sent_off_by, &keeper)
+            {
+                self.orphan_if_never_taken(port_id, sent_off_by);
+            }
+        }
+    }
+
+    /// The event loop that sends a port off with a message of `source_pipeline_id`, and the
+    /// process that keeps the port on its way from then on.
+    fn sending_of(
+        &self,
+        source_pipeline_id: PipelineId,
+    ) -> (Option<ScriptEventLoopId>, Option<PortSender>) {
         let event_loop = self.event_loop_of_sender(source_pipeline_id);
         let sent_off_by = event_loop.as_ref().map(|event_loop| event_loop.id());
         #[cfg(feature = "multiprocess")]
@@ -3902,15 +3908,37 @@ where
             .map(PortSender::Process);
         #[cfg(not(feature = "multiprocess"))]
         let keeper = None;
+        (sent_off_by, keeper)
+    }
+
+    /// `port_id` has been sent off by `sent_off_by`: it is given up if that ends and nobody
+    /// takes it (check 56).
+    fn orphan_if_never_taken(
+        &mut self,
+        port_id: MessagePortId,
+        sent_off_by: Option<ScriptEventLoopId>,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if opts::get().multiprocess {
+            self.orphaned_ports
+                .shipped(port_id, sent_off_by, Instant::now());
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (port_id, sent_off_by);
+    }
+
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_messageport_shipped(
+        &mut self,
+        port_id: MessagePortId,
+        source_pipeline_id: PipelineId,
+    ) {
+        let (sent_off_by, keeper) = self.sending_of(source_pipeline_id);
         if let Some(info) = self.message_ports.get_mut(&port_id) {
             info.state.shipped();
             info.sent_off_by = sent_off_by;
             info.keeper = keeper;
-            #[cfg(feature = "multiprocess")]
-            if opts::get().multiprocess {
-                self.orphaned_ports
-                    .shipped(port_id, sent_off_by, Instant::now());
-            }
+            self.orphan_if_never_taken(port_id, sent_off_by);
         } else {
             warn!(
                 "Constellation asked to mark unknown messageport as shipped {:?}",
