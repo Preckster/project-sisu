@@ -106,7 +106,7 @@ inventory! {
     Checked("13, 16") => [SetFinalUrl],
     Checked("13, 61") => [FinishJavaScriptEvaluation],
     Refused("2, 3") => [NewClientStorageConnection],
-    Checked("13") => [RegisterInterest, UnregisterInterest, ChangeRunningAnimationsState, LoadFinished, AbortLoadUrl, Stopped, JointSessionHistoryLength, ActivateDocument, TopLevelHeadParsed, PostRedirectedToGet, ResendForm, DiscardDocument, DiscardLeftPage, FireBeforeUnloadInFrames, PipelineExited, ReportMemory, RespondToScreenshotReadinessRequest, TriggerGarbageCollection, AcquireWakeLock, ReleaseWakeLock, AddTupleToUpgradeInsecureNavigationsSet],
+    Checked("13") => [RegisterInterest, UnregisterInterest, ChangeRunningAnimationsState, LoadFinished, AbortLoadUrl, Stopped, JointSessionHistoryLength, ActivateDocument, TopLevelHeadParsed, PostRedirectedToGet, ResendForm, DiscardDocument, DiscardLeftPage, LeftScrolledAt, FireBeforeUnloadInFrames, PipelineExited, ReportMemory, RespondToScreenshotReadinessRequest, TriggerGarbageCollection, AcquireWakeLock, ReleaseWakeLock, AddTupleToUpgradeInsecureNavigationsSet],
     Checked("13, 33") => [CreateCanvasPaintThread],
     Partly("13", "F35") => [#[cfg(feature = "webgpu")] RequestAdapter, #[cfg(feature = "webgpu")] GetWebGPUChan],
     Checked("13, 17") => [FocusAncestorBrowsingContextsForFocusingSteps, GetTopForBrowsingContext, GetBrowsingContextInfo, GetChildBrowsingContextCount, GetChildBrowsingContextId, GetDocumentOrigin, IsCurrentlyFullyActive, GetDocumentOriginDetails, RemoveIFrame, SetFrameTargetSnapshotParams, IFrameSizes, DiscardTopLevelBrowsingContext],
@@ -142,7 +142,7 @@ inventory! {
 
 inventory! {
     network: net_traits::CoreResourceMsg;
-    Partly("4, 7, 8, 12, 19, 23, 40, 42, 43, 45 to 47, 52", "F49") => [Fetch, FetchRedirect],
+    Checked("4, 7, 8, 12, 19, 23, 40, 42, 43, 45 to 47, 52, 67") => [Fetch, FetchRedirect],
     Checked("1") => [SetCookieForUrl, SetCookiesForUrl, GetCookieStringForUrl, GetCookiesForUrl],
     Checked("1, 20") => [SetCookieForUrlAsync, GetCookieDataForUrlAsync, GetAllCookieDataForUrlAsync],
     Partly("1, 20", "F27") => [NewCookieListener],
@@ -159,8 +159,8 @@ inventory! {
 inventory! {
     file_manager: net_traits::filemanager_thread::FileManagerThreadMsg;
     Checked("25") => [SelectFiles],
-    Partly("23", "F25") => [ReadFile, PromoteMemory, AddSlicedURLEntry, DecRef, SetBlobURLPolicy, ActivateBlobURL, RevokeBlobURL],
-    Partly("24", "F25") => [GetTokenForFile],
+    Checked("23; which page made a blob is not asked (F25, accepted)") => [ReadFile, PromoteMemory, AddSlicedURLEntry, DecRef, SetBlobURLPolicy, ActivateBlobURL, RevokeBlobURL],
+    Checked("24; F25, accepted") => [GetTokenForFile],
     Refused("24") => [RevokeTokenForFile],
 }
 
@@ -242,7 +242,7 @@ inventory! {
 
 inventory! {
     webgl: servo_canvas_traits::webgl::WebGLMsg;
-    Checked("34") => [CreateContext, SetImageKey, ResizeContext, RemoveContext, SwapBuffers],
+    Checked("34") => [CreateContext, SetImageKey, ResizeContext, RemoveContext, RestoreContext, SwapBuffers],
     Checked("the commands, below") => [WebGLCommand],
     Refused("34") => [WebXRCommand, FinishedRenderingToContext, ClearPainterResources, Exit],
 }
@@ -427,7 +427,7 @@ fn every_row_that_the_inventory_names_is_open_in_the_design() {
 #[test]
 fn the_open_rows_about_other_sites_stand_at_a_message() {
     let named = rows_named();
-    for row in ["F20", "F25", "F27", "F28", "F30", "F49"] {
+    for row in ["F20", "F27", "F28", "F30"] {
         assert!(
             named.iter().any(|(_, other)| *other == row),
             "no message of the inventory names {row}"

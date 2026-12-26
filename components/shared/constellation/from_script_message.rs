@@ -1027,6 +1027,9 @@ pub enum ScriptToConstellationMessage {
     /// the sender, if that page is still away, so that it is loaded again when it is shown, with
     /// the frames of other sites in it.
     DiscardLeftPage,
+    /// The sender's page, at the top of its web view, is left while scrolled to this place: a
+    /// page that history loads in its stead is put there again.
+    LeftScrolledAt(f32, f32),
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,
     /// The sender's page is about to be left, and has frames: fire `beforeunload` in those of

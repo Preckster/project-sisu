@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "fd6d67fed95147c43f068efdad531c2079aeed32", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "fd6d67fed95147c43f068efdad531c2079aeed32", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "5e356e171533fc80a45911f50d0f8f471bcef5d6", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "5e356e171533fc80a45911f50d0f8f471bcef5d6", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -217,7 +217,7 @@ pkcs8 = "0.11"
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 # The content blocker (issue #248): the one crate that reads the lists file and answers whether a
 # request is stopped. The matching library is reached only through it.
-preck-blocker = { version = "=0.1.0", path = "preck/blocker" }
+preck-blocker = { version = "=0.1.0", path = "preck/blocker", default-features = false }
 # The JavaScript engine seam (its library is named `js`, so the files say `use js::...`), without its default
 # feature: every crate that uses it chooses the engine by features of its own (`spidermonkey` and `boa`) and
 # hands the choice on. There is no entry that turns SpiderMonkey on by itself, because a crate that took one

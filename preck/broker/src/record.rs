@@ -102,6 +102,10 @@ const MOST_REFUSALS_KEPT: usize = 200;
 /// process, and fetched at once, and the name is then used up; the oldest is forgotten first.
 const MOST_NAMED_PAGES: usize = 1024;
 
+/// How many origins a record keeps of each kind of referrer that is not of the process's own
+/// sites (check 67); the oldest is forgotten first, and a request then goes without a referrer.
+const MOST_REFERRER_ORIGINS: usize = 256;
+
 /// How many bodies a record keeps that it was sent for iframes and has not sent back. Each holds a
 /// stream, and so a descriptor of the first process. An honest page sends a body back at once.
 const MOST_CARRIED_BODIES: usize = 64;
@@ -745,6 +749,15 @@ fn keep_newest<T>(list: &mut VecDeque<T>, most: usize, new: T) -> bool {
     full
 }
 
+/// Keep the origin of `url` once, forgetting the oldest if there are too many (check 67).
+fn keep_origin(list: &mut VecDeque<ImmutableOrigin>, url: &ServoUrl) {
+    let origin = url.origin();
+    // An opaque origin is equal to no other, and would only push out the others.
+    if matches!(origin, ImmutableOrigin::Tuple(..)) && !list.contains(&origin) {
+        keep_newest(list, MOST_REFERRER_ORIGINS, origin);
+    }
+}
+
 /// An address as navigations are compared: without its fragment, which the network does not
 /// fetch and which a redirect may carry over from the address that led to it.
 pub fn navigation_key(url: &ServoUrl) -> String {
@@ -889,6 +902,12 @@ struct Held {
     navigation_bodies: VecDeque<NavigationBody>,
     /// The bodies that the process was sent for its iframes and has not sent back yet.
     carried_bodies: VecDeque<CarriedBody>,
+    /// The origins of the referrers of the loads that the constellation sent to this process:
+    /// they are of the page that made the load, which may run in another one (check 67).
+    referrers_of_loads: VecDeque<ImmutableOrigin>,
+    /// The origins of the scripts that the network answered this process with: a module that
+    /// such a script imports is asked for with the script as its referrer (check 67).
+    origins_of_scripts: VecDeque<ImmutableOrigin>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
@@ -1427,6 +1446,7 @@ impl ProcessRecord {
     /// What a page that is put into the process brings with its load: whether the person made it
     /// (check 8), the initiator and who wrote the body.
     fn note_initiator_and_body(&self, pipeline: PipelineId, load: &LoadData) {
+        self.note_referrer_of_load(load);
         {
             let mut held = self.held();
             held.user_navigations.retain(|page| *page != pipeline);
@@ -1479,6 +1499,7 @@ impl ProcessRecord {
         context: BrowsingContextId,
         load: &LoadData,
     ) -> bool {
+        self.note_referrer_of_load(load);
         let Some(body) = &load.data else {
             return true;
         };
@@ -2191,20 +2212,23 @@ impl ProcessRecord {
         }
     }
 
+    /// Whether the constellation gave `namespace` to the process or to a thread of it: what runs
+    /// in that namespace ends with the process. A service worker whose page the process runs is
+    /// not of it, though the process may name its numbers.
+    pub fn was_given_namespace(&self, namespace: PipelineNamespaceId) -> bool {
+        let held = self.held();
+        held.own_namespace == Some(namespace.0) || held.given_namespaces.contains(&namespace.0)
+    }
+
     /// Whether the numbers of `namespace` are the process's to name as its own (check 64): the
     /// constellation gave the namespace to it, or to a thread of a service worker's manager that
     /// speaks through it. A service worker sends through the channel of the process whose page
     /// registered it, and its numbers are of a namespace that its manager's process asked for.
     pub fn may_name_as_its_own(&self, namespace: PipelineNamespaceId) -> bool {
-        let has_registered = {
-            let held = self.held();
-            if held.own_namespace == Some(namespace.0) ||
-                held.given_namespaces.contains(&namespace.0)
-            {
-                return true;
-            }
-            !held.service_worker_registrations.is_empty()
-        };
+        if self.was_given_namespace(namespace) {
+            return true;
+        }
+        let has_registered = !self.held().service_worker_registrations.is_empty();
         has_registered &&
             SERVICE_WORKER_NAMESPACES
                 .origin_of(namespace.0)
@@ -3085,6 +3109,41 @@ impl ProcessRecord {
     /// Whether this process holds a page whose address is `file:`.
     pub fn holds_file_page(&self) -> bool {
         self.held().file_page
+    }
+
+    /// **Check 67, a referrer that the process may give of its own** (issue #1601): the address
+    /// of a page of a site that it holds, or of a `file:` page if it holds one. The network sends
+    /// nothing for an `about:` or `data:` address.
+    pub(crate) fn may_give_as_referrer(&self, referrer: &ServoUrl) -> bool {
+        match referrer.scheme() {
+            "http" | "https" | "ws" | "wss" | "blob" => {
+                self.holds_site_of_origin(&referrer.origin())
+            },
+            "file" => self.holds_file_page(),
+            "about" | "data" => true,
+            _ => false,
+        }
+    }
+
+    fn note_referrer_of_load(&self, load: &LoadData) {
+        if let Some(url) = load.referrer.to_url() {
+            keep_origin(&mut self.held().referrers_of_loads, url);
+        }
+    }
+
+    /// Whether the constellation sent this process a load with a referrer of this origin.
+    pub(crate) fn was_sent_referrer(&self, referrer: &ServoUrl) -> bool {
+        self.held().referrers_of_loads.contains(&referrer.origin())
+    }
+
+    /// The network answered a request of this process for a script at `url`.
+    pub(crate) fn script_answered(&self, url: &ServoUrl) {
+        keep_origin(&mut self.held().origins_of_scripts, url);
+    }
+
+    /// Whether the network answered this process with a script of this origin.
+    pub(crate) fn was_answered_script_of(&self, referrer: &ServoUrl) -> bool {
+        self.held().origins_of_scripts.contains(&referrer.origin())
     }
 
     /// Whether a request for something at `url` may name it: an address with a site is the
@@ -4325,6 +4384,23 @@ mod tests {
             held.note_refusal_at(start + step * number);
         }
         assert!(!held.broke_the_rules);
+    }
+
+    #[test]
+    fn a_service_workers_namespace_is_not_given_to_the_process_of_its_page() {
+        let page = ProcessRecord::quiet("page");
+        let manager = ProcessRecord::quiet("manager");
+        let own = url("https://own.example/");
+        page.hold_origin(&own.origin());
+        page.note_service_worker_registration(pipeline(1), TEST_WEBVIEW_ID);
+        // A number that no other test uses: the namespaces of service workers are global.
+        let namespace = PipelineNamespaceId(0x7f00_1760);
+        manager.serves_service_workers_of(&own.origin());
+        manager.note_namespace(namespace);
+
+        assert!(page.may_name_as_its_own(namespace));
+        assert!(!page.was_given_namespace(namespace));
+        assert!(manager.was_given_namespace(namespace));
     }
 
     #[test]

@@ -8,13 +8,25 @@
 //! PV5): closing it, the question before that while a file is downloading
 //! ([`crate::close_question`]), and what goes with the last one.
 
+use iced::advanced::clipboard::Kind;
 use iced::widget::{column, opaque};
 
 use super::*;
 use crate::close_question::{self, Pressed, Stop};
+use crate::private_clipboard;
 use crate::strings::downloads as words;
 
 impl App {
+    /// Puts `text` on the clipboard for a Copy button of the window, marked in a private one.
+    pub(super) fn copy(&self, text: String) -> Task<Message> {
+        if self.kind.is_private() {
+            private_clipboard::write(Kind::Standard, text);
+            Task::none()
+        } else {
+            iced::clipboard::write(text)
+        }
+    }
+
     /// Closes the window, unless it is the last private one and a file is still downloading:
     /// then the person is asked first (rule PV5).
     pub(super) fn request_close(&mut self) -> Task<Message> {
@@ -75,10 +87,11 @@ impl App {
     }
 
     /// The last private window is closed: what private windows kept is forgotten (rule PV4). The
-    /// engine ends its private session when the last private page goes.
+    /// engine ends its private session when the last private page goes. The choices for blocking
+    /// are not forgotten here: the pages are still to go, and what they send is judged by them
+    /// (see `Program::private_time_is_up` and `Program::open_window`).
     pub(super) fn forget_private_session(&mut self) {
         self.downloads.borrow_mut().end_private();
-        self.site.forget_private();
         self.program.zoom.forget_private();
         self.program.answers.forget_private();
         if let Some(engine) = &self.engine {

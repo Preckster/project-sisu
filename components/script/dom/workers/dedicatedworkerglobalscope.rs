@@ -71,7 +71,7 @@ use crate::dom::types::DebuggerGlobalScope;
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::worker::{TrustedWorkerAddress, Worker};
 use crate::dom::workerglobalscope::{
-    ScriptFetchContext, WorkerDevtoolsControlMsg, WorkerGlobalScope,
+    ClearJsRuntimeOnDrop, ScriptFetchContext, WorkerDevtoolsControlMsg, WorkerGlobalScope,
 };
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
@@ -119,6 +119,10 @@ pub(crate) enum DedicatedWorkerControlMsg {
     AnimationFrameProviderUnsupported,
     SetNetworkOnlineState(bool),
     ServiceWorkerUpdateFound(ServiceWorkerRegistrationId),
+    /// These WebGL contexts, if they are of this worker or of one that it started, have lost
+    /// their graphics device.
+    #[cfg(feature = "webgl")]
+    LoseWebGLContexts(Vec<u64>),
 }
 
 #[derive(MallocSizeOf)]
@@ -591,6 +595,9 @@ impl DedicatedWorkerGlobalScope {
                     cx,
                     image_codec,
                 );
+                let worker_global_scope =
+                    dedicated_worker_global_scope.upcast::<WorkerGlobalScope>();
+                let _clear_js_runtime = ClearJsRuntimeOnDrop(worker_global_scope);
 
                 #[cfg(feature = "devtools")]
                 if devtools_enabled && let Some(debugger_global) = &debugger_global {
@@ -601,8 +608,6 @@ impl DedicatedWorkerGlobalScope {
                         Some(worker_id),
                     );
                 }
-                let worker_global_scope =
-                    dedicated_worker_global_scope.upcast::<WorkerGlobalScope>();
                 if let Some(control) = shared_worker_control {
                     // <https://html.spec.whatwg.org/multipage/#active-needed-worker>
                     // Step 2.2. If owner is a WorkerGlobalScope that is actively needed, then return true.
@@ -666,11 +671,6 @@ impl DedicatedWorkerGlobalScope {
                         CommonScriptMsg::CollectReports,
                     );
                 }
-
-                // Drop worker rAF state before destroying the JS runtime.
-                dedicated_worker_global_scope.clear_animation_frame_callbacks_and_unregister();
-                global_scope.tear_down();
-                worker_global_scope.clear_js_runtime();
             })
             .expect("Thread spawning failed")
     }
@@ -1021,6 +1021,10 @@ impl DedicatedWorkerGlobalScope {
             )) => {
                 self.upcast::<GlobalScope>()
                     .fire_update_found(cx, registration_id);
+            },
+            #[cfg(feature = "webgl")]
+            MixedMessage::Control(DedicatedWorkerControlMsg::LoseWebGLContexts(ids)) => {
+                self.upcast::<GlobalScope>().lose_webgl_contexts(&ids);
             },
             MixedMessage::AnimationFrameTick(_) => {
                 // Step 6.1.2. Run the animation frame callbacks for that

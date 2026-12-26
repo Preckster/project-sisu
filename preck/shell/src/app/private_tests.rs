@@ -13,6 +13,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command as Process;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -136,7 +137,7 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
     assert!(!ordinary.settings_facts().private);
 
     // "New window" from a private window opens an ordinary one (rule WN1).
-    let (new, _) = private.another();
+    let (new, _) = private.another(WindowKind::Ordinary);
     assert_eq!(new.kind, WindowKind::Ordinary);
     drop(new);
 
@@ -196,10 +197,54 @@ fn a_private_window_has_no_part_in_the_tabs_of_last_time() {
     assert_eq!(written(), [[PAGE]]);
 
     // A new ordinary window that shows a page takes the place of the one that was closed.
-    let (mut next, _) = private.another();
+    let (mut next, _) = private.another(WindowKind::Ordinary);
     show(&mut next, "https://example.net/next");
     next.remember_tabs();
     assert_eq!(written(), [["https://example.net/next"]]);
+}
+
+/// What a private window chose for blocking still judges what its pages send as the last
+/// private window goes and after it, and a new private window starts without it (rule PV4).
+#[test]
+fn the_choices_for_blocking_stay_for_late_requests_until_a_new_private_window() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let options = Options {
+        profile: Some(folder.path().to_owned()),
+        ..Options::default()
+    };
+    let (mut ordinary, _) = App::without_engine(options, system());
+    ordinary.site.set_blocker(SwitchBlocker::On);
+    let private_window = |ordinary: &App| {
+        App::window_as(
+            ordinary.program.clone(),
+            Options::default(),
+            system(),
+            WindowKind::Private,
+        )
+    };
+    // What the blocker of private pages asks.
+    let asked = ordinary.site.shared();
+
+    // Off in ordinary windows, and turned on again in a private one.
+    let _ = ordinary.site.turn(PAGE);
+    let mut private = private_window(&ordinary);
+    assert!(asked.is_off_for_private(PAGE));
+    let _ = private.site.turn(PAGE);
+    assert!(!asked.is_off_for_private(PAGE));
+
+    // A second private window joins the session; it does not start one.
+    let second = private_window(&ordinary);
+    assert!(!asked.is_off_for_private(PAGE));
+    drop(private);
+    drop(second);
+    assert!(!asked.is_off_for_private(PAGE), "for late requests");
+    assert!(asked.is_off_for(PAGE));
+
+    let _next = private_window(&ordinary);
+    assert!(
+        asked.is_off_for_private(PAGE),
+        "a new session has no choices"
+    );
 }
 
 // ---------- with the engine ----------
@@ -254,6 +299,9 @@ async function read() {
 }
 "#;
 
+/// Set when the server is to answer the requests for `/held`.
+static RELEASED: AtomicBool = AtomicBool::new(false);
+
 fn page(path: &str) -> String {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let body = if path.ends_with("/sign-in") {
@@ -269,6 +317,14 @@ fn page(path: &str) -> String {
         "<script>write('private')</script>"
     } else if path.ends_with("/read") {
         "<script>read()</script>"
+    } else if path.ends_with("/leave") {
+        // Sends a request that goes on when its tab is closed (`keepalive`).
+        "<script>fetch('held',{keepalive:true}).catch(()=>{});document.title='sent'</script>"
+    } else if path.ends_with("/copy") {
+        // A page copies only after a click on it.
+        "<style>body{height:100vh}</style><script>onclick=()=>navigator.clipboard\
+         .writeText('from a page').then(()=>document.title='copied',\
+         e=>document.title='refused '+e.name)</script>"
     } else {
         // A page with a script that the list stops.
         "<script src=\"/tracker.js\" onload=\"document.title='ran'\" \
@@ -331,6 +387,18 @@ fn answer(mut stream: TcpStream, asked: &Asked) {
         std::thread::sleep(Duration::from_secs(300));
         return;
     }
+    if path.ends_with("/held") {
+        // Held until the test says so, and then sent on to what the list stops.
+        while !RELEASED.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: tracker.js?late\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     if path.ends_with("/auth") && !signed_in {
         let _ = write!(
             stream,
@@ -385,6 +453,75 @@ fn open(app: &mut App, kind: WindowKind, url: &str, begins: &str) -> String {
     let title = |app: &App| app.tabs.active().page.title.clone().unwrap_or_default();
     wait_for(app, url, |app| title(app).starts_with(begins));
     title(app)
+}
+
+/// The formats by which Windows is told to keep a copy out of the clipboard's history and the
+/// cloud (rule PV2), and a clipboard manager to leave it alone: what each holds, or none where
+/// it is not there.
+#[cfg(target_os = "windows")]
+fn marks() -> [Option<Vec<u8>>; 3] {
+    [
+        "CanIncludeInClipboardHistory",
+        "CanUploadToCloudClipboard",
+        "ExcludeClipboardContentFromMonitorProcessing",
+    ]
+    .map(|name| {
+        let format = clipboard_win::register_format(name).expect("a format");
+        clipboard_win::is_format_avail(format.get()).then(|| {
+            clipboard_win::get_clipboard(clipboard_win::formats::RawData(format.get()))
+                .unwrap_or_default()
+        })
+    })
+}
+
+/// The text that is on the system's clipboard.
+#[cfg(target_os = "windows")]
+fn copied() -> String {
+    clipboard_win::get_clipboard_string().unwrap_or_default()
+}
+
+/// A page of a private window copies at a click, and a Copy button of the window copies: the
+/// text is there to paste, with the marks. One test uses the clipboard, which is the machine's.
+#[cfg(target_os = "windows")]
+fn copies_are_marked(app: &mut App, page: &str) {
+    let marked = |text: &str| {
+        assert_eq!(copied(), text);
+        let [history, cloud, monitors] = marks();
+        assert_eq!(history, Some(vec![0; 4]), "{text}");
+        assert_eq!(cloud, Some(vec![0; 4]), "{text}");
+        assert!(monitors.is_some(), "{text}");
+    };
+    clipboard_win::set_clipboard_string("before").expect("written");
+    assert_eq!(marks(), [None, None, None]);
+
+    open(app, WindowKind::Private, page, "sesame");
+    // The title is there before the page can be clicked, so it is clicked until it has copied.
+    let start = Instant::now();
+    while app.tabs.active().page.title.as_deref() != Some("copied") {
+        assert!(
+            start.elapsed() < STEP,
+            "the page did not copy; its title is {:?}",
+            app.tabs.active().page.title
+        );
+        for pressed in [true, false] {
+            let _ = app.update(Message::Page(PageEvent::Button {
+                button: iced::mouse::Button::Left,
+                pressed,
+                point: iced::Point::new(20.0, 20.0),
+            }));
+        }
+        for _ in 0..20 {
+            let _ = app.update(Message::Wake);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    wait_for(app, "the text", |_| copied() == "from a page");
+    marked("from a page");
+
+    let kind = std::mem::replace(&mut app.kind, WindowKind::Private);
+    let _ = app.copy("from a button".to_owned());
+    app.kind = kind;
+    marked("from a button");
 }
 
 fn times(asked: &Asked, end: &str) -> Vec<(String, String)> {
@@ -530,6 +667,23 @@ fn one_run() {
         "{requests:?}"
     );
 
+    // A request that arrives after its private tab is closed is judged with what private windows
+    // chose: blocking is off for the site there, and on in ordinary windows.
+    open(&mut app, WindowKind::Private, &private("leave"), "sent");
+    wait_for(&mut app, "the request to hold", |_| {
+        !times(&asked, "/held").is_empty()
+    });
+    let leaving = app
+        .tabs
+        .iter()
+        .position(|tab| tab.page.title.as_deref() == Some("sent"))
+        .expect("the tab");
+    let _ = app.close_tab(leaving);
+    RELEASED.store(true, Ordering::SeqCst);
+    wait_for(&mut app, "the late request", |_| {
+        !times(&asked, "/tracker.js?late").is_empty()
+    });
+
     // Sign-ins to a site: what one kind signed in with is not the other's, both ways. A page
     // that names nobody is refused.
     for (from, to, user) in [
@@ -546,6 +700,11 @@ fn one_run() {
         let found = open(&mut app, to, &ordinary(&format!("ask?{user}")), "auth ");
         assert_eq!(found, "auth 401", "{user}, asked from the other kind");
     }
+
+    // What is copied in a private window is marked, by a page or by a button of the window.
+    // Without a display there is no clipboard on Linux, so this is asked on Windows.
+    #[cfg(target_os = "windows")]
+    copies_are_marked(&mut app, &private("copy"));
 
     // Zoom set in a private window is not written.
     open(&mut app, WindowKind::Private, &private("read"), "read ");
@@ -630,7 +789,13 @@ fn one_run() {
     assert_eq!(app.close_question, Some(Stop::Cancel));
     let _ = app.update(key(Key::Enter));
     let manager = app.downloads.clone();
+    // A private tab is closed, then its window: no address of a private page is left.
+    let engine = app.engine.as_ref().expect("an engine");
+    let closed = engine.closed_pages();
+    let _ = app.close_tab(0);
+    assert!(closed.borrow().private_tabs() > 0);
     drop(app);
+    assert_eq!(closed.borrow().private_tabs(), 0);
 
     // Gone with the window: the rows, the `.part` file, and every word of what it visited.
     assert!(manager.borrow().list_of(WindowKind::Private).is_empty());

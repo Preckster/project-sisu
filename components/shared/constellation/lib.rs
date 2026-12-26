@@ -9,6 +9,7 @@
 //! on other parts of Servo.
 
 mod from_script_message;
+mod port_completions;
 mod sharedworker;
 mod structured_data;
 
@@ -28,6 +29,7 @@ pub use from_script_message::*;
 use malloc_size_of_derive::MallocSizeOf;
 use paint_api::PinchZoomInfos;
 use paint_api::display_list::PaintTimingInfo;
+pub use port_completions::*;
 use profile_traits::mem::MemoryReportResult;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,9 @@ pub enum EmbedderToConstellationMessage {
     SetScrollStates(PipelineId, ScrollStateUpdate),
     /// Notify the constellation that a particular paint metric event has happened for the given pipeline.
     PaintMetric(PipelineId, PaintMetricEvent),
+    /// These WebGL contexts, each with the `WebView` of its page, have lost their graphics
+    /// device.
+    WebGLContextsLost(Vec<(WebViewId, u64)>),
     /// Evaluate a JavaScript string in the context of a `WebView`. When execution is complete or an
     /// error is encountered, a correpsonding message will be sent to the embedding layer.
     EvaluateJavaScript(WebViewId, JavaScriptEvaluationId, String),
@@ -286,6 +291,9 @@ pub enum MessagePortMsg {
     /// whose transfer was pending because it had been requested
     /// while a previous failed transfer was being rolled-back.
     CompletePendingTransfer(MessagePortId, PortTransferInfo),
+    /// The global's request to complete the transfer of this port gets no completion: the port
+    /// was sent on before there was anything to send.
+    CompletionDropped(MessagePortId),
     /// <https://html.spec.whatwg.org/multipage/#disentangle>
     CompleteDisentanglement(MessagePortId),
     /// Handle a new port-message-task.

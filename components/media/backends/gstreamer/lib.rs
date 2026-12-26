@@ -18,6 +18,7 @@ mod render;
 mod sound;
 mod source;
 mod track_choice;
+mod webm_index;
 pub mod webrtc;
 
 use std::collections::HashMap;

@@ -64,7 +64,6 @@ use js::jsapi::GCReason;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::JSContext as UnsafeJSContext;
 use js::jsval::UndefinedValue;
-use js::rust::ParentRuntime;
 use js::rust::wrappers2::JS_GC;
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{JS_AddInterruptCallback, SetWindowProxyClass};
@@ -137,7 +136,7 @@ use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
 use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::RTCPeerConnectionMethods;
-use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
@@ -190,8 +189,8 @@ use crate::navigation::{InProgressLoad, NavigationListener, set_up_redirected_re
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
-    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ScriptThreadEventCategory, ThreadSafeJSContext,
-    get_reports,
+    IntroductionType, ParentOfWorker, Runtime, SCRIPT_STACK_SIZE, ScriptThreadEventCategory,
+    ThreadSafeJSContext, get_reports,
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
@@ -670,7 +669,7 @@ impl ScriptThread {
         shared_state
     }
 
-    pub(crate) fn runtime_handle() -> ParentRuntime {
+    pub(crate) fn runtime_handle() -> ParentOfWorker {
         with_optional_script_thread(|script_thread| {
             script_thread.unwrap().js_runtime.prepare_for_new_child()
         })
@@ -2305,6 +2304,9 @@ impl ScriptThread {
                 history_handling,
                 frame_request,
             ),
+            ScriptThreadMessage::RestoreScrollPosition(pipeline_id, x, y) => {
+                self.handle_restore_scroll_position(cx, pipeline_id, x, y)
+            },
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
             },
@@ -2472,6 +2474,17 @@ impl ScriptThread {
             msg @ ScriptThreadMessage::ExitScriptThread => {
                 panic!("should have handled {:?} already", msg)
             },
+            #[cfg(feature = "webgl")]
+            ScriptThreadMessage::LoseWebGLContexts(ids) => {
+                for (_, document) in self.documents.borrow().iter() {
+                    document
+                        .window()
+                        .upcast::<GlobalScope>()
+                        .lose_webgl_contexts(&ids);
+                }
+            },
+            #[cfg(not(feature = "webgl"))]
+            ScriptThreadMessage::LoseWebGLContexts(..) => {},
             ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
                 self.handle_set_scroll_states(pipeline_id, scroll_states)
             },
@@ -3665,7 +3678,38 @@ impl ScriptThread {
     fn handle_unload_document(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
+            // Before the page's own handlers, which may scroll it.
+            let window = document.window();
+            if window.is_top_level() {
+                let offset = window.scroll_offset(cx);
+                // Also at the top: that replaces the place of an earlier leaving.
+                let _ = self.senders.pipeline_to_constellation_sender.send((
+                    window.webview_id(),
+                    pipeline_id,
+                    ScriptToConstellationMessage::LeftScrolledAt(offset.x, offset.y),
+                ));
+            }
             document.unload(cx, true);
+        }
+    }
+
+    fn handle_restore_scroll_position(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        x: f32,
+        y: f32,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            // A page that has been scrolled meanwhile stays where it is. Where the fragment of
+            // its address took it by itself does not count.
+            let offset = window.scroll_offset(cx);
+            if (offset.x == 0. && offset.y == 0.) ||
+                window.Document().scrolled_by_fragment() == Some((offset.x, offset.y))
+            {
+                window.scroll(cx, x, y, ScrollBehavior::Instant);
+            }
         }
     }
 

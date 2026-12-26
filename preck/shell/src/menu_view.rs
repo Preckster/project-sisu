@@ -37,6 +37,7 @@ fn entry_icon(entry: Entry) -> Option<Icon> {
     match entry {
         Entry::NewTab => Some(Icon::NewTab),
         Entry::NewWindow => Some(Icon::NewWindow),
+        Entry::NewPrivateWindow => Some(Icon::Private),
         Entry::Bookmarks => Some(Icon::Bookmarks),
         Entry::History => Some(Icon::History),
         Entry::Downloads => Some(Icon::Downloads),
@@ -44,7 +45,7 @@ fn entry_icon(entry: Entry) -> Option<Icon> {
         Entry::Find => Some(Icon::Find),
         Entry::Settings => Some(Icon::Settings),
         Entry::About => Some(Icon::About),
-        Entry::NewPrivateWindow | Entry::Print => None,
+        Entry::Print => None,
     }
 }
 
@@ -372,6 +373,7 @@ mod tests {
             let name = match entry {
                 Entry::NewTab => Some("plus"),
                 Entry::NewWindow => Some("app-window"),
+                Entry::NewPrivateWindow => Some("eye-off"),
                 Entry::Bookmarks => Some("bookmark"),
                 Entry::History => Some("rotate-ccw-clock"),
                 Entry::Downloads => Some("download"),
@@ -379,7 +381,7 @@ mod tests {
                 Entry::Find => Some("search"),
                 Entry::Settings => Some("settings"),
                 Entry::About => Some("info"),
-                Entry::NewPrivateWindow | Entry::Print => None,
+                Entry::Print => None,
             };
             assert_eq!(entry_icon(entry).map(Icon::name), name, "{entry:?}");
         }

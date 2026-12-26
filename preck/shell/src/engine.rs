@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
 use dpi::PhysicalSize;
 use euclid::Scale;
+use iced::advanced::clipboard::Kind as ClipboardKind;
 use preck_blocker::hook::Hook;
 pub use servo::PrivateSession;
 use servo::{
@@ -63,7 +64,7 @@ use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 use crate::window_kind::WindowKind;
-use crate::{keep_awake, limit};
+use crate::{keep_awake, limit, private_clipboard};
 
 mod clear;
 mod find;
@@ -181,6 +182,9 @@ impl RefreshDriver for Paced {
 /// What the engine's delegate learns, shared with the [`Engine`].
 #[derive(Default)]
 struct Shared {
+    /// Whether the page is a private one: what it copies is kept out of the clipboard's
+    /// history.
+    private: bool,
     /// The password that the person typed, and the proxy and user that asked for it, until the
     /// engine asks for that one. It is the window's: every tab holds the same one.
     proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
@@ -381,7 +385,8 @@ const CLIPBOARD_REFUSED: &str = "The window did not allow the page to read the c
 /// The clipboard, for a window that decides for pages (issue #334). The person's own paste is
 /// answered at once, from the system's clipboard; a page's read is put in the queue that the
 /// window takes (`Engine::take_permission_asks`) with the document that reads, and is answered
-/// when the window has decided. Writing and clearing are the system's.
+/// when the window has decided. Writing and clearing are the system's; a private page's text is
+/// written with the marks of [`private_clipboard`].
 struct ClipboardGate(Rc<Shared>);
 
 impl ClipboardDelegate for ClipboardGate {
@@ -419,7 +424,11 @@ impl ClipboardDelegate for ClipboardGate {
     }
 
     fn set_text(&self, webview: WebView, new_contents: String) {
-        DefaultClipboardDelegate.set_text(webview, new_contents);
+        if self.0.private {
+            private_clipboard::write(ClipboardKind::Standard, new_contents);
+        } else {
+            DefaultClipboardDelegate.set_text(webview, new_contents);
+        }
     }
 }
 
@@ -489,29 +498,36 @@ struct Delegate(Rc<Shared>, Option<Hook>);
 /// beacon, a report or a request of a shared worker on the way. The blocker is asked about them
 /// too (issue #787). There is no page on screen for which a stop would be counted. The page of
 /// the closed tab is remembered for them (`crate::closed_tabs`): a frame of another site does
-/// not know it.
-struct NoTab(
-    Option<Hook>,
-    Rc<RefCell<ClosedTabs<WebViewId>>>,
+/// not know it. Those of a private tab are asked about with what was chosen in private windows.
+struct NoTab {
+    blocker: Option<Hook>,
+    private_blocker: Option<Hook>,
+    closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
     /// Set when the engine says that it draws no more.
-    Rc<Cell<bool>>,
+    drawing_stopped: Rc<Cell<bool>>,
     /// Set when the engine says that the processor draws the pages from now on.
-    Rc<Cell<bool>>,
-);
+    pages_on_processor: Rc<Cell<bool>>,
+}
 
 impl ServoDelegate for NoTab {
     fn notify_error(&self, error: ServoError) {
         match error {
-            ServoError::DrawingStopped => self.2.set(true),
-            ServoError::PagesDrawnByProcessor => self.3.set(true),
+            ServoError::DrawingStopped => self.drawing_stopped.set(true),
+            ServoError::PagesDrawnByProcessor => self.pages_on_processor.set(true),
             _ => {},
         }
     }
 
     fn load_web_resource(&self, load: WebResourceLoad) {
-        if let Some(hook) = &self.0 {
-            let tab = load.request().webview_id.and_then(|id| {
-                self.1
+        let id = load.request().webview_id;
+        let hook = if id.is_some_and(|id| self.closed.borrow().was_private(&id)) {
+            &self.private_blocker
+        } else {
+            &self.blocker
+        };
+        if let Some(hook) = hook {
+            let tab = id.and_then(|id| {
+                self.closed
                     .borrow_mut()
                     .page_of(&id, Instant::now())
                     .map(str::to_owned)
@@ -1635,12 +1651,13 @@ impl Engine {
         let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
         let drawing_stopped: Rc<Cell<bool>> = Rc::default();
         let pages_on_processor: Rc<Cell<bool>> = Rc::default();
-        servo.set_delegate(Rc::new(NoTab(
-            blocker.clone(),
-            closed.clone(),
-            drawing_stopped.clone(),
-            pages_on_processor.clone(),
-        )));
+        servo.set_delegate(Rc::new(NoTab {
+            blocker: blocker.clone(),
+            private_blocker: private_blocker.clone(),
+            closed: closed.clone(),
+            drawing_stopped: drawing_stopped.clone(),
+            pages_on_processor: pages_on_processor.clone(),
+        }));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [
@@ -1735,11 +1752,14 @@ impl Engine {
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
+        kind: WindowKind,
     ) -> Result<Engine, EngineError> {
         let clock = Clock::default();
         let driver = Rc::new(Paced(clock.clone()));
         let context = page_context(size, driver)?;
-        let engine = Engine::over(self.core.clone(), context, clock, scale, self.zoom.get());
+        let mut engine = Engine::over(self.core.clone(), context, clock, scale, self.zoom.get());
+        // Before the first page: it is of its window's kind from its first request.
+        engine.kind = kind;
         Ok(engine.with_first_page(url))
     }
 
@@ -1762,6 +1782,7 @@ impl Engine {
     fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
         let shared = Rc::new(Shared {
             proxy_password: self.proxy_password.clone(),
+            private: self.kind.is_private(),
             ..Shared::default()
         });
         shared.requested.borrow_mut().push(url.to_string());
@@ -1802,6 +1823,12 @@ impl Engine {
             shared,
             private: self.kind.is_private(),
         }
+    }
+
+    /// What is kept of closed pages, which outlives the window.
+    #[cfg(test)]
+    pub(crate) fn closed_pages(&self) -> Rc<RefCell<ClosedTabs<WebViewId>>> {
+        self.closed.clone()
     }
 
     /// The last private window is going: what closed private pages left is
@@ -1878,6 +1905,9 @@ impl Engine {
     /// Keeps what the blocker needs of a page that is going: what it sent may still be on the
     /// way.
     fn remember_closed(&self, view: &View) {
+        if view.private {
+            self.closed.borrow_mut().closed_private(view.webview.id());
+        }
         if let Some(url) = view.webview.url() {
             self.closed.borrow_mut().remember(
                 view.webview.id(),
