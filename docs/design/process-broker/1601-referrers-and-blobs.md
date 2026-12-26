@@ -24,7 +24,7 @@ A load that a content process sends (`LoadUrl`, a load in an iframe, a new windo
 **What this does not close.**
 
 - A process may name an origin whose script it can load itself, for the import of a module only: a `GET` in mode `cors`, whose answer it reads only if the server allows its true origin.
-- A process that was sent a load from another site's page may name that page's origin on a navigation of its own.
+- A process that was sent a load from another site's page may name that page's origin on a navigation of its own, and may pass it on in a load of its own.
 - A paint worklet's imports are not covered, and lose a referrer of another site. Worklets are off by preference.
 - Origins are compared, not addresses: a process may name another path of an origin that passes.
 - A record keeps 256 origins of each of the two kinds. Beyond that the oldest is forgotten, and a request goes without a referrer.
@@ -33,6 +33,7 @@ A load that a content process sends (`LoadUrl`, a load in an iframe, a new windo
 | --- | --- |
 | A request's referrer is left as written | `check_67_a_request_keeps_a_referrer_of_its_own_and_no_other` |
 | A navigation may not name a sent referrer; the constellation's loads are not noted | `check_67_a_navigation_keeps_the_referrer_that_the_constellation_sent` |
+| A redirect is not held to the rule; the load of a page that is put in to follow a redirect is not noted | `check_67_a_redirect_keeps_the_referrer_that_the_constellation_sent_and_no_other` |
 | Answered scripts are not noted; the import of a module is not narrowed | `check_67_a_module_that_a_script_of_another_site_imports_keeps_it_as_referrer` |
 | The referrer of a load is left as written | `check_67_a_load_takes_its_referrer_along_only_if_the_sender_may_give_it` |
 | The referrer of a middle-clicked link is left as written | `check_67_a_link_for_a_new_tab_takes_its_referrer_along_only_if_the_sender_may_give_it` |

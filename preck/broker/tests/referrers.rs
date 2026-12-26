@@ -13,11 +13,13 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use embedder_traits::{EmbedderMsg, LinkLoad};
-use http::Method;
+use http::header::LOCATION;
+use http::{HeaderMap, HeaderValue, Method};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     Destination, RedirectMode, Referrer, RequestBuilder, RequestId, RequestMode,
 };
+use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg, Metadata};
 use preck_broker::{ProcessRecord, UserInput, constellation, embedder, resource};
 use servo_base::generic_channel::GenericCallback;
@@ -84,7 +86,14 @@ fn goes_with(record: &Arc<ProcessRecord>, mut builder: RequestBuilder) -> Option
     if builder.mode == RequestMode::Navigate {
         record.name_page(TEST_PIPELINE_ID, &url(OWN));
     }
-    let message = CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback().0));
+    passed_on_with(
+        record,
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback().0)),
+    )
+}
+
+/// The referrer that the network is given with `message`: `None` for "no referrer".
+fn passed_on_with(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<String> {
     let Some(passed) = resource::rule(record, message) else {
         let reasons: Vec<_> = record
             .refusals()
@@ -94,9 +103,26 @@ fn goes_with(record: &Arc<ProcessRecord>, mut builder: RequestBuilder) -> Option
         panic!("refused: {reasons:?}");
     };
     match passed {
-        CoreResourceMsg::Fetch(builder, _) => builder.referrer.to_url().map(ServoUrl::to_string),
-        _ => panic!("a Fetch"),
+        CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => {
+            builder.referrer.to_url().map(ServoUrl::to_string)
+        },
+        _ => panic!("a Fetch or a FetchRedirect"),
     }
+}
+
+/// The process follows the redirect from `from` to `OWN` that a navigation was answered with,
+/// and names `referrer`.
+fn redirect(from: &str, referrer: &str) -> CoreResourceMsg {
+    let mut builder = request(RequestMode::Navigate, Destination::Document, referrer);
+    builder.url = UrlWithBlobClaim::for_url(url(from)).expect("not a blob address");
+    let answer = ResponseInit {
+        url: url(from),
+        headers: HeaderMap::from_iter([(LOCATION, HeaderValue::from_static(OWN))]),
+        status_code: 302,
+        referrer: None,
+        location_url: Some(Ok(url(OWN))),
+    };
+    CoreResourceMsg::FetchRedirect(builder, answer, callback().0)
 }
 
 /// The network answers the request of the process for a script at `address`.
@@ -189,6 +215,28 @@ fn check_67_a_navigation_keeps_the_referrer_that_the_constellation_sent() {
             assert_eq!(goes_with(&record, request(mode, destination, OTHER)), None);
         }
     }
+}
+
+#[test]
+fn check_67_a_redirect_keeps_the_referrer_that_the_constellation_sent_and_no_other() {
+    // A redirect to another site: the constellation puts the page into this process with its
+    // load, to follow it.
+    let record = process();
+    let from = "http://www.third.example/redirect.html";
+    record.name_redirect(TEST_PIPELINE_ID, &load_with(OTHER), &url(from), &url(OWN));
+    assert_eq!(
+        passed_on_with(&record, redirect(from, OTHER)).as_deref(),
+        Some(OTHER)
+    );
+    assert_eq!(record.refused(), 0);
+
+    // A redirect within the site, which the process follows with a referrer of a third one.
+    let record = process();
+    let from = "http://www.own.example/redirect.html";
+    record.hold_answer(TEST_PIPELINE_ID, &url(from), Some(&url(OWN)));
+    let third = "http://www.third.example/page.html";
+    assert_eq!(passed_on_with(&record, redirect(from, third)), None);
+    assert_eq!(record.refused(), 0);
 }
 
 #[test]
