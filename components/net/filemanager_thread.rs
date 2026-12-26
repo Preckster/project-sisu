@@ -6,8 +6,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{self, AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 use bytes::{Bytes, BytesMut};
 use embedder_traits::{
@@ -29,7 +29,6 @@ use parking_lot::{Mutex, RwLock};
 use profile_traits::generic_callback::GenericCallback;
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_arc::Arc as ServoArc;
-use servo_base::generic_channel::GenericSender;
 use servo_url::ImmutableOrigin;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc::UnboundedSender as TokioSender;
@@ -43,6 +42,30 @@ use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::methods::{CancellationListener, Data};
 
 pub const FILE_CHUNK_SIZE: usize = 32768; // 32 KB
+
+/// Every store that was made, so that a test can ask whether a file is still in one.
+static STORES: Mutex<Vec<Weak<FileManagerStore>>> = Mutex::new(Vec::new());
+
+/// Whether a file manager of this process has an entry for the file `id`. For tests.
+pub fn has_entry_for_testing(id: &str) -> bool {
+    let Ok(id) = Uuid::parse_str(id) else {
+        panic!("{id} is not the number of a file");
+    };
+    STORES
+        .lock()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .any(|store| store.entries.read().contains_key(&id))
+}
+
+/// What one content process holds of one entry: what it has made and not let go of.
+struct Holding {
+    origin: ImmutableOrigin,
+    /// The references to the entry that the process has and has not given up.
+    refs: usize,
+    /// Whether the process made the entry's blob URL valid and has not revoked it.
+    url: bool,
+}
 
 /// FileManagerStore's entry
 struct FileStoreEntry {
@@ -106,9 +129,14 @@ impl FileManager {
         embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
         blob_token_communicator: Arc<Mutex<BlobTokenCommunicator>>,
     ) -> FileManager {
+        let store = Arc::new(FileManagerStore::new());
+        let mut stores = STORES.lock();
+        stores.retain(|store| store.strong_count() > 0);
+        stores.push(Arc::downgrade(&store));
+        drop(stores);
         FileManager {
             embedder_proxy,
-            store: Arc::new(FileManagerStore::new()),
+            store,
             blob_token_communicator,
         }
     }
@@ -173,14 +201,41 @@ impl FileManager {
 
     /// Message handler
     pub fn handle(&self, msg: FileManagerThreadMsg) {
+        self.handle_as(None, msg);
+    }
+
+    /// [`handle`](Self::handle) for a message of the content process that the first process
+    /// calls `process`: what the process makes is counted as its own, until
+    /// [`process_ended`](Self::process_ended). A process gives up only what it holds.
+    pub fn handle_for_process(&self, process: u64, msg: FileManagerThreadMsg) {
+        self.store.holdings.lock().entry(process).or_default();
+        self.handle_as(Some(process), msg);
+    }
+
+    /// The content process `process` has ended: its blob URLs are revoked and its references
+    /// given up. What another process holds, or has a token for, stays.
+    pub fn process_ended(&self, process: u64) {
+        self.store.release_process(process);
+    }
+
+    fn handle_as(&self, process: Option<u64>, msg: FileManagerThreadMsg) {
         match msg {
             FileManagerThreadMsg::SelectFiles(control_id, file_picker_request, response_sender) => {
                 let store = self.store.clone();
                 let embedder = self.embedder_proxy.clone();
                 spawn_task(async move {
-                    let embedder_control_msg = store
+                    let origin = file_picker_request.origin.clone();
+                    let mut embedder_control_msg = store
                         .select_files(control_id, file_picker_request, embedder)
                         .await;
+                    // The process may have ended while the person chose.
+                    if let Some(process) = process &&
+                        let EmbedderControlResponse::FilePicker(Some(files)) =
+                            &embedder_control_msg &&
+                        !store.note_selected(process, files, &origin)
+                    {
+                        embedder_control_msg = EmbedderControlResponse::FilePicker(None);
+                    }
                     // The callback is one that the process wrote into the message: it may have
                     // no receiver, and that does not end a task of the first process (check 36).
                     if let Err(error) = response_sender.send(embedder_control_msg) {
@@ -192,23 +247,50 @@ impl FileManager {
                 self.read_file(sender, id, rel_pos, origin);
             },
             FileManagerThreadMsg::PromoteMemory(id, blob_buf, set_valid, origin) => {
-                self.promote_memory(id, blob_buf, set_valid, origin);
+                self.promote_memory(id, blob_buf, set_valid, origin.clone());
+                if let Some(process) = process {
+                    self.store.note_made(process, id, &origin, set_valid);
+                }
             },
             FileManagerThreadMsg::AddSlicedURLEntry(id, rel_pos, type_string, sender, origin) => {
-                self.store
-                    .add_sliced_url_entry(id, rel_pos, type_string, sender, origin);
+                let result =
+                    self.store
+                        .add_sliced_url_entry(id, rel_pos, type_string, origin.clone());
+                if let Some(process) = process &&
+                    let Ok(new_id) = result
+                {
+                    self.store.note_made(process, new_id, &origin, true);
+                }
+                // We assume that the returned id will be held by BlobImpl::File
+                let _ = sender.send(result);
             },
             FileManagerThreadMsg::DecRef(id, origin, sender) => {
-                let _ = sender.send(self.store.dec_ref(&id, &origin));
+                let result = match process {
+                    Some(process) => self.store.dec_ref_of_process(process, &id, &origin),
+                    None => self.store.dec_ref(&id, &origin),
+                };
+                let _ = sender.send(result);
             },
             FileManagerThreadMsg::RevokeBlobURL(id, origin, sender) => {
-                let _ = sender.send(self.store.set_blob_url_validity(false, &id, &origin));
+                let result = self.store.set_blob_url_validity(false, &id, &origin);
+                if let Some(process) = process &&
+                    result.is_ok()
+                {
+                    self.store.note_revoked(process, &id);
+                }
+                let _ = sender.send(result);
             },
             FileManagerThreadMsg::SetBlobURLPolicy(id, policy, origin) => {
                 self.store.set_blob_url_policy(&id, policy, &origin);
             },
             FileManagerThreadMsg::ActivateBlobURL(id, sender, origin) => {
-                let _ = sender.send(self.store.set_blob_url_validity(true, &id, &origin));
+                let result = self.store.set_blob_url_validity(true, &id, &origin);
+                if let Some(process) = process &&
+                    result.is_ok()
+                {
+                    self.store.note_activated(process, id, &origin);
+                }
+                let _ = sender.send(result);
             },
             FileManagerThreadMsg::GetTokenForFile(id, sender) => {
                 let token = match self.get_token_for_file(&id, false) {
@@ -364,12 +446,131 @@ fn type_of_file(path: &Path) -> String {
 /// Access to the content is encapsulated as methods of this struct.
 struct FileManagerStore {
     entries: RwLock<FxHashMap<Uuid, FileStoreEntry>>,
+    /// What each content process holds, by the number that the first process gave it.
+    holdings: Mutex<FxHashMap<u64, FxHashMap<Uuid, Holding>>>,
 }
 
 impl FileManagerStore {
     fn new() -> Self {
         FileManagerStore {
             entries: RwLock::new(FxHashMap::default()),
+            holdings: Mutex::new(FxHashMap::default()),
+        }
+    }
+
+    /// Note that `process` holds one more reference to `id`, which it made. `false` if the
+    /// process has ended.
+    fn note_made(&self, process: u64, id: Uuid, origin: &ImmutableOrigin, url: bool) -> bool {
+        let mut holdings = self.holdings.lock();
+        let Some(held) = holdings.get_mut(&process) else {
+            return false;
+        };
+        let holding = held.entry(id).or_insert_with(|| Holding {
+            origin: origin.clone(),
+            refs: 0,
+            url: false,
+        });
+        holding.refs += 1;
+        holding.url |= url;
+        true
+    }
+
+    /// The files that the person chose for `process`. If it has ended, they are removed, and
+    /// the answer is `false`.
+    fn note_selected(
+        &self,
+        process: u64,
+        files: &[SelectedFile],
+        origin: &ImmutableOrigin,
+    ) -> bool {
+        let mut held = true;
+        for file in files {
+            held &= self.note_made(process, file.id, origin, false);
+        }
+        if !held {
+            for file in files {
+                self.remove(&file.id);
+            }
+        }
+        held
+    }
+
+    fn note_activated(&self, process: u64, id: Uuid, origin: &ImmutableOrigin) {
+        if let Some(held) = self.holdings.lock().get_mut(&process) {
+            held.entry(id)
+                .or_insert_with(|| Holding {
+                    origin: origin.clone(),
+                    refs: 0,
+                    url: false,
+                })
+                .url = true;
+        }
+    }
+
+    fn note_revoked(&self, process: u64, id: &Uuid) {
+        if let Some(held) = self.holdings.lock().get_mut(&process) &&
+            let Some(holding) = held.get_mut(id)
+        {
+            holding.url = false;
+            if holding.refs == 0 {
+                held.remove(id);
+            }
+        }
+    }
+
+    /// [`dec_ref`](Self::dec_ref), for a reference that `process` holds, and no other: the
+    /// one of another process is given up when that one ends.
+    fn dec_ref_of_process(
+        &self,
+        process: u64,
+        id: &Uuid,
+        origin_in: &ImmutableOrigin,
+    ) -> Result<(), BlobURLStoreError> {
+        {
+            let mut holdings = self.holdings.lock();
+            let held = holdings
+                .get_mut(&process)
+                .ok_or(BlobURLStoreError::InvalidFileID)?;
+            let holding = held
+                .get_mut(id)
+                .filter(|holding| holding.refs > 0)
+                .ok_or(BlobURLStoreError::InvalidFileID)?;
+            if holding.origin != *origin_in {
+                return Err(BlobURLStoreError::InvalidOrigin);
+            }
+            holding.refs -= 1;
+            if holding.refs == 0 && !holding.url {
+                held.remove(id);
+            }
+        }
+        self.dec_ref(id, origin_in)
+    }
+
+    fn release_process(&self, process: u64) {
+        let (held, urls_of_others) = {
+            let mut holdings = self.holdings.lock();
+            let Some(held) = holdings.remove(&process) else {
+                return;
+            };
+            let urls_of_others: FxHashSet<Uuid> = held
+                .keys()
+                .filter(|id| {
+                    holdings
+                        .values()
+                        .any(|other| other.get(*id).is_some_and(|holding| holding.url))
+                })
+                .copied()
+                .collect();
+            (held, urls_of_others)
+        };
+        for (id, holding) in held {
+            // An entry that has gone already is an error here, and nothing is left to do.
+            if holding.url && !urls_of_others.contains(&id) {
+                let _ = self.set_blob_url_validity(false, &id, &holding.origin);
+            }
+            for _ in 0..holding.refs {
+                let _ = self.dec_ref(&id, &holding.origin);
+            }
         }
     }
 
@@ -510,9 +711,8 @@ impl FileManagerStore {
         parent_id: Uuid,
         rel_pos: RelativePos,
         type_string: String,
-        sender: GenericSender<Result<Uuid, BlobURLStoreError>>,
         origin_in: ImmutableOrigin,
-    ) {
+    ) -> Result<Uuid, BlobURLStoreError> {
         match self.inc_ref(&parent_id, &origin_in) {
             Ok(_) => {
                 let new_id = Uuid::new_v4();
@@ -530,12 +730,9 @@ impl FileManagerStore {
                     },
                 );
 
-                // We assume that the returned id will be held by BlobImpl::File
-                let _ = sender.send(Ok(new_id));
+                Ok(new_id)
             },
-            Err(e) => {
-                let _ = sender.send(Err(e));
-            },
+            Err(e) => Err(e),
         }
     }
 

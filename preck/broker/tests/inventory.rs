@@ -151,7 +151,7 @@ inventory! {
     Checked("9") => [NetworkMediator],
     Checked("the file manager, below") => [ToFileManager],
     Checked("24") => [RevokeTokenForFile, RefreshTokenForFile],
-    Refused("6") => [ForgetPreloadsOfPage, EndPrivateSession, RetirePrivateSession, EmbedderGetCookiesForUrl, EmbedderSetCookieForUrl, EmbedderClearCookies, EmbedderClearSessionCookies, DeleteCookiesForSites, DeleteCookies, DeleteSessionCookies, DeleteCookie, ListCookies, GetCacheEntries, ClearCache, Exit, CollectMemoryReport, StoreCacheToDisk],
+    Refused("6") => [ForgetPreloadsOfPage, EndPrivateSession, RetirePrivateSession, EmbedderGetCookiesForUrl, EmbedderSetCookieForUrl, EmbedderClearCookies, EmbedderClearSessionCookies, DeleteCookiesForSites, DeleteCookies, DeleteSessionCookies, DeleteCookie, ListCookies, GetCacheEntries, ClearCache, Exit, CollectMemoryReport, StoreCacheToDisk, FileManagerForProcess, ProcessFilesEnded],
 }
 
 inventory! {

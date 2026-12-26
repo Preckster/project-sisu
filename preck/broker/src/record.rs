@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use http::{HeaderMap, Method};
-use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
     PreloadId, PreloadedResources, RequestBody, RequestId, UnreadableListener, UnreadableReport,
 };
 use net_traits::response::PendingRedirect;
+use net_traits::{BlobTokenRevocationRequest, CoreResourceMsg};
 use preck_media::Page;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
@@ -267,6 +267,20 @@ pub const MOST_FILE_TOKENS: usize = 65_536;
 /// address again.
 pub const MOST_KEPT_ANSWERS: usize = 1024;
 
+/// Give the file manager back the tokens of `tokens`, over `network`, the network's own channel
+/// for revoking them.
+fn revoke_tokens(network: Option<GenericSender<CoreResourceMsg>>, tokens: Vec<(Uuid, Uuid)>) {
+    let Some(network) = network else {
+        return;
+    };
+    for (blob_id, token) in tokens {
+        // A network that is gone has no token left.
+        let _ = network.send(CoreResourceMsg::RevokeTokenForFile(
+            BlobTokenRevocationRequest { blob_id, token },
+        ));
+    }
+}
+
 /// The answers that the network keeps for a process: the number that the process made for each, and
 /// the one that the first process made in its place, which is the one that the network knows. The
 /// oldest is forgotten first.
@@ -305,7 +319,9 @@ struct FileTokens {
 }
 
 impl FileTokens {
-    fn insert(&mut self, blob: Uuid, token: Uuid) {
+    /// Returns those that were forgotten to make room.
+    fn insert(&mut self, blob: Uuid, token: Uuid) -> Vec<(Uuid, Uuid)> {
+        let mut forgotten = Vec::new();
         if self.by_blob.entry(blob).or_default().insert(token) {
             self.count += 1;
             self.order.push_back((blob, token));
@@ -321,9 +337,20 @@ impl FileTokens {
             let Some((blob, token)) = self.order.pop_front() else {
                 break;
             };
-            self.remove(blob, token);
+            if self.remove(blob, token) {
+                forgotten.push((blob, token));
+            }
             self.forgot = true;
         }
+        forgotten
+    }
+
+    /// Every token that is remembered.
+    fn all(&self) -> Vec<(Uuid, Uuid)> {
+        self.by_blob
+            .iter()
+            .flat_map(|(blob, tokens)| tokens.iter().map(|token| (*blob, *token)))
+            .collect()
     }
 
     /// Whether the token was there.
@@ -951,6 +978,9 @@ struct Held {
     file_tokens: FileTokens,
     /// The gates for the tokens of this process, made when the first one is given.
     token_gates: Option<TokenGates>,
+    /// The network's own channel for revoking tokens, kept after the gates have been let go of,
+    /// so that the tokens of a process that has ended are given back.
+    token_revocation: Option<GenericSender<CoreResourceMsg>>,
     /// Whether the first process runs a test or WebDriver session, in which a page may ask the
     /// file manager to select the files at the paths that it names (check 25).
     file_selection_for_testing: bool,
@@ -3625,14 +3655,25 @@ impl ProcessRecord {
         self.held().client_storage_gate.clone()
     }
 
+    /// The process's number, for what is counted as its own outside the record.
+    pub(crate) fn number(&self) -> u64 {
+        self.owner.number()
+    }
+
     /// The process is gone, or going: let go of what keeps its gates alive, of the cookie
-    /// listeners that it registered (they went with it), and of the numbers of its kept answers.
+    /// listeners that it registered (they went with it), and of the numbers of its kept answers,
+    /// and give back its file tokens. The record still knows them, so that a revocation that is
+    /// on its way (of the process, or of one that it sent a claim to) is not counted.
     pub fn close(&self) {
+        let mut tokens = Vec::new();
+        let mut revocation = None;
         {
             let mut held = self.held();
             // From here the process has its full time to end, however long its pages took.
             if !held.closed {
                 held.told_to_end = Some(Instant::now());
+                tokens = held.file_tokens.all();
+                revocation = held.token_revocation.clone();
             }
             // Before the listeners are given up below: a rule that finds one gone asks this
             // next.
@@ -3643,6 +3684,7 @@ impl ProcessRecord {
             held.carried_bodies.clear();
             held.kept_answers = KeptAnswers::default();
         }
+        revoke_tokens(revocation, tokens);
         self.process_id_known.notify_all();
         self.frames_changed.notify_all();
         self.answers.close();
@@ -3895,7 +3937,17 @@ impl ProcessRecord {
 
     /// The first process gave the process a token for the file or blob `blob`.
     pub fn grant_token(&self, blob: Uuid, token: Uuid) {
-        self.held().file_tokens.insert(blob, token);
+        let (mut given_back, revocation, closed) = {
+            let mut held = self.held();
+            let forgotten = held.file_tokens.insert(blob, token);
+            (forgotten, held.token_revocation.clone(), held.closed)
+        };
+        // A token that the record forgets is one that the process cannot revoke any more, and
+        // one that is given to a process that has ended has nobody to revoke it.
+        if closed {
+            given_back.push((blob, token));
+        }
+        revoke_tokens(revocation, given_back);
     }
 
     /// Whether the process was given `token` for `blob`, and has not revoked it.
@@ -3936,6 +3988,7 @@ impl ProcessRecord {
             return Ok(gates.clone());
         }
         let gates = make()?;
+        held.token_revocation = Some(gates.network_revoke.clone());
         held.token_gates = Some(gates.clone());
         Ok(gates)
     }

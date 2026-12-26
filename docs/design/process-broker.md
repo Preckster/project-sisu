@@ -377,7 +377,7 @@ With nothing removed: default 15 passed, `--single-process` 7 passed, `--sandbox
 
 What a content process can send to the first process is what it holds the sending ends of (`InitialScriptState` in `components/shared/script/lib.rs`). **Checked** means that a rule above looks at the message and refuses it in some case; **by address** or **by origin** says what it looks at. **No** means that the message is passed on as it was before, which is the gap that is left.
 
-### 5.1 The network: `CoreResourceMsg` (36 messages), through the gate of `resource`
+### 5.1 The network: `CoreResourceMsg` (38 messages), through the gate of `resource`
 
 | Message | Checked | By |
 | --- | --- | --- |
@@ -385,7 +385,7 @@ What a content process can send to the first process is what it holds the sendin
 | `SetCookieForUrl`, `SetCookiesForUrl`, `GetCookieStringForUrl`, `GetCookiesForUrl` | **Yes** | the site of the address (1) |
 | `SetCookieForUrlAsync`, `GetCookieDataForUrlAsync`, `GetAllCookieDataForUrlAsync` | **Yes** | the site of the address (1), and a cookie listener that the process registered (20) |
 | `NewCookieListener` | **Yes** | the site of the address (1), and a number that no other process registered, in the process's own namespace (20) |
-| `ForgetPreloadsOfPage`, `DeleteCookie`, `EmbedderGetCookiesForUrl`, `EmbedderSetCookieForUrl`, `EmbedderClearCookies`, `EmbedderClearSessionCookies`, `DeleteCookiesForSites`, `DeleteCookies`, `DeleteSessionCookies`, `ListCookies`, `GetCacheEntries`, `ClearCache`, `StoreCacheToDisk`, `CollectMemoryReport`, `Exit` | **Yes** | refused from a content process (6) |
+| `ForgetPreloadsOfPage`, `DeleteCookie`, `EmbedderGetCookiesForUrl`, `EmbedderSetCookieForUrl`, `EmbedderClearCookies`, `EmbedderClearSessionCookies`, `DeleteCookiesForSites`, `DeleteCookies`, `DeleteSessionCookies`, `ListCookies`, `GetCacheEntries`, `ClearCache`, `StoreCacheToDisk`, `CollectMemoryReport`, `Exit`, `FileManagerForProcess`, `ProcessFilesEnded` | **Yes** | refused from a content process (6) |
 | `NetworkMediator` | **Yes** | the origin that it names (9) |
 | `Cancel`, `SetResponseBackpressure` | **Yes** | a request that the process made (19) |
 | `RemoveCookieListener` | **Yes** | a cookie listener that the process registered (20) |
@@ -395,6 +395,8 @@ What a content process can send to the first process is what it holds the sendin
 | `RevokeTokenForFile`, `RefreshTokenForFile` | **Yes** | a token that the process was given, or a blob that it holds a token for (24). The network reads them on channels of their own, which the process reaches only through the gates of its answer to `GetTokenForFile`; on this channel it ignores them |
 
 ### 5.1a The file manager: `FileManagerThreadMsg` (9), through the gate of `resource` (`CoreResourceMsg::ToFileManager`)
+
+What a process makes there is counted as its own, and given back when it ends ([what an ended process kept](process-broker/1716-an-ended-process.md)).
 
 | Message | Checked | By |
 | --- | --- | --- |

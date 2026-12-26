@@ -11,6 +11,7 @@
 //! until someone has said which of the three it is. The table of
 //! `docs/design/process-broker.md` is this match.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use http::header::{self, LOCATION, REFERRER_POLICY};
@@ -1442,6 +1443,9 @@ fn check_using(
         CoreResourceMsg::StoreCacheToDisk(_) => first_process_only("StoreCacheToDisk"),
         CoreResourceMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
         CoreResourceMsg::Exit(_) => first_process_only("Exit"),
+        // What the gate writes itself, so that the file manager knows whose a thing is.
+        CoreResourceMsg::FileManagerForProcess(..) => first_process_only("FileManagerForProcess"),
+        CoreResourceMsg::ProcessFilesEnded(_) => first_process_only("ProcessFilesEnded"),
 
         // The identifiers that a process made (F1): the requests, the history states and the pages'
         // keep-alive records. The cookie listeners are with the cookies, above.
@@ -2140,6 +2144,9 @@ where
 {
     let (record_after, network) = (Arc::clone(record), target.clone());
     let late = late_keeping_alive(Arc::clone(record), target.clone());
+    // Whether anything was passed on that the file manager counts as the process's.
+    let has_files = Arc::new(AtomicBool::new(false));
+    let had_files = Arc::clone(&has_files);
     // The request that the gate's thread is sending on.
     let sending = Arc::new(Mutex::new(None));
     let sent = Arc::clone(&sending);
@@ -2156,10 +2163,23 @@ where
                 ) => Some((builder.id, builder.keep_alive)),
                 _ => None,
             };
-            message
+            message.map(|message| match message {
+                CoreResourceMsg::ToFileManager(message) if is_counted(&message) => {
+                    has_files.store(true, Ordering::Relaxed);
+                    CoreResourceMsg::FileManagerForProcess(record.number(), message)
+                },
+                message => message,
+            })
         },
         turned_away,
         late,
+        // Every copy of the sender is gone: the process has ended, and all that it sent has been
+        // passed on before this.
+        move |record: &Arc<ProcessRecord>, network: &GenericSender<CoreResourceMsg>| {
+            if had_files.load(Ordering::Relaxed) {
+                let _ = network.send(CoreResourceMsg::ProcessFilesEnded(record.number()));
+            }
+        },
         move || {
             let id = sent.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some((id, keep_alive)) = id &&
@@ -2223,6 +2243,22 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
             },
             None => record.unreadable_report(),
         };
+    }
+}
+
+/// Whether the file manager counts what `message` makes, or gives up, as the process's.
+fn is_counted(message: &FileManagerThreadMsg) -> bool {
+    match message {
+        FileManagerThreadMsg::SelectFiles(..) |
+        FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::AddSlicedURLEntry(..) |
+        FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::ActivateBlobURL(..) |
+        FileManagerThreadMsg::RevokeBlobURL(..) => true,
+        FileManagerThreadMsg::ReadFile(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
+        FileManagerThreadMsg::GetTokenForFile(..) |
+        FileManagerThreadMsg::RevokeTokenForFile(..) => false,
     }
 }
 

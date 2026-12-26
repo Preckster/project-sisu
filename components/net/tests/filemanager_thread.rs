@@ -12,8 +12,8 @@ use embedder_traits::{
 };
 use net::async_runtime::init_async_runtime;
 use net::embedder::NetToEmbedderMsg;
-use net::filemanager_thread::FileManager;
-use net_traits::blob_url_store::{BlobTokenCommunicator, BlobURLStoreError};
+use net::filemanager_thread::{FileManager, has_entry_for_testing};
+use net_traits::blob_url_store::{BlobBuf, BlobTokenCommunicator, BlobURLStoreError};
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, ReadFileProgress, RelativePos,
 };
@@ -21,9 +21,226 @@ use profile_traits::generic_callback::GenericCallback;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_base::{Epoch, generic_channel};
 use servo_config::prefs::Preferences;
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, ServoUrl};
+use uuid::Uuid;
 
 use crate::create_generic_embedder_proxy_and_receiver;
+
+/// A memory blob of a content process, with a valid blob URL or not.
+fn promote(filemanager: &FileManager, process: u64, origin: &ImmutableOrigin, url: bool) -> Uuid {
+    let id = Uuid::new_v4();
+    let buffer = BlobBuf {
+        filename: None,
+        type_string: String::new(),
+        size: 6,
+        bytes: b"shared".to_vec().into(),
+    };
+    filemanager.handle_for_process(
+        process,
+        FileManagerThreadMsg::PromoteMemory(id, buffer, url, origin.clone()),
+    );
+    id
+}
+
+/// A slice of `parent` with a blob URL, made by a content process.
+fn slice(filemanager: &FileManager, process: u64, origin: &ImmutableOrigin, parent: Uuid) -> Uuid {
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    filemanager.handle_for_process(
+        process,
+        FileManagerThreadMsg::AddSlicedURLEntry(
+            parent,
+            RelativePos::full_range(),
+            String::new(),
+            sender,
+            origin.clone(),
+        ),
+    );
+    receiver.recv().expect("an answer").expect("a slice")
+}
+
+fn drop_ref(
+    filemanager: &FileManager,
+    process: u64,
+    origin: &ImmutableOrigin,
+    id: Uuid,
+) -> Result<(), BlobURLStoreError> {
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    filemanager.handle_for_process(
+        process,
+        FileManagerThreadMsg::DecRef(id, origin.clone(), sender),
+    );
+    receiver.recv().expect("an answer")
+}
+
+fn activate(filemanager: &FileManager, process: u64, origin: &ImmutableOrigin, id: Uuid) {
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    filemanager.handle_for_process(
+        process,
+        FileManagerThreadMsg::ActivateBlobURL(id, sender, origin.clone()),
+    );
+    receiver.recv().expect("an answer").expect("a valid URL");
+}
+
+/// A token for the blob URL of `id`, `None` if the URL is not valid.
+fn token(filemanager: &FileManager, id: Uuid) -> Option<Uuid> {
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    filemanager.handle(FileManagerThreadMsg::GetTokenForFile(id, sender));
+    receiver.recv().expect("an answer").token
+}
+
+fn read(filemanager: &FileManager, origin: &ImmutableOrigin, id: Uuid) -> Option<Vec<u8>> {
+    let (sender, receiver) =
+        GenericCallback::new_blocking(profile_traits::time::ProfilerChan(None)).unwrap();
+    filemanager.handle(FileManagerThreadMsg::ReadFile(
+        sender,
+        id,
+        RelativePos::full_range(),
+        origin.clone(),
+    ));
+    match receiver.recv().expect("an answer") {
+        Ok(ReadFileProgress::Meta(buffer)) => Some(buffer.bytes.to_vec()),
+        _ => None,
+    }
+}
+
+fn a_filemanager() -> (FileManager, ImmutableOrigin) {
+    let (embedder_proxy, _) = create_generic_embedder_proxy_and_receiver();
+    (
+        FileManager::new(embedder_proxy, BlobTokenCommunicator::stub_for_testing()),
+        ServoUrl::parse("http://test.com").unwrap().origin(),
+    )
+}
+
+/// Issue #1716: what an ended process held goes, and what another process uses stays.
+#[test]
+fn test_an_ended_process_gives_up_what_it_held_and_no_more() {
+    let _runtime = init_async_runtime();
+    let (filemanager, origin) = a_filemanager();
+    let blob = promote(&filemanager, 1, &origin, true);
+    let own_slice = slice(&filemanager, 1, &origin, blob);
+    let others_slice = slice(&filemanager, 2, &origin, blob);
+
+    filemanager.process_ended(1);
+    assert!(!has_entry_for_testing(&own_slice.to_string()));
+    // The other process's slice is cut from it.
+    assert!(has_entry_for_testing(&blob.to_string()));
+    assert_eq!(token(&filemanager, blob), None, "its URL is revoked");
+    assert_eq!(
+        read(&filemanager, &origin, others_slice),
+        Some(b"shared".to_vec())
+    );
+
+    filemanager.process_ended(2);
+    assert!(!has_entry_for_testing(&others_slice.to_string()));
+    assert!(!has_entry_for_testing(&blob.to_string()));
+}
+
+/// Issue #1716: a token keeps the entry until it is given back.
+#[test]
+fn test_a_token_keeps_the_blob_of_an_ended_process() {
+    let _runtime = init_async_runtime();
+    let (filemanager, origin) = a_filemanager();
+    let blob = promote(&filemanager, 1, &origin, true);
+    let token = token(&filemanager, blob).expect("a token");
+
+    filemanager.process_ended(1);
+    assert!(has_entry_for_testing(&blob.to_string()));
+    filemanager.handle(FileManagerThreadMsg::RevokeTokenForFile(token, blob));
+    assert!(!has_entry_for_testing(&blob.to_string()));
+}
+
+/// Issue #1716: a process gives up only the references that it holds, so that the count of each
+/// stays true.
+#[test]
+fn test_a_process_gives_up_only_its_own_references() {
+    let _runtime = init_async_runtime();
+    let (filemanager, origin) = a_filemanager();
+    let blob = promote(&filemanager, 1, &origin, false);
+
+    assert!(matches!(
+        drop_ref(&filemanager, 2, &origin, blob),
+        Err(BlobURLStoreError::InvalidFileID)
+    ));
+    assert!(has_entry_for_testing(&blob.to_string()));
+    assert!(drop_ref(&filemanager, 1, &origin, blob).is_ok());
+    assert!(!has_entry_for_testing(&blob.to_string()));
+}
+
+/// Issue #1716: a blob URL that two processes made valid stays until both have ended.
+#[test]
+fn test_a_blob_url_that_another_process_made_stays() {
+    let _runtime = init_async_runtime();
+    let (filemanager, origin) = a_filemanager();
+    let blob = promote(&filemanager, 1, &origin, true);
+    activate(&filemanager, 2, &origin, blob);
+
+    filemanager.process_ended(1);
+    let given = token(&filemanager, blob).expect("the URL is still valid");
+    filemanager.handle(FileManagerThreadMsg::RevokeTokenForFile(given, blob));
+    filemanager.process_ended(2);
+    assert!(!has_entry_for_testing(&blob.to_string()));
+}
+
+/// Issue #1716: files that the person chooses for a process that has ended since it asked are not
+/// kept.
+#[test]
+fn test_files_chosen_for_an_ended_process_are_not_kept() {
+    let _runtime = init_async_runtime();
+    let mut preferences = Preferences::default();
+    preferences.dom_testing_html_input_element_select_files_enabled = true;
+    servo_config::prefs::set(preferences);
+    let (embedder_proxy, embedder_receiver) = create_generic_embedder_proxy_and_receiver();
+    let filemanager = FileManager::new(embedder_proxy, BlobTokenCommunicator::stub_for_testing());
+    let origin = ServoUrl::parse("http://test.com").unwrap().origin();
+
+    for ended in [false, true] {
+        let (result_sender, result_receiver) = crossbeam_channel::unbounded();
+        let callback = GenericCallback::new(move |message| {
+            let _ = result_sender.send(message.unwrap());
+        })
+        .unwrap();
+        let control_id = EmbedderControlId {
+            webview_id: TEST_WEBVIEW_ID,
+            pipeline_id: TEST_PIPELINE_ID,
+            index: Epoch(0),
+        };
+        let request = FilePickerRequest {
+            origin: origin.clone(),
+            current_paths: vec!["tests/test.jpeg".into()],
+            filter_patterns: vec![],
+            allow_select_multiple: false,
+            accept_current_paths_for_testing: true,
+            select_directory: false,
+        };
+        filemanager.handle_for_process(
+            1,
+            FileManagerThreadMsg::SelectFiles(control_id, request, callback),
+        );
+        let (paths, chosen) = loop {
+            if let NetToEmbedderMsg::SelectFiles(_, request, chosen) =
+                embedder_receiver.recv().expect("a question")
+            {
+                break (request.current_paths, chosen);
+            }
+        };
+        if ended {
+            filemanager.process_ended(1);
+        }
+        let _ = chosen.send(Some(paths));
+        let EmbedderControlResponse::FilePicker(files) = result_receiver.recv().expect("an answer")
+        else {
+            unreachable!()
+        };
+        if ended {
+            assert!(files.is_none());
+        } else {
+            let id = files.expect("the files")[0].id;
+            assert!(has_entry_for_testing(&id.to_string()));
+            filemanager.process_ended(1);
+            assert!(!has_entry_for_testing(&id.to_string()));
+        }
+    }
+}
 
 #[test]
 fn test_filemanager() {
