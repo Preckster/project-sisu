@@ -24,6 +24,7 @@ use boa_engine::{JsError, JsNativeError};
 
 use super::{MODULE_BYTES, Module, build, throw_compile_error};
 use crate::boa::context::JSContext;
+use crate::boa::dom::ContextAccess;
 
 /// The threads of the process that compile.
 pub(super) const THREADS: usize = 2;
