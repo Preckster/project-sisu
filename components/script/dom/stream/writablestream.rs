@@ -36,6 +36,7 @@ use crate::dom::bindings::conversions::ConversionResult;
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
+use crate::dom::bindings::shared::Shared;
 use crate::dom::bindings::transferable::Transferable;
 use crate::dom::domexception::{DOMErrorName, DOMException};
 use crate::dom::globalscope::GlobalScope;
@@ -867,7 +868,7 @@ impl WritableStream {
 
         // Let backpressurePromise be a new promise.
         let backpressure_promise = Promise::new(cx, &global);
-        rooted!(&in(cx) let backpressure_promise = RcHolder(Rc::new(DomRefCell::new(Some(backpressure_promise.to_traced())))));
+        rooted!(&in(cx) let backpressure_promise = SharedHolder(Shared::new(DomRefCell::new(Some(backpressure_promise.to_traced())))));
 
         // Let controller be a new WritableStreamDefaultController.
         let controller = WritableStreamDefaultController::new(
@@ -1119,8 +1120,9 @@ pub(crate) struct CrossRealmTransformWritable {
     controller: Dom<WritableStreamDefaultController>,
 
     /// The `backpressurePromise` used in the algorithm.
-    #[conditional_malloc_size_of]
-    backpressure_promise: Rc<DomRefCell<Option<TracedPromise>>>,
+    #[cfg_attr(feature = "spidermonkey", conditional_malloc_size_of)]
+    #[cfg_attr(feature = "boa", ignore_malloc_size_of = "Shared with the collector")]
+    backpressure_promise: Shared<DomRefCell<Option<TracedPromise>>>,
 }
 
 impl CrossRealmTransformWritable {
@@ -1265,6 +1267,6 @@ impl Transferable for WritableStream {
 }
 
 #[derive(JSTraceable)]
-struct RcHolder<T>(Rc<T>);
+struct SharedHolder<T: js::rust::Traceable + 'static>(Shared<T>);
 
-impl<T: js::rust::Traceable> js::gc::Rootable for RcHolder<T> {}
+impl<T: js::rust::Traceable + 'static> js::gc::Rootable for SharedHolder<T> {}
