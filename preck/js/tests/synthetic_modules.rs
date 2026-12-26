@@ -117,8 +117,10 @@ fn a_text_that_is_not_json_is_a_syntax_error() {
         for source in ["", "{", "{'a': 1}", "1 2", "({})", "[1,]"] {
             assert!(compile_json_module(cx, source).is_err(), "{source}");
             rooted!(&in(cx) let mut error = UndefinedValue());
-            assert!(JS_GetPendingException(cx, error.handle_mut()));
-            JS_ClearPendingException(cx);
+            // SAFETY: the context is in a realm, and the handle is rooted.
+            assert!(unsafe { JS_GetPendingException(cx, error.handle_mut()) });
+            // SAFETY: the same.
+            unsafe { JS_ClearPendingException(cx) };
             let holder = create_default_export_module(cx, error.handle());
             check_import(cx, &holder, "value instanceof SyntaxError");
         }
