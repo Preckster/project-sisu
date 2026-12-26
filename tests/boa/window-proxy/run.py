@@ -41,11 +41,10 @@ PAGES = [
     ("console.html", "W1867", 3, []),
     ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled"]),
     ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled", "--multiprocess"]),
-    # 40 without the worker's 20: Boa cannot start one yet.
     (
         "blobs.html",
         "W1392",
-        40,
+        60,
         [
             "--pref=dom_testutils_enabled",
             "--pref=dom_servo_helpers_enabled",

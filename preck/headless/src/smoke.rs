@@ -2128,10 +2128,11 @@ fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResul
 fn shortened(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     let text = words.join(" ");
-    if text.chars().count() <= 200 {
+    // Long enough for a page that names the waits it has open (media-reclaim.js, issue #1855).
+    if text.chars().count() <= 1000 {
         return text;
     }
-    let mut cut: String = text.chars().take(200).collect();
+    let mut cut: String = text.chars().take(1000).collect();
     cut.push('…');
     cut
 }
@@ -3301,9 +3302,9 @@ mod tests {
             shortened("  Waiting for\n data.json "),
             "Waiting for data.json"
         );
-        let long = "ü".repeat(300);
+        let long = "ü".repeat(1100);
         let cut = shortened(&long);
-        assert_eq!(cut.chars().count(), 201);
+        assert_eq!(cut.chars().count(), 1001);
         assert!(cut.ends_with('…'));
     }
 }
