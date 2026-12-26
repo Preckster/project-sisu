@@ -144,15 +144,19 @@ fn a_start_function_whose_import_throws_keeps_the_instance() {
     // The memory stays: the store keeps the instance until it goes.
     assert_eq!(wasm::in_use(), (before.0 + (64 << 20), before.1 + 1));
 
+    // The loop is where Boa sees the flag, inside the start function's import.
     let stopped = run(
         &mut context,
         "var log = [];
-         try { instantiate(M, { env: { f: interrupt } }) }
+         try { instantiate(M, { env: { f: () => { interrupt(); for (;;) {} } } }) }
          catch (e) { log.push('caught') }
          finally { log.push('finally') }",
     );
-    let error = stopped.expect_err("the interrupt ends the script");
-    assert!(error.to_string().contains("Interrupted"), "{error}");
+    // As text at once: the error would keep what is collected below.
+    let error = stopped
+        .expect_err("the interrupt ends the script")
+        .to_string();
+    assert!(error.contains("the host interrupted"), "{error}");
     context.interrupt_flag().store(false, Ordering::Release);
     assert_eq!(eval(&mut context, "log.join()"), "");
     assert_eq!(wasm::in_use(), (before.0 + (128 << 20), before.1 + 2));
