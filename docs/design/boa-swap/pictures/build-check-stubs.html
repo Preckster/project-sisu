@@ -118,7 +118,7 @@ function collected() {
     const source = URL.createObjectURL(new Blob(["importScripts('build-check-scripts.js')"]));
     await attempt("Worker with importScripts", () => new Worker(source));
     await attempt("module Worker", () => new Worker(source, { type: "module" }));
-    await attempt("SharedWorker", () => new SharedWorker("build-check-scripts.js"));
+    await attempt("module SharedWorker", () => new SharedWorker(source, { type: "module" }));
     await attempt("serviceWorker.register", () => navigator.serviceWorker.register("build-check-scripts.js"));
     await attempt("CSS.paintWorklet", () => CSS.paintWorklet);
     log("Atomics: " + typeof Atomics + ", SharedArrayBuffer: " + typeof SharedArrayBuffer);
