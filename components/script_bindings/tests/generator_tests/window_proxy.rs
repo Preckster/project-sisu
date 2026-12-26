@@ -1052,6 +1052,7 @@ fn answer_to_another_origin(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsRe
 
 /// The current realm when a window is made is that of the script that asked for it.
 #[test]
+#[ignore = "Boa frees no dropped global yet, with or without cross-origin functions (#1821)"]
 fn a_new_window_does_not_keep_the_realm_that_made_it_alive() {
     with_window_page_in(|page, _, origin| {
         let creator = new_window_in(page.cx(), origin);
@@ -1069,6 +1070,7 @@ fn a_new_window_does_not_keep_the_realm_that_made_it_alive() {
 }
 
 #[test]
+#[ignore = "Boa frees no dropped global yet, with or without cross-origin functions (#1821)"]
 fn a_window_that_asked_for_a_cross_origin_function_is_not_kept_alive() {
     with_window_page_in(|page, window, origin| {
         set_origin(page, window, origin);
