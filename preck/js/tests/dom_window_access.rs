@@ -190,6 +190,21 @@ fn another_realm_is_refused_a_window_and_a_location_and_nothing_else() {
                 assert!(may_reach(cx, object), "refused: {name}");
             }
         });
+        // A window proxy's object that points at what is no window of this thread is reached from no realm, not
+        // even from the realm that it points at.
+        in_realm(cx, &asked, |cx| {
+            let plain = eval(cx, "({})");
+            rooted!(&in(cx) let target = js::interop::object_to_pointer(cx, &plain));
+            let pointer = new_window_proxy_object(target.handle());
+            // SAFETY: nothing has allocated since the object was made.
+            let remote = unsafe {
+                js::interop::pointer_to_object(NonNull::new(pointer).expect("a window proxy"))
+            };
+            assert!(
+                !may_reach(cx, &remote),
+                "not refused: a window of another thread"
+            );
+        });
         drop((guarded, open, asked, asking));
         drop(runtime);
     });

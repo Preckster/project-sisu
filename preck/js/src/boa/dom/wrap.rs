@@ -551,7 +551,7 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
                 .borrow_mut()
                 .take()
                 .and_then(existing_window_this)
-                .unwrap_or_else(|| new_window_this(ctx));
+                .unwrap_or_else(new_window_this);
             *hooks.window_this.borrow_mut() = Some(this.proxy.clone());
             window_this = Some(this);
         }
