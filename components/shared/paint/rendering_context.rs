@@ -177,26 +177,39 @@ impl SurfmanRenderingContext {
     ) -> Result<Self, Error> {
         let device = connection.create_device(adapter)?;
 
-        let mut flags = ContextAttributeFlags::ALPHA |
+        let flags = ContextAttributeFlags::ALPHA |
             ContextAttributeFlags::DEPTH |
             ContextAttributeFlags::STENCIL;
         let gl_api = connection.gl_api();
-        // Without this ANGLE shows no sign of a lost context at all (#1416). Mesa is not
-        // asked: what it then does is untried.
-        let reports_resets = cfg!(windows) && matches!(gl_api, GLApi::GLES);
-        flags.set(ContextAttributeFlags::RESET_NOTIFICATION, reports_resets);
+        // A context that asks for it is told of a reset of its device (#1416). Without this
+        // ANGLE shows no sign of a lost context at all.
+        let mut reports_resets = ON_MESA || (cfg!(windows) && matches!(gl_api, GLApi::GLES));
         let version = match &gl_api {
             GLApi::GLES => surfman::GLVersion { major: 3, minor: 0 },
             GLApi::GL => surfman::GLVersion { major: 3, minor: 2 },
         };
-        let context_descriptor =
-            device.create_context_descriptor(&ContextAttributes { flags, version })?;
-
-        let mut context = device
-            .create_context(&context_descriptor, None)
-            .inspect_err(|_| {
-                print_diagnostics_information_on_context_creation_failure(&device, gl_api, version)
-            })?;
+        let create_context = |flags| {
+            let descriptor =
+                device.create_context_descriptor(&ContextAttributes { flags, version })?;
+            device.create_context(&descriptor, None)
+        };
+        let told_of_resets = reports_resets.then(|| {
+            create_context(flags | ContextAttributeFlags::RESET_NOTIFICATION).inspect_err(|error| {
+                warn!("No context that reports resets of the graphics device: {error:?}")
+            })
+        });
+        let mut context = match told_of_resets {
+            Some(Ok(context)) => context,
+            // A driver that cannot report them draws as well without.
+            _ => {
+                reports_resets = false;
+                create_context(flags).inspect_err(|_| {
+                    print_diagnostics_information_on_context_creation_failure(
+                        &device, gl_api, version,
+                    )
+                })?
+            },
+        };
 
         // `glow::Context::from_loader_function` immediately queries `GL_VERSION`, so the
         // context must be current.
@@ -224,16 +237,20 @@ impl SurfmanRenderingContext {
             })
         };
 
-        // SAFETY: the signature of `GL_EXT_robustness`.
+        let reset_status_name = match gl_api {
+            GLApi::GL => "glGetGraphicsResetStatusARB",
+            GLApi::GLES => "glGetGraphicsResetStatusEXT",
+        };
+        // SAFETY: the signature of `GL_ARB_robustness` and `GL_EXT_robustness`.
         #[expect(unsafe_code)]
         let reset_status = reports_resets
-            .then(|| device.get_proc_address(&context, "glGetGraphicsResetStatusEXT"))
+            .then(|| device.get_proc_address(&context, reset_status_name))
             .filter(|address| !address.is_null())
             .map(|address| unsafe {
                 std::mem::transmute::<*const std::ffi::c_void, ResetStatus>(address)
             });
         if reports_resets && reset_status.is_none() {
-            warn!("No glGetGraphicsResetStatusEXT: a lost graphics device may go unnoticed");
+            warn!("No {reset_status_name}: a lost graphics device may go unnoticed");
         }
 
         Ok(SurfmanRenderingContext {
@@ -260,7 +277,9 @@ impl SurfmanRenderingContext {
     /// Has the driver lose the context, with ANGLE's `GL_CHROMIUM_lose_context`. `false`
     /// where that cannot be done, or would not be noticed.
     fn lose_by_driver(&self) -> bool {
-        if self.reset_status.is_none() || self.make_current().is_err() {
+        // Only ANGLE has it: elsewhere the address of a function that is not there need not
+        // be null.
+        if !cfg!(windows) || self.reset_status.is_none() || self.make_current().is_err() {
             return false;
         }
         let address = self
@@ -1828,6 +1847,33 @@ mod test {
         context.renew().expect("a new device");
         assert!(!context.is_device_lost());
         assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+    }
+
+    /// Where no loss can be brought about (Mesa), what can be seen is that the driver took
+    /// the request: the first context and the renewed one.
+    #[cfg(any(target_os = "linux", all(windows, feature = "no-wgl")))]
+    #[test]
+    #[expect(unsafe_code)]
+    fn a_context_is_told_of_a_reset_of_its_device() {
+        const RESET_NOTIFICATION_STRATEGY: u32 = 0x8256;
+        const LOSE_CONTEXT_ON_RESET: i32 = 0x8252;
+        let context = SoftwareRenderingContext::new(PhysicalSize::new(8, 8)).expect("a context");
+        for _ in 0..2 {
+            assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+            let mut strategy = [0];
+            // SAFETY: one integer for a name that has one.
+            unsafe {
+                context
+                    .gleam_gl_api()
+                    .get_integer_v(RESET_NOTIFICATION_STRATEGY, &mut strategy)
+            };
+            assert_eq!(strategy[0], LOSE_CONTEXT_ON_RESET);
+            let drawn = context.drawn.borrow();
+            assert!(drawn.surfman_rendering_info.reset_status.is_some());
+            drop(drawn);
+            assert!(!context.is_device_lost());
+            context.renew().expect("a new device");
+        }
     }
 
     #[test]
