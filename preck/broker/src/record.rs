@@ -2161,20 +2161,23 @@ impl ProcessRecord {
         }
     }
 
+    /// Whether the constellation gave `namespace` to the process or to a thread of it: what runs
+    /// in that namespace ends with the process. A service worker whose page the process runs is
+    /// not of it, though the process may name its numbers.
+    pub fn was_given_namespace(&self, namespace: PipelineNamespaceId) -> bool {
+        let held = self.held();
+        held.own_namespace == Some(namespace.0) || held.given_namespaces.contains(&namespace.0)
+    }
+
     /// Whether the numbers of `namespace` are the process's to name as its own (check 64): the
     /// constellation gave the namespace to it, or to a thread of a service worker's manager that
     /// speaks through it. A service worker sends through the channel of the process whose page
     /// registered it, and its numbers are of a namespace that its manager's process asked for.
     pub fn may_name_as_its_own(&self, namespace: PipelineNamespaceId) -> bool {
-        let has_registered = {
-            let held = self.held();
-            if held.own_namespace == Some(namespace.0) ||
-                held.given_namespaces.contains(&namespace.0)
-            {
-                return true;
-            }
-            !held.service_worker_registrations.is_empty()
-        };
+        if self.was_given_namespace(namespace) {
+            return true;
+        }
+        let has_registered = !self.held().service_worker_registrations.is_empty();
         has_registered &&
             SERVICE_WORKER_NAMESPACES
                 .origin_of(namespace.0)
@@ -4272,6 +4275,23 @@ mod tests {
             held.note_refusal_at(start + step * number);
         }
         assert!(!held.broke_the_rules);
+    }
+
+    #[test]
+    fn a_service_workers_namespace_is_not_given_to_the_process_of_its_page() {
+        let page = ProcessRecord::quiet("page");
+        let manager = ProcessRecord::quiet("manager");
+        let own = url("https://own.example/");
+        page.hold_origin(&own.origin());
+        page.note_service_worker_registration(pipeline(1), TEST_WEBVIEW_ID);
+        // A number that no other test uses: the namespaces of service workers are global.
+        let namespace = PipelineNamespaceId(0x7f00_1760);
+        manager.serves_service_workers_of(&own.origin());
+        manager.note_namespace(namespace);
+
+        assert!(page.may_name_as_its_own(namespace));
+        assert!(!page.was_given_namespace(namespace));
+        assert!(manager.was_given_namespace(namespace));
     }
 
     #[test]

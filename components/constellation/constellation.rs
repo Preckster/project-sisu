@@ -4081,8 +4081,14 @@ where
         message_port_callbacks: GenericCallback<MessagePortMsg>,
         source_pipeline_id: PipelineId,
     ) {
+        // A shared or service worker's messages name the page that started it, but it runs in
+        // another process and lives on when that one ends: its router is filed under no event loop.
         #[cfg(feature = "multiprocess")]
-        if let Some(event_loop) = self.event_loop_of_sender(source_pipeline_id) {
+        if let Some(event_loop) = self.event_loop_of_sender(source_pipeline_id) &&
+            event_loop
+                .process_record()
+                .is_some_and(|record| record.was_given_namespace(router_id.namespace_id))
+        {
             self.message_port_router_loops
                 .insert(router_id, event_loop.id());
         }

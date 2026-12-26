@@ -57,3 +57,8 @@ Not covered: a message that the first process forwarded just before it heard tha
 sent off is posted again by the global that no longer has the port, and may then arrive after
 messages that were posted later. While an answer is out, what the holder of the other end posts
 counts against the one that was sent what waited, and can fill its share (728).
+
+A shared or service worker's router is not filed under the process of the page that started it,
+since the worker outlives it: it is gone only when it removes the router. Nor is it covered that
+the end of a process is heard on another channel than its messages: a port that a process sent on
+just before it crashed may be heard of afterwards, and then waits for the gone router.
