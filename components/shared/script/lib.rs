@@ -240,6 +240,8 @@ pub enum ScriptThreadMessage {
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.
     UnloadDocument(PipelineId),
+    /// Scroll the page, which history loaded again, to where the one before was left.
+    RestoreScrollPosition(PipelineId, f32, f32),
     /// Notifies the script that the page around the frame with this pipeline is left or closed.
     HidePage(PipelineId, LeftPage),
     /// Notifies the script that the browser has closed this tab. It comes before anything else
@@ -316,8 +318,6 @@ pub enum ScriptThreadMessage {
         ServoUrl,
         Option<RestoredHistoryState>,
     ),
-    /// Removes inaccesible history states.
-    RemoveHistoryStates(PipelineId, Vec<HistoryStateId>),
     /// Focus a `Document` as part of the focusing steps which focuses all parent `Document`s of a
     /// newly focused `<iframe>`. Note that this is not used for the `Document` and `Element` that
     /// is gaining focus as that is handled locally in the originating `ScriptThread`.
@@ -385,6 +385,8 @@ pub enum ScriptThreadMessage {
     /// `Paint` scrolled and is updating the scroll states of the nodes in the given
     /// pipeline via the Constellation.
     SetScrollStates(PipelineId, ScrollStateUpdate),
+    /// The WebGL contexts with these numbers have lost their graphics device.
+    LoseWebGLContexts(Vec<u64>),
     /// Evaluate the given JavaScript and return a result via a corresponding message
     /// to the Constellation.
     EvaluateJavaScript(WebViewId, PipelineId, JavaScriptEvaluationId, String),

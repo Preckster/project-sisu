@@ -7,7 +7,8 @@
 
      The stubs of the Boa build that script can reach (issue #631, decision D6 of ../milestone-5.md): each throws a
      NotSupportedError that names the milestone, and the page goes on. The last three lines are of issue #705: a
-     worklet, the shared memory that a page does not have, and FinalizationRegistry, which works. On the Boa build it
+     worklet, the shared memory that a page does not have, and FinalizationRegistry, which works. Module scripts and
+     import() run since issue #1820, so their three lines check that they do. On the Boa build it
      must show what
      build-check-stubs-expected.html shows; a milestone that ports one of them changes both. It needs an origin
      (IndexedDB, service workers), so check-page.sh serves it, with the preferences that it names. `reftest-wait`
@@ -27,13 +28,15 @@ async function attempt(name, run) {
     }
 }
 
-// Adds the element, and throws the error that is reported to the window.
-function reported(name, attributes, text) {
-    return new Promise((_, reject) => {
+// Adds a module script and waits until it has called `ran`. An error of its loading or its running is thrown.
+function moduleRuns(attributes, text) {
+    return new Promise((resolve, reject) => {
+        window.ran = resolve;
         addEventListener("error", event => reject(event.error), { once: true });
-        const element = Object.assign(document.createElement(name), attributes);
-        element.textContent = text;
-        document.head.appendChild(element);
+        const script = Object.assign(document.createElement("script"), { type: "module" }, attributes);
+        script.addEventListener("error", () => reject(new Error("not loaded")));
+        script.textContent = text;
+        document.head.appendChild(script);
     });
 }
 
@@ -89,10 +92,13 @@ function collected() {
     await attempt("history.replaceState", () => history.replaceState({ a: 1 }, ""));
     await attempt("performance.mark", () => performance.mark("a", { detail: { a: 1 } }));
     await attempt("IDBObjectStore.put", store);
-    await attempt("inline module", () => reported("script", { type: "module" }, "log('a module ran')"));
-    await attempt("external module", () =>
-        reported("script", { type: "module", src: "data:text/javascript,log('a module ran')" }, ""));
-    await attempt("import()", () => import("./build-check-scripts.js"));
+    await attempt("transfer of a buffer", () => {
+        const buffer = new ArrayBuffer(1);
+        structuredClone(buffer, { transfer: [buffer] });
+    });
+    await attempt("inline module", () => moduleRuns({}, "ran()"));
+    await attempt("external module", () => moduleRuns({ src: "data:text/javascript,ran()" }, ""));
+    await attempt("import()", () => import("data:text/javascript,export default 1"));
     for (const [as, href] of [
         ["script", "data:text/javascript,1"],
         ["json", "data:application/json,1"],

@@ -22,8 +22,9 @@ split and the lockdown are off by default; the figures are for deciding when tha
   with the lockdown, and not slower on Windows.
 - **Different sites never share a process**, whatever the number of tabs: that would give up what the split is
   for.
-- **The split becomes the default first**, when what honest pages need is done, and not before a tab stops
-  keeping the process of every site that it has left (#1170).
+- **The split becomes the default first**, when what honest pages need is done. It was also not to come
+  before a tab stopped keeping the process of every site that it has left; that is done
+  ([issue #1170](#what-a-tab-keeps-of-the-sites-that-it-has-left)).
 - **The lockdown follows**, when its hardening is done. The hang of site 22 (below) is a fault of its own (#1268)
   and holds up neither default, unless its cause turns out to be the lockdown.
 
@@ -114,13 +115,15 @@ Most of the processes belong to frames: on Linux site 22 alone had 46 and 48 wit
 - **Tabs on the same site do not share a process.** Twenty tabs on one site take as many processes as twenty
   sites: the engine looks for a process of the same site only within one tab's group
   (`get_event_loop_for_new_pipeline`), and every tab here was a group of its own.
-- Every tab has a second process, that of its first `about:blank`. On Windows its share is 12 MiB with one tab.
+- Every tab had a second process, that of its first `about:blank`. On Windows its share was 12 MiB with one tab.
+  [Issue #1170](#what-a-tab-keeps-of-the-sites-that-it-has-left) has ended that; the tables above are from
+  before it and were not measured again.
 
 **One tab that goes through ten sites**, by the number of left pages that the history keeps alive:
 
 | Pages kept | Linux, one process | Linux, split | | Windows, one process | Windows, split | | Processes, split |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20 (today) | 305 | 421 | x 1.38 | 130 | 193 to 218 | x 1.48 to 1.67 | 12 |
+| 20 | 305 | 421 | x 1.38 | 130 | 193 to 218 | x 1.48 to 1.67 | 12 |
 | 20, without the first `about:blank` | 300 | 409 | x 1.36 | 128 | 186 to 207 | x 1.45 to 1.62 | 11 |
 | 3 | 273 | 310 | x 1.14 | 90 | 118 | x 1.32 | 5 |
 | 0 | 251 | 253 | x 1.01 | 68 | 77 | x 1.13 | 2 |
@@ -352,13 +355,27 @@ subtests changed. They are slow and do not hang
 - The target sites change between two visits. A difference between modes counts only if it is larger than the
   difference between two visits in one mode.
 
-## Why a tab keeps the process of its first `about:blank`
+## What a tab keeps of the sites that it has left
 
-It is the session history, and not a leak. The first address that is typed in a tab is *added* after
-`about:blank` and does not replace it (`load_url` in `components/constellation/constellation.rs`), so
-`about:blank` becomes an entry of the past. `trim_history` keeps the pages of the last 20 entries alive
-(`session_history_max_length`), so that Back is quick. `about:blank` has no site, so no other page shares its
-process, and the process stays with it.
+Until issue #1170 a tab kept the process of every site that it had left, up to 20 entries back
+(`session_history_max_length`), so that Back is quick. That of its first `about:blank` was one of them: the
+first address that was typed in a tab was added after it.
 
-The same rule keeps the process of **every site that a tab has left**, up to 20 entries back. That matters
-more than the blank page, and is issue #1170.
+Now the first address that the person gives a tab takes the place of `about:blank`, and the histories of all tabs
+together keep at most 8 left pages alive (`session_history_max_kept_pages`). The one that was left longest ago goes
+first, and is loaded again, with its `history.state`, if the history goes back to it. It is put where it was
+scrolled to, unless it has been scrolled meanwhile. A window that a page opened keeps its `about:blank` behind an
+address that the person gives it, as before: the page may have written into it.
+
+**8** is what the limit on memory leaves room for. Ten tabs of small pages on Linux take 528 MiB with the
+split and may take 680 (twice 340). A kept page costs about 17 MiB there (the table above), so 8 of them add
+about 136 MiB. This is a sum of the two measurements: ten tabs with 8 kept pages were not measured. On
+Windows ten small pages were only probably inside the limit before, and kept pages add to that.
+
+**One tab that goes through ten sites, before and after**, on Linux only: release builds of `servoshell` of
+`dev` at `4439a129557`, without and with the change, medians of three rounds in MiB.
+
+| The tab begins with | One process, before | after | Split, before | after | Processes, split, before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `about:blank` | 311 | 306 | 420 | 395 | 12 | 10 |
+| the first site | 309 | 305 | 415 | 393 | 11 | 10 |

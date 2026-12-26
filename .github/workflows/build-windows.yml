@@ -649,6 +649,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-windows failed' }
           if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-windows did not finish' }
 
+      # Nothing of a private session is in a file or in the output (PV7, issue #1874). Without
+      # `strace`: the files of the run and those of the account that changed, and the output.
+      - name: A private window leaves nothing behind (preck-shell --check-private)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
+        timeout-minutes: 15
+        run: |
+          foreach ($processes in @(), @('--multiprocess')) {
+            python etc\ci\check_private_session.py target\debug\preck-shell.exe @processes
+            if ($LASTEXITCODE -ne 0) { throw "check_private_session.py $processes failed" }
+          }
+
+      # The mark, title and pictures of a private window (issue #608).
+      - name: A private window is marked (preck-shell --check-private-look)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
+        timeout-minutes: 10
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'preck-shell-private-look.log'
+          target\debug\preck-shell.exe --check-private-look --size 600x700 --screenshot "$env:RUNNER_TEMP\preck-shell-check-windows-look.png" 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-private-look failed' }
+          if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-private-look did not finish' }
+
       - name: Keep the pictures of the page test of a second window (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -782,7 +803,7 @@ jobs:
           # Starts the window on an address, runs uia-dump on it, and ends the window and everything
           # it started, whatever happened. The exit code of uia-dump goes to $script:codes.
           $script:codes = @{}
-          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @()) {
+          function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @(), [string]$Ready = '') {
             $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
             $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
             # A window that is not given a folder keeps nothing: no read touches the account's.
@@ -793,6 +814,11 @@ jobs:
             "preck-shell process ($Label): $($shell.Id)"
             $script:codes[$Label] = 2
             try {
+              # A window that changes by itself after it opens is read once it says it is ready.
+              for ($look = 0; $Ready -and $look -lt 600 -and -not $shell.HasExited; $look++) {
+                if (Select-String -Path $log -Pattern $Ready -Quiet) { break }
+                Start-Sleep -Milliseconds 200
+              }
               & target\debug\uia-dump.exe --pid $shell.Id --wait 120 @Commands
               $script:codes[$Label] = $LASTEXITCODE
               # Keys, as a person presses them (SendKeys notation), and then a second reading of
@@ -1094,6 +1120,13 @@ jobs:
             'dump'
           )
 
+          # A private window (issue #608, rule PM4 of docs/design/ux/windows.md): its name and
+          # its first item are "Private window".
+          Read-Window 'private' @('--check-private-look') @(
+            'check-tree', 'preck\shell\uia-expected-tree-private.txt',
+            'dump'
+          ) -Ready 'preck-shell: the check passed'
+
           # The downloads button, its panel and the page of downloads (issue #348, rules DL5 to
           # DL8 of docs/design/ux/downloads.md): the window is given the address of a small file
           # (`tests/pages/download-sample.bin`) from a server on the loopback address, which it
@@ -1380,10 +1413,10 @@ jobs:
       # The pages of docs/design/boa-swap/pictures/, as the Linux part renders them: the build-check
       # page with its script, a page of classic scripts, and a page with slots. Each is loaded in
       # one process and in a content process (`--multiprocess --sandbox`: on Windows that is the
-      # pieces of the lockdown, which write no line to the log, so `ban`, the Linux check of the
-      # ban on new machine code, is not run here). check-page.sh says what each run must show; a
-      # picture of a page with a script must be the one of the page that shows the expected text
-      # without one.
+      # pieces of the lockdown, with the ban on new machine code). check-page.sh says what each run
+      # must show; `ban` also wants the line that a content process writes when Windows has refused
+      # it new machine code (issue #1870). A picture of a page with a script must be the one of the
+      # page that shows the expected text without one.
       - name: The build-check pages on the Boa build (check-page.sh)
         if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
         shell: bash
@@ -1397,7 +1430,7 @@ jobs:
           started=$SECONDS
           bash "$check" plain "$program" "$pictures/expected.png" build-check-expected.html
           bash "$check" plain "$program" "$pictures/scripts-expected.png" build-check-scripts-expected.html
-          for mode in plain processes; do
+          for mode in plain ban; do
             bash "$check" "$mode" "$program" "$pictures/boa-$mode.png"
             bash "$check" same "$pictures/expected.png" "$pictures/boa-$mode.png"
             bash "$check" "$mode" "$program" "$pictures/scripts-$mode.png" build-check-scripts.html
@@ -1405,6 +1438,98 @@ jobs:
             bash "$check" "$mode" "$program" "$pictures/slots-$mode.png" build-check-slots.html
           done
           echo "The page loads on Boa took $((SECONDS - started)) s"
+
+      # The browser window on Boa (issue #1829), as on Linux, and a build of it that a person can try:
+      # it holds the licence page of its own build (etc/ci/licence_pages.py boa), which is written over
+      # the checked-in one before the program is built. servoshell.exe
+      # is there from the step above, which `mach build` looks for after any build.
+      - name: Build the browser window on Boa, with its licence page (.\mach build -p preck-shell)
+        id: build-boa-shell
+        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
+        timeout-minutes: 45
+        env:
+          CARGO_ABOUT_VERSION: 0.9.3
+          CARGO_ABOUT_SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = cargo tree --locked -p preck-shell --no-default-features --features window,boa -e normal,build --prefix none
+          if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
+          if ($packages -match '^mozjs') { throw 'the Boa build of preck-shell brings SpiderMonkey' }
+          $name = "cargo-about-$env:CARGO_ABOUT_VERSION-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          curl.exe --proto '=https' --tlsv1.2 -fsSL -o $archive "https://github.com/EmbarkStudios/cargo-about/releases/download/$env:CARGO_ABOUT_VERSION/$name.tar.gz"
+          if ($LASTEXITCODE -ne 0) { throw 'cargo-about could not be downloaded' }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:CARGO_ABOUT_SHA256) { throw 'cargo-about is not the file of the checksum' }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'cargo-about could not be unpacked' }
+          $env:PATH = "$(Join-Path $env:RUNNER_TEMP $name);$env:PATH"
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed' }
+          # cargo-about reads the licence of a Git dependency from Cargo's checkout, which has Windows
+          # line ends here, and about.toml holds the checksum of the file as the repository has it.
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+          foreach ($file in Get-ChildItem "$cargoHome\git\checkouts\boa-*\*\LICENSE-MIT") {
+            [IO.File]::WriteAllText($file.FullName, [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n"))
+          }
+          python etc\ci\licence_pages.py boa
+          if ($LASTEXITCODE -ne 0) { throw 'the licence page of the Boa build could not be written' }
+          .\mach build --media-stack dummy --locked -p preck-shell --no-default-features --features window,boa
+          if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell on Boa failed' }
+
+      - name: The browser window's self-check on Boa (preck-shell --check)
+        if: ${{ !cancelled() && steps.build-boa-shell.conclusion == 'success' && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: |
+          function Test-Shell {
+            target\debug\preck-shell.exe @args | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "preck-shell $args failed" }
+          }
+          foreach ($processes in @(), @('--multiprocess')) {
+            $profile = Join-Path $env:RUNNER_TEMP "preck-boa-$($processes.Count)"
+            Test-Shell @processes --check
+            Test-Shell @processes --check-tabs --profile $profile
+            Test-Shell @processes --check-tabs-again --profile $profile
+            Test-Shell @processes --check-downloads --profile "$profile-downloads" --downloads-folder "$profile-files"
+            # A private window (issue #1874): nothing of it is left, and it has its mark.
+            python etc\ci\check_private_session.py target\debug\preck-shell.exe @processes
+            if ($LASTEXITCODE -ne 0) { throw "check_private_session.py $processes failed" }
+            Test-Shell @processes --check-private-look --size 600x700 --screenshot "$profile-private.png"
+          }
+          Test-Shell --multiprocess --sandbox --check
+
+      - name: Collect the window on Boa for a person to try, and run it from there
+        id: collect-boa
+        if: ${{ !cancelled() && steps.build-boa-shell.conclusion == 'success' && github.job == 'boa' }}
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-try-boa'
+          & .\etc\ci\collect-windows-build.ps1 -Stage $stage -TargetDir debug -Programs 'preck-shell.exe' `
+            -Commit $env:GITHUB_SHA -Origin "run $env:GITHUB_RUN_ID of the Windows build and test workflow"
+          @"
+          Try build of the browser's window on Boa, the new JavaScript engine (not for everyday use)
+
+          Built from commit $env:GITHUB_SHA. Start preck-shell.exe, and keep all the files together.
+          The program is unsigned: in "Windows protected your PC" choose "More info", then "Run anyway".
+          It is a debug build and slow, and many sites do not work yet on Boa (see "Building
+          with Boa" in the repository), and it plays no audio or video. The licences: LICENCES.html and the folder licences.
+          "@ | Set-Content -Encoding utf8 "$stage\README.txt"
+          $away = Join-Path $env:RUNNER_TEMP 'windows-try-boa-run'
+          Copy-Item $stage $away -Recurse
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Set-Location $away
+          .\preck-shell.exe --multiprocess --sandbox --check | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed in the collected copy' }
+
+      # As the SpiderMonkey download: a pull request builds it and uploads nothing.
+      - name: Upload the window on Boa (kept for 14 days)
+        if: ${{ !cancelled() && steps.collect-boa.conclusion == 'success' && env.PUBLISH == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-try-build-boa-${{ github.sha }}
+          path: ${{ runner.temp }}\windows-try-boa\
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Keep the pictures of the Boa build (kept for 14 days)
         if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
@@ -1509,6 +1634,27 @@ jobs:
         run: |
           cargo test --locked -p preck-shell --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
+
+      # Issue #1870: the page tests of the window on Boa (the part "servoshell on Boa", after its
+      # build of the window), with the pages in content processes under the lockdown, and so under
+      # the ban on new machine code (`ProhibitDynamicCode`). Each content process tries to make new
+      # machine code when it has locked itself down, does not start unless Windows refuses it, and
+      # writes the line that the step asks for, so that a run without the ban cannot pass. A test
+      # that does not run on Boa yet says why where it is marked as ignored.
+      - name: The page tests of preck-shell on Boa under the ban on new machine code (cargo test)
+        if: ${{ !cancelled() && steps.build-boa-shell.conclusion == 'success' && github.job == 'boa' }}
+        env:
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+          PRECK_SHELL_TEST_SANDBOX: '1'
+        timeout-minutes: 40
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'preck-shell-boa-page-tests.log'
+          & {
+            cargo test --locked -p preck-shell --no-default-features --features window,boa --test '*' --no-fail-fast
+          } 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'the page tests of preck-shell failed on Boa' }
+          $said = '^\[content (\d+)\] preck-lockdown: content process \1: new machine code is banned'
+          if (-not (Select-String -Path $log -Pattern $said -Quiet)) { throw 'no content process said that new machine code is banned' }
 
       # Issue #934: every page test of the window with the pages in content processes
       # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.

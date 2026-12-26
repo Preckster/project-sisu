@@ -5,8 +5,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012,
-#1040, #1243, #1392, #1449 and #1671). The Boa build loads all of them; the SpiderMonkey build loads named.html, which
-is about code that both engines share, and open.html, whose lines say what the Boa build is to do as SpiderMonkey does.
+#1040, #1243, #1392, #1449, #1671, #1820, #1866 and #1867). The Boa build loads all of them; the SpiderMonkey build loads
+named.html and scripts.html, which are about code that both engines share, and open.html, whose lines say what the Boa
+build is to do as SpiderMonkey does.
 blobs.html runs on SpiderMonkey too, in components/servo/tests/multiprocess/blob_slices_collected.rs.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
@@ -29,6 +30,8 @@ from pathlib import Path
 PAGES = [
     ("index.html", "W625", 84, []),
     ("named.html", "W632", 42, []),
+    ("scripts.html", "W1866", 10, []),
+    ("imports.html", "W1820", 6, []),
     ("prototypes.html", "W1011", 18, []),
     ("caches.html", "W1040", 7, []),
     ("open.html", "W1243", 16, []),
@@ -36,13 +39,13 @@ PAGES = [
     ("incumbent.html", "W1449", 3, ["--pref", "dom_testbinding_enabled=true"]),
     ("rejections.html", "W1449", 1, []),
     ("leaving.html", "W1449", 1, ["--multiprocess", "--exit"]),
+    ("console.html", "W1867", 3, []),
     ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled"]),
     ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled", "--multiprocess"]),
-    # 40 without the worker's 20: Boa cannot start one yet.
     (
         "blobs.html",
         "W1392",
-        40,
+        60,
         [
             "--pref=dom_testutils_enabled",
             "--pref=dom_servo_helpers_enabled",

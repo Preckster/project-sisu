@@ -384,6 +384,12 @@ fn refuse_to_keep(msg: CoreResourceMsg) -> Option<CoreResourceMsg> {
             FileManagerThreadMsg::PromoteMemory(..) |
             FileManagerThreadMsg::SetBlobURLPolicy(..) |
             FileManagerThreadMsg::SelectFiles(..),
+        ) |
+        CoreResourceMsg::FileManagerForProcess(
+            _,
+            FileManagerThreadMsg::PromoteMemory(..) |
+            FileManagerThreadMsg::SetBlobURLPolicy(..) |
+            FileManagerThreadMsg::SelectFiles(..),
         ) => None,
         // The request is cancelled before it starts, but its preload would still be noted.
         CoreResourceMsg::Fetch(mut request_builder, channels) => {
@@ -1038,16 +1044,21 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
                 let history_states = http_state.history_states.read();
-                consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
+                consumer.send_or_ignore(history_states.get(&history_state_id).cloned().flatten());
             },
             CoreResourceMsg::SetHistoryState(history_state_id, structured_data) => {
                 let mut history_states = http_state.history_states.write();
-                history_states.insert(history_state_id, structured_data);
+                // A deleted state stays deleted. With several processes a page's state can
+                // arrive after the constellation, which hears of it on another channel, has
+                // deleted it.
+                if history_states.get(&history_state_id) != Some(&None) {
+                    history_states.insert(history_state_id, Some(structured_data));
+                }
             },
             CoreResourceMsg::RemoveHistoryStates(states_to_remove) => {
                 let mut history_states = http_state.history_states.write();
                 for history_state in states_to_remove {
-                    history_states.remove(&history_state);
+                    history_states.insert(history_state, None);
                 }
             },
             CoreResourceMsg::GetCacheEntries(sender) => {
@@ -1062,6 +1073,14 @@ impl ResourceChannelManager {
             CoreResourceMsg::ToFileManager(msg) => {
                 self.resource_manager.filemanager(is_private).handle(msg)
             },
+            CoreResourceMsg::FileManagerForProcess(process, msg) => self
+                .resource_manager
+                .filemanager(is_private)
+                .handle_for_process(process, msg),
+            CoreResourceMsg::ProcessFilesEnded(process) => self
+                .resource_manager
+                .filemanager(is_private)
+                .process_ended(process),
             CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline_id, sender) => {
                 let total = self
                     .resource_manager

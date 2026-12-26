@@ -96,16 +96,23 @@ impl WebGLThreads {
     }
 
     /// Sends a message to remove the resources for a `Painter` with the given [`PainterId`].
-    /// Returns `true` if clearing resources was successful and `false` otherwise.
-    pub fn clear_painter_resources(&self, painter_id: PainterId) -> bool {
-        let (webgl_exit_sender, webgl_exit_receiver) =
-            generic_channel::channel().expect("Failed to create IPC channel!");
+    /// With `lose_contexts` its WebGL contexts go too, as their graphics device is lost.
+    /// Returns the contexts that went, each with the `WebView` of its page, or `None` if the
+    /// thread did not answer.
+    pub fn clear_painter_resources(
+        &self,
+        painter_id: PainterId,
+        lose_contexts: bool,
+    ) -> Option<Vec<(WebViewId, u64)>> {
+        let (sender, receiver) = generic_channel::channel().expect("Failed to create IPC channel!");
         self.0
             .send(WebGLMsg::ClearPainterResources(
                 painter_id,
-                webgl_exit_sender,
+                lose_contexts,
+                sender,
             ))
-            .is_ok_and(|_| webgl_exit_receiver.recv().is_ok())
+            .ok()?;
+        receiver.recv().ok()
     }
 
     /// Inform the WebGLThreads that WebRender has finished rendering a particular WebGL context,
@@ -139,6 +146,9 @@ pub enum WebGLMsg {
     ),
     /// Drops a WebGLContext.
     RemoveContext(WebGLContextId),
+    /// Makes a context that was lost anew, with the same id (#1416). The answer is an error
+    /// if the context is not lost, or may not be restored.
+    RestoreContext(WebGLContextId, GenericSender<Result<(), String>>),
     /// Runs a WebGLCommand in a specific WebGLContext.
     WebGLCommand(WebGLContextId, WebGLCommand, WebGLCommandBacktrace),
     /// Runs a WebXRCommand (WebXR layers need to be created in the WebGL
@@ -154,8 +164,9 @@ pub enum WebGLMsg {
     /// readily releaseable via the `SwapChain`. This can happen when the context is
     /// released in the WebGLThread while the contents are being rendered by WebRender.
     FinishedRenderingToContext(WebGLContextId),
-    /// Frees all resources associated with a particular `Painter`.
-    ClearPainterResources(PainterId, GenericSender<()>),
+    /// Frees all resources associated with a particular `Painter`, and if the flag is set its
+    /// contexts too. The answer names the contexts that went.
+    ClearPainterResources(PainterId, bool, GenericSender<Vec<(WebViewId, u64)>>),
     /// Frees all resources and closes the thread.
     Exit,
 }
@@ -249,6 +260,13 @@ impl WebGLMsgSender {
             sender,
             size_returner,
         ))
+    }
+
+    /// Ask for a lost context to be restored.
+    #[inline]
+    pub fn send_restore(&self, sender: GenericSender<Result<(), String>>) -> WebGLSendResult {
+        self.sender
+            .send(WebGLMsg::RestoreContext(self.ctx_id, sender))
     }
 
     #[inline]

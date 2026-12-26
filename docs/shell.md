@@ -122,7 +122,7 @@ You do not need to build anything to try the window, or to test servoshell with 
 
 **Download from a release (issue #234).** Every published release has, in its list of files, `shell-<version>-windows-x64.zip` and `shell-<version>-windows-x64.zip.sha256`, made from the release's tag and attached by `.github/workflows/release-build.yml` ([checks/releases.md](checks/releases.md#releases)). Unlike the test download, no sign-in is needed, and it does not expire. It is a release build of `preck-shell.exe` only (no `servoshell.exe`), with the DLLs, the `resources` folder, `LICENSE`, `SOURCE.txt`, the folder `licences` and a `README.txt`, and the same remarks as above apply: unsigned, unfinished, SmartScreen. To check the zip, compare `(Get-FileHash -Algorithm SHA256 shell-<version>-windows-x64.zip).Hash` with the digits in the `.sha256` file (on Linux, `sha256sum -c shell-<version>-windows-x64.zip.sha256`). If a release has no zip yet, the workflow is still running or it failed: see [the runs of the workflow](https://github.com/preck-dev/project-sisu/actions/workflows/release-build.yml).
 
-**A release is older than `dev`, and may be older than this page.** The newest, 0.5.0, was made from `dev` of 25 December 2026. What was merged into `dev` after it is in a test build of `dev` only.
+**A release is older than `dev`, and may be older than this page.** The newest, 0.5.1, is 0.5.0, which was made from `dev` of 25 December 2026, with a few corrections. What else was merged into `dev` since then is in a test build of `dev` only.
 
 ## Using it
 
@@ -230,7 +230,7 @@ A published build has to carry the licences of its parts and say where its sourc
 
 - **On Linux (x86-64 and aarch64)** a content process cannot open files, but for a few that describe the machine, to read; it cannot make sockets or start programs. A mount namespace, or Landlock where user namespaces are refused, holds the paths ([the Linux lockdown](design/process-lockdown-linux.md)). What stays open, signals among it, is in section 2.5 of that note.
 - **On Windows** a content process can open nothing by name (no file, registry key, other process or pipe), start no program and not call into the window system. Windows 10 has not been tried ([the Windows lockdown, 5.15](design/process-lockdown-windows.md#515-the-switch-945)).
-- **What it does not hold, on both.** The engine of the window makes machine code at run time, so new machine code is not banned. A content process still asks the window's process for what it needs, and that process does not yet check all of it ([what is left](design/process-broker.md#6-what-is-left)). The window's process, which decodes what comes from the network and draws the window, is not locked down. A content process plays no audio or video on Linux.
+- **What it does not hold, on both.** The window that is released is built on SpiderMonkey, whose engine makes machine code at run time, so new machine code is not banned there (a build on Boa bans it: [Building with Boa](building.md)). A content process still asks the window's process for what it needs, and that process does not yet check all of it ([what is left](design/process-broker.md#6-what-is-left)). The window's process, which decodes what comes from the network and draws the window, is not locked down. A content process plays no audio or video on Linux.
 - **A system with neither a user namespace nor Landlock.** No content process is started with less protection, nothing is asked of the site, and the tab shows "Pages cannot be locked down on this system", with what can be done: turn on Landlock (Linux 5.13 or newer) or allow user namespaces and start the browser again, or start it without `--sandbox`. The test of this takes both away from itself with a system call filter (`preck/shell/tests/no_lockdown_page.rs`).
 - **Where a window is already open,** a start with `--sandbox` does not hand its address to it, as that window may have no lockdown: it opens a window of its own, which keeps nothing. Give it a folder of its own with `--profile` to keep things.
 
@@ -700,11 +700,11 @@ With `--card-for-pages` the engine draws on the system's graphics adapter (`Soft
 - **It tries three times**, a second apart.
 - **Then, on Windows, the processor draws the pages** for the rest of the run. The same happens at once after more than 6 losses in 2 minutes (a reset that several windows notice counts once). The window says once: "The graphics card stopped working. Pages are now drawn by the processor, which may be slower." The line goes at the next key.
 - **On Linux the processor cannot take over** in the same run ([below](#software-on-linux)): after the third try, or the seventh loss, the window says that pages can no longer be drawn and that the browser has to be started again. The same is said where the processor fails too.
-- **A page with WebGL** goes on like any other on Windows, where WebGL is not on the card. On Linux it still ends the drawing at the first loss.
+- **A page with WebGL** goes on like any other on Windows, where WebGL is not on the card. On Linux its WebGL contexts are lost: the page is told (`webglcontextlost`), and a page that asks for it gets them back (`webglcontextrestored`), empty, as the WebGL specification says. A canvas of a page that does not ask stays empty until the page makes a new one or is loaded again. After more than 3 losses in 2 minutes none is restored or made until the browser is started again.
 
 `preck-shell --check --lose-card --card-for-pages` takes the pages' device away as well, after two pictures, and fails if no picture is taken from a new one. The device itself is left as it is: the engine is only told that it is lost.
 
-**Why it is not the default yet.** On Linux WebGL does not survive a lost card, and none of the above has been tried with a real loss.
+**Why it is not the default yet.** None of the above has been tried with a real loss.
 
 ### The picture stays on the card (`--share-picture`)
 

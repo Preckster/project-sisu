@@ -15,9 +15,12 @@ a build needs no cargo-about. This script is what keeps them true:
     python3 etc/ci/licence_pages.py check          # fails when a page is not what cargo-about writes now
     python3 etc/ci/licence_pages.py write          # writes the pages again, after Cargo.lock changed
     python3 etc/ci/licence_pages.py fill TAG       # puts the tag of a release into the pages; no cargo-about
+    python3 etc/ci/licence_pages.py boa            # the browser window's page as its Boa build has it
     python3 etc/ci/licence_pages.py --self-test
 
-`check` also generates, without keeping them, the page of a build that has the `boa` feature and
+`boa` writes that page over preck/shell/LICENCES.html, so that a Boa build of the window that is handed
+to a person holds its own licences; it is for a build machine and is not committed. `check` also
+generates, without keeping them, that page, the page of a build that has the `boa` feature and
 the page of one that has not, and tests what each says (VARIANTS below). The template marks the parts
 that belong to one package (`<!-- if-package NAME -->`, see select()), so that the page of a program
 that does not hold the engine, or SQLite, does not say that it does. Run it from anywhere in
@@ -118,6 +121,8 @@ class Variant:
     lacks: list = field(default_factory=list)
     # (package, notice): a part of the page that lists the package must also hold the notice.
     notices: list = field(default_factory=list)
+    # False: built with `--no-default-features`.
+    default_features: bool = True
 
 
 # The part of the page that the legal check of the list of towns asks for (issue #374; `docs/licences.md`,
@@ -204,9 +209,26 @@ CLDR_LINES = [
     "Copyright © 2015-2024 Unicode, Inc.",
 ]
 
-# `boa` is a feature of preck-js that no program turns on yet. These two pages show what a program
-# that turns it on will list, and that one that does not lists none of it.
+# The browser window on Boa (docs/building.md, "Building with Boa"): what its own page holds, and the
+# engine's in place of SpiderMonkey.
+BOA_WINDOW = Variant(
+    "preck-shell on Boa",
+    "preck/shell/Cargo.toml",
+    features="window,boa",
+    default_features=False,
+    packages=["servo", "preck-shell", "iced", "boa_engine", "wasmtime"],
+    no_packages=["mozjs_sys", "freetype-sys"],
+    holds=[TOWNS_HEADING, *TOWNS_LINES, *INTER_LINES, *CLDR_LINES],
+    notices=[
+        *[(name, "Copyright 2019 Héctor Ramón, Iced contributors") for name in ICED_PACKAGES],
+        *[(name, "Copyright (c) 2019 Jason Williams") for name in BOA_PACKAGES],
+    ],
+)
+
+# These pages show what a program that turns `boa` on lists, and that one that does not lists none
+# of it.
 VARIANTS = [
+    BOA_WINDOW,
     Variant(
         "preck-js with the boa feature",
         "preck/js/Cargo.toml",
@@ -240,7 +262,7 @@ RETRY_PAUSES = [10, 30, 90]
 def run_until_clarified(command: list, run: Callable = subprocess.run, sleep: Callable = time.sleep) -> None:
     """Run `cargo about generate`, and again while it says that it could not use an entry of about.toml."""
     for pause in [*RETRY_PAUSES, None]:
-        done = run(command, cwd=ROOT, capture_output=True, text=True)
+        done = run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
         if done.returncode != 0:
             raise Failure(f"cargo about failed (exit {done.returncode}):\n{done.stdout}{done.stderr}")
         warnings = "\n".join(line for line in done.stderr.splitlines() if CLARIFY_FAILED in line)
@@ -256,7 +278,7 @@ def run_until_clarified(command: list, run: Callable = subprocess.run, sleep: Ca
         sleep(pause)
 
 
-def run_cargo_about(manifest: str, features: str) -> str:
+def run_cargo_about(manifest: str, features: str, default_features: bool = True) -> str:
     """The page that cargo-about writes for one program, as text."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "page.html"
@@ -273,6 +295,8 @@ def run_cargo_about(manifest: str, features: str) -> str:
             "--output-file",
             str(out),
         ]
+        if not default_features:
+            command.append("--no-default-features")
         if features:
             command += ["--features", features]
         command.append(TEMPLATE)
@@ -282,7 +306,7 @@ def run_cargo_about(manifest: str, features: str) -> str:
 
 def check_version() -> None:
     try:
-        done = subprocess.run(["cargo", "about", "--version"], capture_output=True, text=True)
+        done = subprocess.run(["cargo", "about", "--version"], capture_output=True, text=True, encoding="utf-8")
     except FileNotFoundError:
         done = None
     if done is None or done.returncode != 0:
@@ -354,8 +378,8 @@ def select(template_output: str) -> str:
     return "\n".join(kept)
 
 
-def generate(manifest: str, features: str, ref: str = CHECKED_IN_REF) -> str:
-    return with_ref(select(run_cargo_about(manifest, features)), ref)
+def generate(manifest: str, features: str, ref: str = CHECKED_IN_REF, default_features: bool = True) -> str:
+    return with_ref(select(run_cargo_about(manifest, features, default_features)), ref)
 
 
 def mistakes_in(
@@ -427,7 +451,7 @@ NOTICES_REVIEWED: dict = {
 }
 
 
-def build_packages(manifest: str, features: str, target: str) -> list:
+def build_packages(manifest: str, features: str, target: str, default_features: bool = True) -> list:
     """The packages that a program is built from for `target` (`cargo metadata`), without our own and
     without those that only the tests use. Each is a dict of the metadata: name, version, license,
     manifest_path."""
@@ -442,9 +466,11 @@ def build_packages(manifest: str, features: str, target: str) -> list:
         "--filter-platform",
         target,
     ]
+    if not default_features:
+        command.append("--no-default-features")
     if features:
         command += ["--features", features]
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     if done.returncode != 0:
         raise Failure(f"cargo metadata failed for {manifest} (exit {done.returncode}):\n{done.stderr[-2000:]}")
     meta = json.loads(done.stdout)
@@ -504,11 +530,11 @@ def notice_mistakes(name: str, page: str, packages: Sequence) -> list:
     return problems
 
 
-def notice_problems(name: str, page: str, manifest: str, features: str) -> list:
+def notice_problems(name: str, page: str, manifest: str, features: str, default_features: bool = True) -> list:
     """`notice_mistakes` for the packages of a program, for each of NOTICE_TARGETS."""
     problems: list = []
     for target in NOTICE_TARGETS:
-        for problem in notice_mistakes(name, page, build_packages(manifest, features, target)):
+        for problem in notice_mistakes(name, page, build_packages(manifest, features, target, default_features)):
             if problem not in problems:
                 problems.append(problem)
     return problems
@@ -562,9 +588,8 @@ def check() -> int:
             print(f"{page.program}: {page.path} is up to date")
     for variant in VARIANTS:
         print(f"{variant.name}: generating the page")
-        fresh = generate(variant.manifest, variant.features)
-        problems += mistakes_in(variant.name, fresh, **expectations(variant))
-        problems += notice_problems(variant.name, fresh, variant.manifest, variant.features)
+        fresh, found = variant_page(variant)
+        problems += found
     if problems:
         print("\nlicence pages: FAILED", file=sys.stderr)
         for problem in problems:
@@ -589,6 +614,27 @@ def write() -> int:
             return 1
         (ROOT / page.path).write_text(text, encoding="utf-8", newline="")
         print(f"wrote {page.path} ({len(text)} bytes)")
+    return 0
+
+
+def variant_page(variant: Variant) -> tuple:
+    """The page of a variant, and what is wrong with it."""
+    text = generate(variant.manifest, variant.features, default_features=variant.default_features)
+    problems = mistakes_in(variant.name, text, **expectations(variant))
+    problems += notice_problems(variant.name, text, variant.manifest, variant.features, variant.default_features)
+    return text, problems
+
+
+def write_boa() -> int:
+    check_version()
+    text, problems = variant_page(BOA_WINDOW)
+    problems = check_pins() + problems
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 1
+    path = "preck/shell/LICENCES.html"
+    (ROOT / path).write_text(text, encoding="utf-8", newline="")
+    print(f"wrote {path}, the page of the window on Boa ({len(text)} bytes)")
     return 0
 
 
@@ -771,7 +817,7 @@ def notice_self_test() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", choices=["check", "write", "fill"], default="check")
+    parser.add_argument("command", nargs="?", choices=["check", "write", "fill", "boa"], default="check")
     parser.add_argument("tag", nargs="?", help="for `fill`: the tag of the release, or a commit")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -782,6 +828,8 @@ def main() -> int:
             if not args.tag:
                 parser.error("fill needs the tag")
             return fill(args.tag)
+        if args.command == "boa":
+            return write_boa()
         return write() if args.command == "write" else check()
     except Failure as failure:
         print(f"licence pages: {failure}", file=sys.stderr)

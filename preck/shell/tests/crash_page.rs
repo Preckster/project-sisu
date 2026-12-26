@@ -23,6 +23,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::broken::failure::Kind;
 use preck_shell::engine::{Engine, run_pages_in_content_processes};
@@ -205,6 +209,8 @@ fn text(engine: &Engine) -> String {
 #[test]
 fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on() {
     run_pages_in_content_processes(Some(env!("CARGO_BIN_EXE_preck-shell").into()));
+    // Under the system's lockdown too where the run asks for it.
+    processes::as_asked();
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
     let port = listener.local_addr().unwrap().port();

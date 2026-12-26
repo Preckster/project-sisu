@@ -14,8 +14,10 @@ use iced_runtime::{Action, task};
 
 use super::events::subscription;
 use super::*;
+use crate::closed_tabs::KEPT_FOR;
 
 mod check;
+mod private_check;
 mod tabs_check;
 
 /// A message, and whom it is for.
@@ -27,6 +29,8 @@ pub(super) enum Routed {
     Every(Message),
     /// The window with this id has been closed.
     Closed(window::Id),
+    /// `KEPT_FOR` has passed since the private session with this number ended.
+    PrivateTimeUp(u64),
     /// The page test of a second window looks again.
     Check,
     /// A picture that the page test asked for.
@@ -45,10 +49,12 @@ pub(super) struct Windows {
     check: Option<check::Run>,
     /// The page test of the tabs of last time with two windows.
     tabs_check: Option<tabs_check::Run>,
+    /// The page test of a private window.
+    private_check: Option<private_check::Run>,
 }
 
-/// How a window is opened, at `size` logical pixels.
-fn settings(options: &Options) -> window::Settings {
+/// How a window of this `kind` is opened, at the size that `options` give.
+fn settings(options: &Options, kind: WindowKind) -> window::Settings {
     let (width, height) = options.size;
     window::Settings {
         size: Size::new(width as f32, height as f32),
@@ -58,6 +64,8 @@ fn settings(options: &Options) -> window::Settings {
         visible: !bridge::HIDE_UNTIL_INSTALLED,
         // The window draws its own title bar unless the system's is asked for.
         decorations: options.system_title_bar || !OWN_TITLE_BAR,
+        // The system's own close must ask too, before a private download is cancelled (PV5).
+        exit_on_close_request: !kind.is_private(),
         ..window::Settings::default()
     }
 }
@@ -81,7 +89,7 @@ pub(super) fn run(options: Options) -> iced::Result {
 
 impl Windows {
     fn boot(mut options: Options) -> (Windows, Task<Routed>) {
-        let settings = settings(&options);
+        let settings = settings(&options, WindowKind::Ordinary);
         // The pictures of the page test are its own, not those of a run for one picture.
         let check = options
             .check_windows
@@ -93,6 +101,10 @@ impl Windows {
                 .inspect_err(|why| eprintln!("preck-shell: the check failed: {why}"))
                 .ok()
         });
+        let private_check = options
+            .check_private
+            .clone()
+            .map(|which| private_check::Run::start(which, options.screenshot.take()));
         let (mut app, started) = App::boot(options);
         if tabs_check.as_ref().is_some_and(tabs_check::Run::is_first) {
             let profile = crate::settings::profile::change(
@@ -117,6 +129,7 @@ impl Windows {
             ended: false,
             check,
             tabs_check,
+            private_check,
         };
         let mut tasks = vec![when_open(id, opened, started)];
         // The other windows of last time (rule WN8), each after the one before it.
@@ -148,7 +161,7 @@ impl Windows {
 
     /// Whether a page test of several windows runs.
     pub(super) fn checks(&self) -> bool {
-        self.check.is_some() || self.tabs_check.is_some()
+        self.check.is_some() || self.tabs_check.is_some() || self.private_check.is_some()
     }
 
     fn title(&self, id: window::Id) -> String {
@@ -182,11 +195,21 @@ impl Windows {
         match routed {
             Routed::One(id, message) => self.one(id, message),
             Routed::Every(message) => self.every(&message),
-            Routed::Closed(id) => self.closed(id),
+            Routed::Closed(id) => self.closed(id, address::after),
+            Routed::PrivateTimeUp(session) => {
+                if let Some((_, app)) = self.open.first() {
+                    app.program.private_time_is_up(session);
+                }
+                Task::none()
+            },
             Routed::Check if self.tabs_check.is_some() => self.tabs_check_step(),
+            Routed::Check if self.private_check.is_some() => self.private_check_step(),
             Routed::Check => self.check_step(),
             Routed::Picture(picture) if self.tabs_check.is_some() => {
                 self.tabs_check_picture(&picture)
+            },
+            Routed::Picture(picture) if self.private_check.is_some() => {
+                self.private_check_picture(&picture)
             },
             Routed::Picture(picture) => self.check_picture(&picture),
         }
@@ -234,22 +257,28 @@ impl Windows {
         )
     }
 
-    /// Opens the window that a command "New window" asked for (rule WN1).
+    /// Opens the window that a command "New window" or "New private window" asked for (rules
+    /// WN1 and WN9).
     fn open_asked(&mut self) -> Task<Routed> {
-        let Some(asked) = self
+        let Some((at, kind)) = self
             .open
-            .iter_mut()
-            .find_map(|(_, app)| std::mem::take(&mut app.wants_window).then_some(app))
+            .iter()
+            .enumerate()
+            .find_map(|(at, (_, app))| Some((at, app.wants_window?)))
         else {
             return Task::none();
         };
-        let (app, started) = asked.another();
+        // One window, also when several windows heard what asked for it.
+        for (_, app) in &mut self.open {
+            app.wants_window = None;
+        }
+        let (app, started) = self.open[at].1.another(kind);
         self.add(app, started)
     }
 
     /// Opens a window for `app`, which then does what it `started` with.
     fn add(&mut self, mut app: App, started: Task<Message>) -> Task<Routed> {
-        let (id, opened) = window::open(settings(&app.options));
+        let (id, opened) = window::open(settings(&app.options, app.kind));
         app.access.window = Some(id);
         self.open.push((id, app));
         self.front = id;
@@ -257,7 +286,11 @@ impl Windows {
     }
 
     /// A window has been closed, with its tabs (rule WN7). The program ends with the last.
-    fn closed(&mut self, id: window::Id) -> Task<Routed> {
+    /// `after` is the timer ([`address::after`]; a test has one that does not wait).
+    fn closed<F>(&mut self, id: window::Id, after: impl FnOnce(Duration) -> F) -> Task<Routed>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let Some(at) = self.at(id) else {
             return Task::none();
         };
@@ -267,6 +300,7 @@ impl Windows {
         }
         let (_, mut gone) = self.open.remove(at);
         gone.put_tabs_away();
+        let was_private = gone.kind.is_private();
         drop(gone);
         bridge::remove(id);
         frame::remove(id);
@@ -275,7 +309,16 @@ impl Windows {
         {
             self.front = *last;
         }
-        self.follow(None)
+        // The choices for blocking of the session that ended stay for late requests, but not
+        // for ever (rule PV4).
+        let program = &self.open[0].1.program;
+        let timer = if was_private && program.private_windows() == 0 {
+            let session = program.private_session();
+            Task::perform(after(KEPT_FOR), move |()| Routed::PrivateTimeUp(session))
+        } else {
+            Task::none()
+        };
+        Task::batch([self.follow(None), timer])
     }
 }
 
@@ -409,9 +452,11 @@ mod tests {
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::focusable;
     use iced::advanced::{Layout, layout};
+    use iced::futures::FutureExt;
     use iced::widget::{column, text_input};
 
     use super::*;
+    use crate::switch::Blocker as SwitchBlocker;
 
     type FieldState =
         text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>;
@@ -444,6 +489,112 @@ mod tests {
                 .is_focused()
         });
         assert_eq!(focused, [true, false]);
+    }
+
+    /// The system's close of a private window is heard, so that it can ask (rule PV5); that of
+    /// an ordinary one closes it.
+    #[test]
+    fn a_private_window_does_not_close_by_itself() {
+        let options = Options::default();
+        assert!(settings(&options, WindowKind::Ordinary).exit_on_close_request);
+        assert!(!settings(&options, WindowKind::Private).exit_on_close_request);
+    }
+
+    /// What private windows chose for blocking is kept for `KEPT_FOR` after the last one has
+    /// closed, for late requests, and no longer (rule PV4). The timer of an earlier session
+    /// does nothing to a later one.
+    #[test]
+    fn the_private_choices_for_blocking_are_forgotten_after_a_time() {
+        const PAGE: &str = "https://example.org/a";
+        let folder = tempfile::tempdir().expect("a folder");
+        let options = Options {
+            profile: Some(folder.path().to_owned()),
+            ..Options::default()
+        };
+        let system = look::System {
+            dark: false,
+            contrast: None,
+        };
+        let (mut ordinary, _) = App::without_engine(options, system);
+        ordinary.site.set_blocker(SwitchBlocker::On);
+        let program = ordinary.program.clone();
+        // What the blocker of private pages asks.
+        let asked = ordinary.site.shared();
+        let mut windows = Windows {
+            open: vec![(window::Id::unique(), ordinary)],
+            front: window::Id::unique(),
+            ended: false,
+            check: None,
+            tabs_check: None,
+            private_check: None,
+        };
+        // A private window in which blocking is turned off for the site.
+        let open = |windows: &mut Windows| {
+            let mut app = App::window_as(
+                program.clone(),
+                Options::default(),
+                system,
+                WindowKind::Private,
+            );
+            if !asked.is_off_for_private(PAGE) {
+                let _ = app.site.turn(PAGE);
+            }
+            let id = window::Id::unique();
+            windows.open.push((id, app));
+            id
+        };
+        // Closes a window: how long the timers that were started are for, and their messages.
+        let close = |windows: &mut Windows, id| {
+            let mut waits = Vec::new();
+            let task = windows.closed(id, |delay| {
+                waits.push(delay);
+                std::future::ready(())
+            });
+            let mut due = Vec::new();
+            if let Some(mut stream) = task::into_stream(task) {
+                // A task of Iced's gives way once before its first message, so it is asked
+                // more than once. What the other windows do may never end: hence the limit.
+                for _ in 0..1000 {
+                    match stream.next().now_or_never() {
+                        Some(Some(Action::Output(message @ Routed::PrivateTimeUp(_)))) => {
+                            due.push(message);
+                        },
+                        Some(None) => break,
+                        _ => {},
+                    }
+                }
+            }
+            (waits, due)
+        };
+
+        let first = open(&mut windows);
+        let second = open(&mut windows);
+        let (waits, _) = close(&mut windows, first);
+        assert!(waits.is_empty(), "a private window is still open");
+        let (waits, mut due) = close(&mut windows, second);
+        assert_eq!(waits, [KEPT_FOR]);
+        assert!(asked.is_off_for_private(PAGE), "kept before the limit");
+        let _ = windows.update(due.remove(0));
+        assert!(!asked.is_off_for_private(PAGE), "gone after the limit");
+
+        let third = open(&mut windows);
+        let (_, mut old) = close(&mut windows, third);
+        let fourth = open(&mut windows);
+        let _ = windows.update(old.remove(0));
+        assert!(asked.is_off_for_private(PAGE), "the session that runs");
+        // Also once that session has ended, its own time counts.
+        let third = open(&mut windows);
+        let _ = close(&mut windows, fourth);
+        let (_, mut due) = close(&mut windows, third);
+        let next = open(&mut windows);
+        let (_, mut later) = close(&mut windows, next);
+        let _ = windows.update(due.remove(0));
+        assert!(
+            asked.is_off_for_private(PAGE),
+            "a timer of an earlier session"
+        );
+        let _ = windows.update(later.remove(0));
+        assert!(!asked.is_off_for_private(PAGE));
     }
 
     /// The window whose tabs were written last is closed: those of the window that is left are
@@ -484,6 +635,7 @@ mod tests {
             ended: false,
             check: None,
             tabs_check: None,
+            private_check: None,
         };
         let written = || {
             let store = crate::settings::store::Store::new(folder.path());
@@ -491,7 +643,7 @@ mod tests {
         };
         assert!(written().contains("closed.example"), "{}", written());
 
-        let _ = windows.closed(ids[1]);
+        let _ = windows.closed(ids[1], address::after);
         assert!(written().contains("left.example"), "{}", written());
         assert!(!written().contains("closed.example"), "{}", written());
     }

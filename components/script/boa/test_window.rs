@@ -44,7 +44,7 @@ use embedder_traits::{
 use euclid::{Scale, Size2D};
 use fonts::SystemFontServiceProxySender;
 use js::context::JSContext;
-use js::jsval::{ObjectValue, UndefinedValue};
+use js::jsval::{BooleanValue, ObjectValue, UndefinedValue};
 use js::rooted;
 use js::rust::{CompileOptionsWrapper, evaluate_script};
 use layout_api::LayoutFactory;
@@ -62,10 +62,13 @@ use script_bindings::reflector::DomObject;
 use script_traits::{InitialScriptState, NewPipelineInfo, ScriptThreadMessage, WebViewState};
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::{
-    BrowsingContextId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId,
-    PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
+    BrowsingContextId, MessagePortId, OffscreenCanvasId, PainterId, PipelineId, PipelineNamespace,
+    PipelineNamespaceId, PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
 };
-use servo_constellation_traits::{LoadData, ScriptToConstellationMessage, TargetSnapshotParams};
+use servo_constellation_traits::{
+    BlobImpl, LoadData, MessagePortImpl, ScriptToConstellationMessage, StructuredSerializedData,
+    TargetSnapshotParams, TransferableOffscreenCanvas,
+};
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
 use storage_traits::cache_storage::CacheStorageThreadMessage;
@@ -82,10 +85,12 @@ use crate::dom::bindings::codegen::Bindings::ServiceWorkerContainerBinding::{
 };
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptURLOrUSVString;
+use crate::dom::bindings::error::Error;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::{DOMString, USVString};
+use crate::dom::bindings::structuredclone;
 use crate::dom::bindings::utils::set_dictionary_property;
 use crate::dom::dissimilaroriginwindow::DissimilarOriginWindow;
 use crate::dom::document::Document;
@@ -339,6 +344,97 @@ impl RealWindow<'_> {
         container.waiting_for_a_test() == 1
     }
 
+    /// Whether `structuredclone::read` reads a message of `true` into this window when the message also has the
+    /// table `side_object`: `"ports"`, `"offscreen_canvases"` or `"blobs"` with one entry, `"empty"` for ports and
+    /// blobs with none, or no table. A transferred object that the bytes do not name is refused.
+    ///
+    /// # Panics
+    /// If the message is not written, is read as another value, or fails with another error than `DataCloneError`.
+    pub fn reads_a_message_that_carries(&mut self, side_object: Option<&str>) -> bool {
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm.current_realm();
+        rooted!(&in(cx) let value = BooleanValue(true));
+        let mut data = structuredclone::write(cx, value.handle(), None).expect("written");
+        match side_object {
+            Some("ports") => {
+                let id = MessagePortId::new();
+                data.ports = Some([(id, MessagePortImpl::new(id))].into_iter().collect());
+            },
+            Some("blobs") => {
+                let blob = BlobImpl::new_from_bytes(Default::default(), String::new());
+                data.blobs = Some([(blob.blob_id(), blob)].into_iter().collect());
+            },
+            Some("offscreen_canvases") => {
+                let canvas = TransferableOffscreenCanvas {
+                    width: 1,
+                    height: 1,
+                };
+                data.offscreen_canvases =
+                    Some([(OffscreenCanvasId::new(), canvas)].into_iter().collect());
+            },
+            Some("empty") => {
+                data.ports = Some(Default::default());
+                data.blobs = Some(Default::default());
+            },
+            Some(other) => panic!("no table {other}"),
+            None => {},
+        }
+        rooted!(&in(cx) let mut result = UndefinedValue());
+        let global = window.upcast::<GlobalScope>();
+        match structuredclone::read(cx, global, data, result.handle_mut()) {
+            Ok(_) => {
+                assert!(result.is_boolean() && result.to_boolean());
+                true
+            },
+            Err(Error::DataClone(_)) => false,
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+
+    /// Whether `structuredclone::read` reads a message of `true` that carries one port, and whose bytes name a
+    /// transferred object for each of `interfaces`, all with the port's numbers. `index` replaces the port's.
+    ///
+    /// # Panics
+    /// If the message is read as another value, or fails with another error than `DataCloneError`.
+    pub fn reads_a_transferred_port(
+        &mut self,
+        interfaces: &[u32],
+        index: impl FnOnce(u32) -> u32,
+    ) -> bool {
+        let window = self.window.clone();
+        let mut realm = enter_auto_realm(&mut *self.cx, &*window);
+        let cx = &mut realm.current_realm();
+        let id = MessagePortId::new();
+        let index = index(id.index.0.get());
+        // Version 1: tag 23, the count, for each entry tag 22 and three numbers, and `true`.
+        let mut serialized = b"SCLN\x01\0\0\0\x17".to_vec();
+        serialized.extend((interfaces.len() as u32).to_le_bytes());
+        for interface in interfaces {
+            serialized.push(22);
+            for number in [*interface, id.namespace_id.0, index] {
+                serialized.extend(number.to_le_bytes());
+            }
+        }
+        serialized.push(3);
+        let data = StructuredSerializedData {
+            serialized,
+            ports: Some([(id, MessagePortImpl::new(id))].into_iter().collect()),
+            ..Default::default()
+        };
+        rooted!(&in(cx) let mut result = UndefinedValue());
+        let global = window.upcast::<GlobalScope>();
+        match structuredclone::read(cx, global, data, result.handle_mut()) {
+            Ok(ports) => {
+                assert!(result.is_boolean() && result.to_boolean());
+                assert_eq!(ports.len(), 1);
+                true
+            },
+            Err(Error::DataClone(_)) => false,
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+
     /// The URL of the window's document.
     pub fn url(&self) -> String {
         self.document.url().to_string()
@@ -448,6 +544,8 @@ impl RealWindow<'_> {
             None,
             |_, _| {},
         );
+        // The graph is linked in a microtask.
+        global.perform_a_microtask_checkpoint(self.cx);
         global.run_a_module_script(self.cx, module, false);
     }
 
@@ -664,6 +762,13 @@ pub fn with_a_script_thread(
     if let Some(panic) = failure.lock().expect("the lock").take() {
         std::panic::resume_unwind(panic);
     }
+}
+
+/// Turns `OffscreenCanvas` on, which is behind a preference. It is the process's: every window made later has it.
+pub fn enable_offscreen_canvas() {
+    let mut preferences = servo_config::prefs::get().clone();
+    preferences.dom_offscreen_canvas_enabled = true;
+    servo_config::prefs::set(preferences);
 }
 
 /// Runs `test` with a real `Window` for `about:blank` in a script thread of its own: [`with_a_script_thread`] and

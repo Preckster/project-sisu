@@ -79,6 +79,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 | `downloads.open` | Downloads | Ctrl+J | Ctrl+J | Ctrl+J on Windows, Ctrl+Shift+Y on Linux [1] | Ctrl+J [2] | Note 15. |
 | `window.new` | New window | Ctrl+N | Ctrl+N | Ctrl+N [1] | Ctrl+N [2] | Note 22. |
 | `window.close` | Close the window | Ctrl+Shift+W | Ctrl+Shift+W | Ctrl+Shift+W [1] | Ctrl+Shift+W [2] | Note 22. |
+| `window.new_private` | New private window | Ctrl+Shift+N, Ctrl+Shift+P | Ctrl+Shift+N, Ctrl+Shift+P | Ctrl+Shift+P [1] | Ctrl+Shift+N [2] | Note 22. |
 
 ## 3. What the notes say
 
@@ -103,7 +104,7 @@ Keys are written as the window's tooltips write them (`Shortcut::describe`): mod
 19. **History (issue #358).** Both pages list Ctrl+H for the history: Firefox opens it in a sidebar and Chrome in a tab.[1][2] The shell takes Ctrl+H for both systems and opens a tab, `about:history` (`history.md`, rule HI4), which the address field opens too when `about:history` is typed. There is one history page in a window: the command brings forward the tab that shows it.
 20. **Clear browsing data (issue #358).** Both pages list Ctrl+Shift+Delete for it, on Windows and on Linux.[1][2] The command shows the history page, with the form that clears browsing data open and the keyboard on it (`history.md`, rule CL1); on that page the button "Clear browsing data" opens the same form, and so does the button "Clear browsing data" of Settings, Privacy and protection. Shift+Delete on its own is not this command: on a highlighted row of the address field it takes the page out of the history (rule HI7).
 21. **Back, Forward and Reload are shapes, with the word as their name (issue #485).** The three buttons are drawn as plain lines, and carry no words: an arrow to the left, an arrow to the right and an arrow that goes round. They are drawn as the four shapes of the site button are ([the site button](site-button.md#31-four-appearances)): described, not artwork, so that nothing waits for the owner's decision on the look ([the direction](../ux-direction.md#7-decisions-for-the-owner)). Each has its word from the table ("Back", "Forward", "Reload") as its name for a screen reader and as its tooltip, which also names the first key ([section 8, item 7 of the direction](../ux-direction.md#8-what-the-minimal-window-of-55-should-already-respect)). A shape is never the only thing that says what the button is, and a button that cannot be pressed is greyed as before. The window of today still has words on them; changing that is the window's own issue.
-22. **Windows (issue #600).** Both pages list Ctrl+N for a new window and Ctrl+Shift+W for closing one.[1][2] "New window" opens another window over the same profile ([a second window](windows.md), rule WN1); "Close the window" closes the window with its tabs, and the program ends with the last one (rule WN7). The keys of a private window come with it (rules WN9 and PV9).
+22. **Windows (issue #600).** Both pages list Ctrl+N for a new window and Ctrl+Shift+W for closing one.[1][2] "New window" opens another window over the same profile ([a second window](windows.md), rule WN1); "Close the window" closes the window with its tabs, and the program ends with the last one (rule WN7). "New private window" has both Firefox's Ctrl+Shift+P and Chrome's Ctrl+Shift+N, so that a person who presses the key of their old browser does not end up typing into an ordinary window (rule WN9).
 
 ## 4. F6 and the order of the keyboard
 
@@ -147,7 +148,6 @@ The window has no command and no key for the actions in the table below, since i
 
 | Action | Firefox | Chrome | Same? |
 | --- | --- | --- | --- |
-| New private window | Ctrl+Shift+P [1] | Ctrl+Shift+N (Incognito) [2] | **No.** Ctrl+Shift+N is "Undo Close Window" in Firefox.[1] |
 | Full screen | F11 [1] | F11 [2] | Yes |
 | Reload, ignoring the cache | Ctrl+F5, Ctrl+Shift+R [1] | Shift+F5, Ctrl+Shift+R [2] | Only Ctrl+Shift+R. Chrome's page gives Ctrl+F5 another meaning ("Move cursor to the address bar").[2] |
 

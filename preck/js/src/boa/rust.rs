@@ -286,6 +286,14 @@ struct ParseError {
 }
 
 impl CompiledScript {
+    /// Keeps `data` with the script, for [`ModuleHooks`](super::modules::ModuleHooks): an `import()` of its code
+    /// is told it. It holds nothing of the collector's. A script that was not parsed runs no code.
+    pub fn set_host_data(&self, data: std::rc::Rc<dyn std::any::Any>) {
+        if let Ok(script) = &self.0 {
+            script.set_host_data(data);
+        }
+    }
+
     /// The message and the place of the parse error, or `None` if the script was parsed. The place is here
     /// because a `SyntaxError` of Boa's parser does not carry it.
     #[must_use]
@@ -316,7 +324,7 @@ pub fn compile_script(
 }
 
 /// `source` behind the newlines that put its first line on line `first_line`.
-fn start_on_line(source: &str, first_line: u32) -> Cow<'_, str> {
+pub(super) fn start_on_line(source: &str, first_line: u32) -> Cow<'_, str> {
     if first_line <= 1 {
         return Cow::Borrowed(source);
     }
@@ -330,6 +338,18 @@ fn start_on_line(source: &str, first_line: u32) -> Cow<'_, str> {
         None => padded.push_str(source),
     }
     Cow::Owned(padded)
+}
+
+/// The `SyntaxError` of [`parse_error`] alone, for a module (`js::modules`).
+pub(super) fn syntax_error(
+    error: JsError,
+    padded: &str,
+    filename: &str,
+    first_line: u32,
+) -> JsError {
+    parse_error(error, padded, filename, first_line)
+        .error
+        .clone()
 }
 
 /// The error to keep for a text that Boa could not parse: the `SyntaxError` without the place in its message, and

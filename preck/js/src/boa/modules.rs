@@ -1,0 +1,299 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Module records for `script`'s module scripts on Boa. Not names of `mozjs`.
+//!
+//! `script` loads a module graph itself, because the loader of Boa is a future and the job executor of
+//! [`jobs`](super::jobs) runs none that waits: it asks a record for its [`requests`](CompiledModule::requests),
+//! gives each the record that stands for it ([`set_imported`](CompiledModule::set_imported)), and then calls
+//! [`link`] and [`evaluate`].
+//!
+//! An `import()` and `import.meta` come to the host through [`ModuleHooks`]. The host finds the script that asks
+//! by the data that it gave the record ([`CompiledModule::set_host_data`],
+//! [`CompiledScript::set_host_data`](super::rust::CompiledScript::set_host_data)).
+
+use std::any::Any;
+use std::rc::Rc;
+
+use boa_engine::module::{Module, ModuleRequest, Referrer};
+use boa_engine::object::builtins::JsPromise;
+use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::{Context, JsError, JsNativeError, JsString, JsValue, NativeFunction, js_string};
+use boa_gc::{Finalize, Trace};
+
+use super::context::{JSContext, in_native_function};
+use super::jsapi::JSObject;
+use super::rust::HandleValue;
+
+/// A module record. A holder that is on the collector's heap traces it, as with
+/// [`CompiledScript`](super::rust::CompiledScript).
+#[derive(Clone, Finalize, Trace)]
+pub struct CompiledModule(Module);
+
+/// One entry of a record's `[[RequestedModules]]`.
+pub struct RequestedModule {
+    pub specifier: String,
+    /// The `type` import attribute, if there is one.
+    pub module_type: Option<String>,
+    /// Whether it has an import attribute other than `type`. No record's request has one ([`compile_module`]
+    /// refuses it); that of an `import()` may.
+    pub unsupported_attribute: bool,
+    request: ModuleRequest,
+}
+
+impl RequestedModule {
+    fn new(request: &ModuleRequest) -> Self {
+        RequestedModule {
+            specifier: request.specifier().to_std_string_lossy(),
+            module_type: request
+                .get_attribute("type")
+                .map(|value| value.to_std_string_lossy()),
+            unsupported_attribute: has_unsupported_attribute(request),
+            request: request.clone(),
+        }
+    }
+}
+
+fn has_unsupported_attribute(request: &ModuleRequest) -> bool {
+    request.attributes().iter().any(|a| *a.key() != "type")
+}
+
+/// ParseModule, for the current realm. `filename` and `first_line` are as for
+/// [`compile_script`](super::rust::compile_script).
+///
+/// # Errors
+///
+/// The `SyntaxError` is the pending exception: the text was not parsed, or asks for an import attribute other
+/// than `type`, which is all that the web has.
+// The error is the pending exception of the context, as with `compile_script`'s callers.
+#[allow(clippy::result_unit_err)]
+pub fn compile_module(
+    cx: &mut JSContext,
+    source: &str,
+    filename: &str,
+    first_line: u32,
+) -> Result<CompiledModule, ()> {
+    let first_line = first_line.max(1);
+    let padded = super::rust::start_on_line(source, first_line);
+    let code =
+        boa_engine::Source::from_bytes(padded.as_bytes()).with_path(std::path::Path::new(filename));
+    let module = match Module::parse(code, None, &mut cx.state().ctx) {
+        Ok(module) => module,
+        Err(error) => {
+            cx.set_pending(super::rust::syntax_error(
+                error, &padded, filename, first_line,
+            ));
+            return Err(());
+        },
+    };
+    let unsupported = module
+        .requested_modules()
+        .iter()
+        .any(has_unsupported_attribute);
+    if unsupported {
+        cx.set_pending(
+            JsNativeError::syntax()
+                .with_message("unsupported import attribute")
+                .into(),
+        );
+        return Err(());
+    }
+    Ok(CompiledModule(module))
+}
+
+impl CompiledModule {
+    /// The record's `[[RequestedModules]]`, in the order of the source.
+    #[must_use]
+    pub fn requests(&self) -> Vec<RequestedModule> {
+        self.0
+            .requested_modules()
+            .iter()
+            .map(RequestedModule::new)
+            .collect()
+    }
+
+    /// Keeps `data` with the record, for [`ModuleHooks`]. It holds nothing of the collector's.
+    pub fn set_host_data(&self, data: Rc<dyn Any>) {
+        self.0.set_host_data(data);
+    }
+
+    /// Records `module` as what `request`, one of [`requests`](Self::requests), stands for.
+    ///
+    /// # Panics
+    /// If the request is another record's.
+    pub fn set_imported(&self, request: &RequestedModule, module: &CompiledModule) {
+        self.0
+            .set_imported_module(request.request.clone(), &module.0);
+    }
+}
+
+/// `record.Link()`. Every request of the graph must have its record.
+///
+/// # Errors
+/// The exception is pending.
+#[allow(clippy::result_unit_err)]
+pub fn link(cx: &mut JSContext, module: &CompiledModule) -> Result<(), ()> {
+    let result = module.0.link(&mut cx.state().ctx);
+    result.map_err(|error| cx.set_pending(error))
+}
+
+/// How [`evaluate`] ended.
+pub enum Evaluation {
+    /// The graph ran to its end.
+    Done,
+    /// It threw: the error is the pending exception.
+    Threw,
+    /// A top-level `await` waits: the promise of the evaluation, which nothing keeps alive yet.
+    Waiting(*mut JSObject),
+}
+
+/// `record.Evaluate()` of a linked record. A promise that is rejected at once counts as handled: the caller
+/// reports the exception.
+pub fn evaluate(cx: &mut JSContext, module: &CompiledModule) -> Evaluation {
+    let result = module.0.evaluate(&mut cx.state().ctx);
+    // As after a classic script: a panic of a native function goes on here.
+    super::panic::maybe_resume_unwind();
+    let result = result.and_then(|promise| match promise.state() {
+        boa_engine::builtins::promise::PromiseState::Fulfilled(_) => Ok(Evaluation::Done),
+        boa_engine::builtins::promise::PromiseState::Rejected(reason) => {
+            handle(cx, &promise);
+            Err(JsError::from_opaque(reason))
+        },
+        boa_engine::builtins::promise::PromiseState::Pending => Ok(Evaluation::Waiting(
+            super::object::object_to_raw(&promise.into()),
+        )),
+    });
+    result.unwrap_or_else(|error| {
+        cx.set_pending(error);
+        Evaluation::Threw
+    })
+}
+
+/// Gives a rejected promise a handler that does nothing. `catch` reads the page's `Symbol.species`, so
+/// this runs the page's code.
+fn handle(cx: &mut JSContext, promise: &JsPromise) {
+    let context = &mut cx.state().ctx;
+    let nothing = NativeFunction::from_copy_closure(|_, _, _| Ok(JsValue::undefined()))
+        .to_js_function(context.realm());
+    // What the page's code throws here is dropped: the caller reports the error of the evaluation.
+    let _ = promise.catch(nothing, context);
+}
+
+/// What the host keeps on a script or module, if it was given any.
+pub type HostData = Option<Rc<dyn Any>>;
+
+/// What the host does for `import()` and `import.meta`. The data is that of the script or module that asks.
+#[derive(Clone, Copy)]
+pub struct ModuleHooks {
+    /// Loads what an `import()` asks for, and ends it with [`DynamicImport::finish`] or
+    /// [`DynamicImport::reject`], at once or later. Called in the realm of the `import()`.
+    pub import: fn(&mut JSContext, HostData, RequestedModule, DynamicImport),
+    /// `import.meta.url`.
+    pub url: fn(HostData) -> String,
+    /// `import.meta.resolve(specifier)`: `None` with an exception pending.
+    pub resolve: fn(&mut JSContext, HostData, String) -> Option<String>,
+}
+
+/// Gives the runtime of `cx` its [`ModuleHooks`].
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn set_module_hooks(cx: &mut JSContext, hooks: ModuleHooks) {
+    super::jobs::keep_module_hooks(cx, hooks);
+}
+
+/// An `import()` that waits for the host. A holder that is on the collector's heap traces it. One that is dropped
+/// leaves its promise pending.
+#[derive(Finalize, Trace)]
+pub struct DynamicImport(
+    /// `None` once it has ended. An `Option`, because a type that traces has a `Drop` of its own: nothing can be
+    /// moved out of it.
+    Option<boa_engine::module::DynamicImport>,
+);
+
+impl DynamicImport {
+    /// Links and evaluates `module`, whose graph the host has loaded, and fulfils the promise with its namespace;
+    /// what linking or evaluating throws rejects it.
+    pub fn finish(mut self, cx: &mut JSContext, module: &CompiledModule) {
+        if let Some(import) = self.0.take() {
+            // An error here is the engine's own, and there is nobody to give it to.
+            let _ = import.finish(Ok(module.0.clone()), &mut cx.state().ctx);
+        }
+    }
+
+    /// Rejects the promise with `reason`.
+    pub fn reject(mut self, cx: &mut JSContext, reason: HandleValue) {
+        // SAFETY: the handle holds a live value.
+        let value = unsafe { super::value::from_jsval(reason.get()) };
+        if let Some(import) = self.0.take() {
+            let _ = import.finish(Err(JsError::from_opaque(value)), &mut cx.state().ctx);
+        }
+    }
+}
+
+/// Gives an `import()` to the host. Gives it back if the host's function could not be called.
+pub(super) fn offer_import(
+    hooks: ModuleHooks,
+    referrer: &Referrer,
+    request: &ModuleRequest,
+    import: boa_engine::module::DynamicImport,
+    context: &mut Context,
+) -> Option<boa_engine::module::DynamicImport> {
+    let data = match referrer {
+        Referrer::Module(module) => module.host_data(),
+        Referrer::Script(script) => script.host_data(),
+        Referrer::Realm(_) => None,
+    };
+    let request = RequestedModule::new(request);
+    let mut import = Some(import);
+    // The host's function leaves no exception pending: it rejects the promise.
+    let _ = in_native_function(context, |cx| {
+        if let Some(import) = import.take() {
+            (hooks.import)(cx, data, request, DynamicImport(Some(import)));
+        }
+    });
+    import
+}
+
+/// What `import.meta.resolve` of one module keeps.
+#[derive(Finalize, Trace)]
+struct Resolver {
+    #[unsafe_ignore_trace]
+    data: Option<Rc<dyn Any>>,
+    #[unsafe_ignore_trace]
+    hooks: ModuleHooks,
+}
+
+/// <https://html.spec.whatwg.org/multipage/#hostgetimportmetaproperties>: `url` and `resolve`.
+pub(super) fn fill_import_meta(
+    hooks: ModuleHooks,
+    import_meta: &JsObject,
+    module: &Module,
+    context: &mut Context,
+) {
+    let data = module.host_data();
+    let url = JsString::from((hooks.url)(data.clone()).as_str());
+    let resolve = NativeFunction::from_copy_closure_with_captures(
+        |_, args, resolver: &Resolver, context| {
+            let specifier = args.first().cloned().unwrap_or_default();
+            let specifier = specifier.to_string(context)?.to_std_string_lossy();
+            let url = in_native_function(context, |cx| {
+                (resolver.hooks.resolve)(cx, resolver.data.clone(), specifier)
+            })?;
+            Ok(url.map_or_else(JsValue::undefined, |url| {
+                JsString::from(url.as_str()).into()
+            }))
+        },
+        Resolver { data, hooks },
+    );
+    let resolve = FunctionObjectBuilder::new(context.realm(), resolve)
+        .name(js_string!("resolve"))
+        .length(1)
+        .build();
+    // The object is new and has no prototype: neither definition can fail.
+    let _ = import_meta.create_data_property(js_string!("url"), url, context);
+    let _ = import_meta.create_data_property(js_string!("resolve"), resolve, context);
+}

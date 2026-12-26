@@ -26,9 +26,11 @@ pub mod intl;
 pub mod jobs;
 pub mod jsapi;
 pub mod jsval;
+pub mod modules;
 pub mod panic;
 pub mod realm;
 pub mod rust;
+pub mod structured_clone;
 pub mod typedarray;
 
 // WebAssembly on Wasmtime, on top of the DOM's objects: 64-bit targets only, as they are.

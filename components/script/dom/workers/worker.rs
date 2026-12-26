@@ -27,6 +27,8 @@ use uuid::Uuid;
 
 use crate::dom::abstractworker::{MessageData, SimpleWorkerErrorHandler, WorkerScriptMsg};
 use crate::dom::bindings::codegen::Bindings::MessagePortBinding::StructuredSerializeOptions;
+#[cfg(feature = "boa")]
+use crate::dom::bindings::codegen::Bindings::WorkerBinding::WorkerType;
 use crate::dom::bindings::codegen::Bindings::WorkerBinding::{WorkerMethods, WorkerOptions};
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptURLOrUSVString;
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
@@ -205,8 +207,11 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             // Step 4. If workerURL is failure, then throw a "SyntaxError" DOMException.
             return Err(Error::Syntax(None));
         };
+        // Module workers need the module scripts of milestone 6c (issue #1827).
         #[cfg(feature = "boa")]
-        crate::dom::workerglobalscope::check_that_workers_start()?;
+        if worker_options.type_ == WorkerType::Module {
+            crate::dom::workerglobalscope::check_that_workers_start()?;
+        }
 
         let (sender, receiver) = unbounded();
         let closing = Arc::new(AtomicBool::new(false));
