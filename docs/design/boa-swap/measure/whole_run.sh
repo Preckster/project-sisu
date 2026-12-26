@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+
 # Copyright (c) Preck.Dev
 #
 # This Source Code Form is subject to the terms of the Mozilla Public
@@ -14,13 +15,15 @@
 # Left out are the reference tests without script: reftests-on-boa.md has them, and they do not depend on the engine.
 # Each half runs in four slices, so that a part that reaches its time limit keeps the slices that ended.
 # Read the logs with wpt_both_builds.py.
-set -euo pipefail
+set -o errexit
+set -o nounset
+set -o pipefail
 
-case "$JOB_PART" in
+case "${JOB_PART}" in
 1 | 2) name=sm features=() ;;
 3 | 4) name=boa features=(--features boa) ;;
 *)
-    echo "there is no part $JOB_PART"
+    echo "there is no part ${JOB_PART}"
     exit 2
     ;;
 esac
@@ -29,18 +32,18 @@ esac
 ended=0
 for step in 0 1 2 3; do
     slice=$((step * 2 + (JOB_PART - 1) % 2 + 1))
-    log="$JOB_RESULTS/$name-$slice.log"
+    log="${JOB_RESULTS}/${name}-${slice}.log"
     # The runner compares with tests/wpt/meta, so its exit code says nothing about Boa.
-    ./mach test-wpt --processes 4 --total-chunks 8 --this-chunk "$slice" --chunk-type id_hash \
+    ./mach test-wpt --processes 4 --total-chunks 8 --this-chunk "${slice}" --chunk-type id_hash \
         --exclude-file docs/design/boa-swap/baseline/script-free-reftests.txt \
-        --log-raw "$log" >"$JOB_RESULTS/$name-$slice.txt" 2>&1 || true
-    if grep -q '"suite_end"' "$log"; then
+        --log-raw "${log}" >"${JOB_RESULTS}/${name}-${slice}.txt" 2>&1 || true
+    if grep -q '"suite_end"' "${log}"; then
         ended=$((ended + 1))
     else
-        echo "slice $slice did not end"
-        tail -n 30 "$JOB_RESULTS/$name-$slice.txt"
+        echo "slice ${slice} did not end"
+        tail -n 30 "${JOB_RESULTS}/${name}-${slice}.txt"
     fi
-    gzip -f "$log" "$JOB_RESULTS/$name-$slice.txt"
-    echo "slice $slice: $SECONDS s since the start"
+    gzip -f "${log}" "${JOB_RESULTS}/${name}-${slice}.txt"
+    echo "slice ${slice}: ${SECONDS} s since the start"
 done
-[ "$ended" = 4 ]
+[[ "${ended}" == 4 ]]

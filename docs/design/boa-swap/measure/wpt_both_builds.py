@@ -32,6 +32,8 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterable
+from typing import TextIO
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 4)
 sys.path.insert(0, os.path.join(ROOT, "etc", "ci"))
@@ -47,7 +49,7 @@ MISSING = re.compile(
 WORKER = re.compile(r"\.(shared|service)?worker(-module)?\.html($|\?)")
 
 
-def open_log(path: str):
+def open_log(path: str) -> TextIO:
     return (gzip.open if path.endswith(".gz") else open)(path, "rt", encoding="utf-8")
 
 
@@ -63,7 +65,7 @@ def read_logs(paths: list[str]) -> dict:
     return results
 
 
-def read_messages(lines) -> dict:
+def read_messages(lines: Iterable[str]) -> dict:
     """{(test, subtest or None): the message of what did not pass}, of a raw log."""
     messages = {}
     for line in lines:
@@ -90,11 +92,11 @@ def cause(status: str, message: str | None) -> str:
     return f"{status}: {text[:160]}"
 
 
-def directory(test: str, directories) -> str:
+def directory(test: str, directories: Iterable[str]) -> str:
     return next((d for d in directories if test.startswith(f"/{d}/")), OTHER)
 
 
-def count(sm: dict, boa: dict, directories) -> dict:
+def count(sm: dict, boa: dict, directories: Iterable[str]) -> dict:
     """{(is a worker variant, directory): [tests, passed on SpiderMonkey, of those on Boa]}."""
     table = {(worker, d): [0, 0, 0] for worker in (False, True) for d in (*directories, OTHER)}
     for test, (_, subtests) in sm.items():
@@ -106,7 +108,7 @@ def count(sm: dict, boa: dict, directories) -> dict:
     return table
 
 
-def count_causes(sm: dict, boa: dict, messages: dict, directories) -> dict:
+def count_causes(sm: dict, boa: dict, messages: dict, directories: Iterable[str]) -> dict:
     """{cause: [subtests, {tests}]} of what passes on SpiderMonkey's build only, without worker variants."""
     causes = collections.defaultdict(lambda: [0, set()])
     for test, (_, subtests) in sm.items():
@@ -145,7 +147,7 @@ def share(on_boa: int, on_sm: int) -> str:
     return f"{10_000 * on_boa // on_sm / 100:.2f} %" if on_sm else "none to pass"
 
 
-def top_directories(tests) -> list[str]:
+def top_directories(tests: Iterable[str]) -> list[str]:
     return sorted({test.split("/")[1] for test in tests if test.count("/") > 1})
 
 

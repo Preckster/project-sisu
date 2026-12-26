@@ -60,14 +60,14 @@ Five parts side by side, each with an owner. "Part of" the issue in the heading.
 | --- | --- | --- | --- |
 | 6a-1 | Topic `foreign-buffers` of our Boa: an `ArrayBuffer` over memory of the host, which answers for its life. It is detached when the memory grows or goes, and nothing can use it afterwards. `unsafe`, so a second review | nothing | M |
 | 6a-2 | `NewExternalArrayBuffer` on top of it; `script_webgpu/datablock.rs` works; the `6a` stub goes. Tests with a collection at every allocation | 6a-1 | S |
-| 6a-3 | `encoding/`, `FileAPI/`, `fetch/api/body/` to 90 %. **They are there already:** 99.99, 94.07 and 100 % ([`distance.md`](distance.md), section 2). What is left is a look at the 6 subtests that fail for no other milestone's reason, and the directories on CI's list (X2) | nothing | S |
+| 6a-3 | `encoding/`, `FileAPI/`, `fetch/api/body/` to 90 %. **They are there already:** 99.99, 94.07 and 100 % ([`distance.md`](distance.md), section 2). Two gaps are left, with 5 subtests here and 5 in `streams/`: `ArrayBuffer.prototype.transfer` and `detached`, which our Boa has only under its feature `experimental`, and buffers over 1.5 GiB, which Boa's default `max_buffer_size` refuses (the host can set another limit). Then the directories on CI's list (X2) | nothing | S |
 
 ### 6b: promises in full, and streams ([#1819](https://github.com/preck-dev/project-sisu/issues/1819))
 
 | | What | Depends on | Size |
 | --- | --- | --- | --- |
 | 6b-1 | The order of jobs, and a rejected promise reported once: a page for each case, compared on both builds | nothing | S |
-| 6b-2 | `streams/`, `fetch/api/response/` to 90 %. **They are there already:** 91.73 and 94.75 %. Of the 134 subtests that are missing, 104 wait for 6d, 7 and 8; what is left is a look at the other 30, which are in 4 tests | nothing | S |
+| 6b-2 | `streams/`, `fetch/api/response/` to 90 %. **They are there already:** 91.73 and 94.75 %. Of the 134 subtests that are missing, 104 wait for 6d, 7 and 8; of the other 30, which are in 4 tests, 5 wait for `transfer` (6a-3); what is left is a look at the other 25 | nothing | S |
 | 6b-3 | Streams that are transferred | 6d-3 | S |
 
 ### 6c: modules ([#1820](https://github.com/preck-dev/project-sisu/issues/1820))

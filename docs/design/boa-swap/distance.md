@@ -73,8 +73,8 @@ Subtests that pass on SpiderMonkey's build only, without worker variants. A part
 
 | Part | Missing | The causes |
 | --- | ---: | --- |
-| 6a | 65 | 37 another origin's window (`6e`), 16 structured cloning (`6d`), 5 workers (`7`), 4 a `RangeError` in one test, 2 time out, 1 other. **None of them is about buffers** |
-| 6b | 134 | 94 structured cloning (`6d`), 23 not run in one test, 6 workers (`7`), 5 "not a callable function" in one test, 4 `WebAssembly` (`8`), 2 time out |
+| 6a | 65 | 37 another origin's window (`6e`), 16 structured cloning (`6d`), 5 workers (`7`), 2 time out because they wait for a `postMessage` (`6d`). **5 are about buffers:** 4 in one test ask for an `ArrayBuffer` of 2 GiB, and Boa refuses more than 1.5 GiB; 1 calls `ArrayBuffer.prototype.transfer`, which is missing |
+| 6b | 134 | 94 structured cloning (`6d`), 23 not run in one test, 6 workers (`7`), 5 in one test call `ArrayBuffer.prototype.transfer`, which is missing (`6a-3`), 4 `WebAssembly` (`8`), 2 time out |
 | 6c | 937 | 479 a module script is refused, 250 `import()` is refused, 90 structured cloning (`6d`), 43 not run, 12 workers (`7`); 63 fail in ways to look at once modules run |
 | 6d | 1,394 | 1,256 structured cloning, 43 in one test of `IndexedDB/` that ends early, 35 workers (`7`), 24 not run, 12 another origin's window (`6e`), 11 time out, 13 others |
 | 6e | 404 | 97 another origin's window, 273 in tests that time out or are not run, 34 others. **About 255 of the 273 are in tests whose windows report by message, so they wait for `6d` and not for `6e`** (counted by what the tests' sources use) |
@@ -121,7 +121,7 @@ The raw lines are in [`distance-kernels.txt`](distance-kernels.txt).
 
 ## 5. How to repeat it
 
-[`measure/distance.sh`](measure/distance.sh) makes all of it, as a job by hand in four parts ([Jobs by hand](../../checks/jobs-by-hand.md)) or part by part on your own machine:
+[`measure/distance.sh`](measure/distance.sh) makes the figures of sections 2 and 3, as a job by hand in four parts ([Jobs by hand](../../checks/jobs-by-hand.md)) or part by part on your own machine:
 
 ```sh
 for part in 1 2 3 4; do mkdir -p /tmp/out/$part; JOB_PART=$part JOB_RESULTS=/tmp/out/$part docs/design/boa-swap/measure/distance.sh; done
@@ -131,4 +131,18 @@ python3 docs/design/boa-swap/measure/wpt_both_builds.py --sm /tmp/out/1/sm.log.g
 
 `--directory` chooses the rows, and the causes are those of the chosen directories. `--least 95` ends with an error if one is below 95 %. `--every-directory` takes all top directories, for the whole run.
 
-The figures above come from three jobs, because the owners of 6a and 6b had begun theirs: [6a](https://github.com/preck-dev/project-sisu/actions/runs/51887682499), [6b](https://github.com/preck-dev/project-sisu/actions/runs/51887690096), and [the rest](https://github.com/preck-dev/project-sisu/actions/runs/51888124697), whose script had the directories of 6c to 8 only. `distance.sh` as it is here, with 6a and 6b in it, was not run in one piece. All are debug builds with four test processes, except the kernels, which are release builds.
+The gate's line of marks needs no build, only Python and a checkout:
+
+```sh
+# The scripting crates and the stand-in: 12
+python3 docs/design/boa-swap/measure/stub_count.py --scripting --files
+# script_bindings and the generator's output: 10
+out=/tmp/out/target/debug/build/style/out  # the generator also writes to target/doc, four levels up
+mkdir -p $out && echo '{}' >/tmp/out/css-properties.json
+python3 components/script_bindings/codegen/run.py --engine boa /tmp/out/css-properties.json $out
+python3 docs/design/boa-swap/measure/stub_count.py $out --files
+```
+
+The empty `css-properties.json` stands for the one that a build of Stylo writes. It only adds the attributes of the CSS properties; the generator's own tests leave them out in the same way.
+
+The figures of sections 2 and 3 come from three jobs, because the owners of 6a and 6b had begun theirs: [6a](https://github.com/preck-dev/project-sisu/actions/runs/51887682499), [6b](https://github.com/preck-dev/project-sisu/actions/runs/51887690096), and [the rest](https://github.com/preck-dev/project-sisu/actions/runs/51888124697), whose script had the directories of 6c to 8 only. `distance.sh` as it is here, with 6a and 6b in it, was not run in one piece. All are debug builds with four test processes, except the kernels, which are release builds.
