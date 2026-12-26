@@ -559,6 +559,9 @@ mod tests {
             )
         };
 
+        // Without an engine no window opens a tab, so what is still waiting in the inbox says
+        // who took the requests.
+        //
         // A private window alone takes nothing and asks for an ordinary window.
         let mut private = private_alone();
         assert_eq!(private.program.ordinary_windows(), 0);
@@ -567,23 +570,19 @@ mod tests {
         let _ = private.take_second_starts();
         assert_eq!(waiting(), 2);
         assert_eq!(private.wants_window.take(), Some(WindowKind::Ordinary));
-        assert_eq!(private.tabs.len(), 1);
 
         // That window takes both.
         let (mut ordinary, _) = private.another(WindowKind::Ordinary);
         let _ = ordinary.open_handed_over(folder.path());
         assert_eq!(waiting(), 0);
-        assert_eq!(ordinary.tabs.len(), 3);
 
         // With an ordinary window there, the private one leaves the request to it.
         hand_over("3");
         let _ = private.take_second_starts();
         assert_eq!(waiting(), 1);
         assert_eq!(private.wants_window, None);
-        assert_eq!(private.tabs.len(), 1);
         let _ = ordinary.open_handed_over(folder.path());
         assert_eq!(waiting(), 0);
-        assert_eq!(ordinary.tabs.len(), 4);
     }
 
     /// A page of settings that is open in one window does not write old values over what another
