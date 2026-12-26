@@ -790,8 +790,44 @@ fn a_value_of_the_language_is_cloned() {
     });
 }
 
-/// A transferred object that a message carries beside its bytes is not dropped without a word: nothing on Boa
-/// receives one yet. A table of copied objects is no reason to refuse the message.
+/// A transferred buffer and port arrive, and the sender's are detached (issue #916).
+#[test]
+fn an_object_is_transferred() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const buffer = new Uint8Array([7]).buffer;
+            const copy = structuredClone(buffer, { transfer: [buffer] });
+            return buffer.byteLength === 0 && new Uint8Array(copy)[0] === 7;
+            ",
+        );
+        page.check(
+            "
+            const port = new MessageChannel().port1;
+            const copy = structuredClone({ port }, { transfer: [port] });
+            return copy.port instanceof MessagePort && copy.port !== port;
+            ",
+        );
+        page.check(
+            "
+            const port = new MessageChannel().port1;
+            structuredClone(null, { transfer: [port] });
+            try { structuredClone(null, { transfer: [port] }); }
+            catch (error) { return error.name === 'DataCloneError'; }
+            ",
+        );
+        page.check(
+            "
+            const buffer = new ArrayBuffer(1);
+            try { structuredClone(null, { transfer: [buffer, {}] }); }
+            catch (error) { return error.name === 'DataCloneError' && buffer.byteLength === 1; }
+            ",
+        );
+    });
+}
+
+/// A transferred object that a message carries beside its bytes, and that the bytes do not name, is not dropped
+/// without a word. A table of copied objects is no reason to refuse the message.
 #[test]
 fn a_message_with_transferred_objects_is_not_read() {
     in_a_window(|page| {
@@ -800,6 +836,23 @@ fn a_message_with_transferred_objects_is_not_read() {
         assert!(page.reads_a_message_that_carries(Some("blobs")));
         assert!(!page.reads_a_message_that_carries(Some("ports")));
         assert!(!page.reads_a_message_that_carries(Some("offscreen_canvases")));
+    });
+}
+
+/// One message with a transferred and a copied platform object beside a moved buffer (issue #916).
+#[test]
+fn a_message_holds_transferred_and_copied_objects() {
+    in_a_window(|page| {
+        page.check(
+            "
+            const port = new MessageChannel().port1;
+            const blob = new Blob(['abc']);
+            const buffer = new Uint8Array([7]).buffer;
+            const copy = structuredClone({ port, blob, buffer }, { transfer: [port, buffer] });
+            return copy.port instanceof MessagePort && copy.port !== port && copy.blob !== blob &&
+                copy.blob.size === 3 && buffer.byteLength === 0 && new Uint8Array(copy.buffer)[0] === 7;
+            ",
+        );
     });
 }
 
@@ -847,7 +900,7 @@ fn platform_objects_are_copied() {
 }
 
 /// A stub that script can reach throws a `NotSupportedError` that names the milestone, and the page goes on (issue
-/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): transfer in a structured clone and the start of a
+/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): the start of a
 /// worker.
 #[test]
 fn a_stub_that_script_can_reach_throws() {
@@ -864,15 +917,6 @@ fn a_stub_that_script_can_reach_throws() {
             return true;
             ",
         );
-        for code in [
-            "const buffer = new ArrayBuffer(1); structuredClone(buffer, { transfer: [buffer] })",
-            "const buffer = new ArrayBuffer(1); new MessageChannel().port1.postMessage('a', [buffer])",
-        ] {
-            assert!(
-                page.eval_bool(&format!("stops('6d', () => {{ {code} }})")),
-                "{code}"
-            );
-        }
         for code in [
             "new Worker('https://example.org/worker.js')",
             "new SharedWorker('https://example.org/worker.js')",
