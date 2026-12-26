@@ -10,16 +10,16 @@
 - **Date:** 26 December 2026, both builds of `dev` at `de77a2ec`, on Linux, on GitHub's machines ([the run](https://github.com/preck-dev/project-sisu/actions/runs/51896766416))
 - **Belongs to:** [how far it is to the switch](distance.md), section 1, the first two lines of the gate
 
-**The run is older than the first part of structured cloning (#1836) and the first dedicated workers (#1847).** Both are on `dev` since, so today's figures should be better. How much was not measured.
+**The run is older than structured cloning (#1836, #1859, #1860) and the first dedicated workers (#1847).** All four are on `dev` since, so today's figures should be better. How much was not measured. `ArrayBuffer.prototype.transfer` (section 3) is in our Boa since, but not yet in the revision that `dev` uses.
 
 ## 1. In brief
 
 | Question | Answer |
 | --- | --- |
-| How many directories have the gate's 95 %? | **53 of 96.** 43 are below. A directory with fewer than 100 subtests may lack five ([milestones 6 to 10](milestone-6.md), section 7, point 4). |
+| How many directories have the gate's 95 %? | **47 of 96. 6 more meet the gate by its floor:** a directory with fewer than 100 subtests may lack five, each named ([milestones 6 to 10](milestone-6.md), section 7, point 4; the names are in section 2). So 53 meet the gate, and 43 do not. |
 | How much passes in all? | 1,791,283 of the 2,016,713 subtests that pass on SpiderMonkey's build, 88.82 %. Without `wasm/` it is 98.11 %. |
 | Why are the 43 below? | **The parts that are missing already have issues:** structured cloning, workers, modules, windows of another origin, WebAssembly. If the tests that wait for them passed, all 43 would be at 95 % or more. |
-| Does a directory need an issue of its own? | **No.** Two smaller things have none yet: the base64 methods of `Uint8Array`, and tests in which Boa's build is too slow or stops answering (section 3). |
+| Does a directory need an issue of its own? | **No.** Smaller causes have their own (section 3). Only the 43 were sorted by cause, not the 53 that meet the gate. |
 | Does a test crash on Boa only? | **Yes, 5** (section 3). 32 more crash on both builds, and 12 on SpiderMonkey's only. |
 
 Worker variants are not in these figures. SpiderMonkey's build passes 79,835 subtests in 3,880 of them, and Boa's none, because no worker started on it. They count from milestone 7 on.
@@ -83,11 +83,24 @@ Subtests that pass on SpiderMonkey's build, how many of those pass on Boa's, and
 | 88 | A cause of its own: 66 base64, 9 buffers (6a), 6 too slow, 7 others (the file and the column in a report of the content security policy, how a built-in function is written as text, one time of a first paint) |
 | 82 | Not known. 78 of them are in five tests of `fetch/` that open a window |
 
+**The six that meet the gate only by the floor,** with the 17 subtests they lack:
+
+| Directory | SpiderMonkey | Of those on Boa | Tests with the missing subtests | Waiting for |
+| --- | ---: | ---: | --- | --- |
+| `container-timing/` | 35 | 32 | `tentative/iframe-isolation-same-origin.html`, `tentative/containertiming-continue-after-pointermove.html`, `tentative/iframe-isolation-cross-origin.sub.html` | 6d: 2, 6e: 1 |
+| `contenteditable/` | 7 | 5 | `anchor-contenteditable-navigate.html`, `anchor-active-contenteditable.html` | 6d: 2 |
+| `hr-time/` | 47 | 43 | `timeOrigin.html` (2), `window-worker-timeOrigin.window.html`, `navigation-start-post-before-unload.html` | 7: 3, 6d: 1 |
+| `page-visibility/` | 29 | 27 | `unload.html`, `unload-bubbles.html` | 6d: 2 |
+| `reporting/` | 27 | 25 | `same-origin-same-site-credentials.https.sub.html`, `cross-origin-same-site-credentials.https.sub.html` | 6d: 1, 6e: 1 |
+| `visual-viewport/` | 35 | 31 | `resize-event-order.html` (2), `viewport-scale-clamped.html`, `page-and-offset-in-iframe.html` | 6d: 4 |
+
 The gate counts top directories. Inside those that meet it there are parts far below, for the same reasons: `html/` has 95.51 %, and `html/browsers/` in it 58.77 %.
 
-## 3. What has no issue yet, and the crashes
+## 3. The smaller causes, and the crashes
 
-**The base64 methods of `Uint8Array`.** `toBase64` is not in our Boa, and neither are `fromBase64`, `toHex` and `fromHex`. 66 subtests fail in tests that call `toBase64`, 65 of them in `content-security-policy/`. A page that uses it gets `TypeError: not a callable function`.
+**The base64 methods of `Uint8Array`** ([#1892](https://github.com/preck-dev/project-sisu/issues/1892))**.** `toBase64` is not in our Boa, and neither are `fromBase64`, `toHex` and `fromHex`. 66 subtests fail in tests that call `toBase64`, 65 of them in `content-security-policy/`. A page that uses it gets `TypeError: not a callable function`.
+
+**`ArrayBuffer.prototype.transfer`: 718 subtests in `WebCryptoAPI/`,** ten times as many as the base64 methods. That directory meets the gate, so it is not in section 2. The 53 directories that meet the gate were not sorted by cause; this one was found in the review, and there may be others. It needs no issue of its own: it is part of 6a-3 ([#1818](https://github.com/preck-dev/project-sisu/issues/1818)). The measured Boa has the method only under its feature `experimental`, which the browser does not switch on. Our Boa has it without the feature since [its pull request 129](https://github.com/Preckster/boa/pull/129); the revision that `dev` uses (`3ff1a02e`) is older than that.
 
 **The five tests that end as `CRASH` on Boa only:**
 
@@ -101,7 +114,18 @@ The gate counts top directories. Inside those that meet it there are parts far b
 
 In the last four nothing panicked: the test runner writes `CRASH` when the browser does not answer it at the end of the time.
 
-**Tests that run out of time** on Boa and not on SpiderMonkey, with no missing part in their output: the three `big-*-body` tests of `fetch/content-encoding/` (6 subtests; about 2 seconds on SpiderMonkey's build, over 15 on Boa's), and six tests of `_webgl/` (331 subtests; two of the six lose none). Whether they are slow or stand still was not looked at.
+**Tests that run out of time** on Boa and not on SpiderMonkey, with no missing part named in their messages or output: the review counted 95. Most have frames of another origin or in a sandbox. These stood out, and the list may not be complete ([#1893](https://github.com/preck-dev/project-sisu/issues/1893), the last one [#1895](https://github.com/preck-dev/project-sisu/issues/1895)):
+
+| Test | Seconds on SpiderMonkey's build | On Boa's | Subtests lost |
+| --- | ---: | ---: | ---: |
+| `fetch/content-encoding/`, the three `big-*-body` tests | 1.6 to 2.6 | over 15 | 6 |
+| `_webgl/`, six tests | 0.8 to 6.9 | 10.3 to 18.7 | 331, in four of the six |
+| `encoding/encodeInto-tail-unmodified.any.html` | 1.3 | 16.0 | 0 |
+| `css/selectors/invalidation/has-complexity.html` | 9.6 | 15.7 | 0 |
+| `_mozilla/mozilla/promise.html` | 0.3 | 10.2, with no output at all | 4 |
+| `WebCryptoAPI/algorithm-discards-context.https.window.html` | 0.4 | 10.3 | 12 |
+
+The last one is a fault of its own: its output says `invalid scope analysis: duplicate lexical declaration`, as in no other test of the run. Whether the others are slow or stand still was not looked at.
 
 ## 4. What this does not say
 
