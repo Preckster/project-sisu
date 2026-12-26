@@ -9,6 +9,8 @@ use js::context::{JSContext, NoGC};
 use layout_api::ReflowPhasesRun;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::DOMString;
+#[cfg(feature = "spidermonkey")]
+use script_bindings::reflector::DomObject;
 use script_bindings::root::DomRoot;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::prefs;
@@ -17,6 +19,7 @@ use time::Duration;
 use webrender_api::ExternalScrollId;
 
 use crate::dom::bindings::codegen::Bindings::ServoTestUtilsBinding::ServoTestUtilsMethods;
+use crate::dom::dompoint::DOMPoint;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::layoutresult::LayoutResult;
 use crate::dom::node::Node;
@@ -91,6 +94,16 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
 
     fn Panic(_: &GlobalScope) {
         panic!("explicit panic from script")
+    }
+
+    fn PanicWithAnUnfinishedObject(cx: &mut JSContext, global: &GlobalScope) {
+        let point = DOMPoint::new(cx, global, 0., 0., 0., 0.);
+        // As a `Wrap` that did not end leaves it: the JavaScript object holds the Rust object,
+        // which does not hold the JavaScript object. On Boa there is no such state.
+        #[cfg(feature = "spidermonkey")]
+        point.reflector().rootable().set(std::ptr::null_mut());
+        drop(point);
+        panic!("explicit panic with an unfinished object")
     }
 
     fn SpeakForAnotherPage(global: &GlobalScope, times: u32) {

@@ -2,7 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::mem::ManuallyDrop;
 use std::sync::Mutex;
+#[cfg(feature = "spidermonkey")]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -14,22 +17,53 @@ pub(crate) fn current_js_engine_handle() -> JSEngineHandle {
     JS_ENGINE.lock().unwrap().as_ref().unwrap().clone()
 }
 
-pub struct JSEngineSetup(JSEngine);
+/// The runtimes that are neither destroyed nor left.
+#[cfg(feature = "spidermonkey")]
+static RUNTIMES: AtomicUsize = AtomicUsize::new(0);
+/// Whether a thread that ended by a panic left its runtime (issue #1816). Its handle to the engine
+/// is never given back, so the engine is not shut down.
+#[cfg(feature = "spidermonkey")]
+static RUNTIME_LEFT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "spidermonkey")]
+pub(crate) fn runtime_made() {
+    RUNTIMES.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(feature = "spidermonkey")]
+pub(crate) fn runtime_destroyed() {
+    RUNTIMES.fetch_sub(1, Ordering::SeqCst);
+}
+
+#[cfg(feature = "spidermonkey")]
+pub(crate) fn runtime_left() {
+    RUNTIME_LEFT.store(true, Ordering::SeqCst);
+    RUNTIMES.fetch_sub(1, Ordering::SeqCst);
+}
+
+pub struct JSEngineSetup(ManuallyDrop<JSEngine>);
 
 impl Default for JSEngineSetup {
     fn default() -> Self {
         let engine = JSEngine::init().unwrap();
         *JS_ENGINE.lock().unwrap() = Some(engine.handle());
-        Self(engine)
+        Self(ManuallyDrop::new(engine))
     }
 }
 
 impl Drop for JSEngineSetup {
+    #[expect(unsafe_code)]
     fn drop(&mut self) {
         *JS_ENGINE.lock().unwrap() = None;
 
         while !self.0.can_shutdown() {
+            #[cfg(feature = "spidermonkey")]
+            if RUNTIME_LEFT.load(Ordering::SeqCst) && RUNTIMES.load(Ordering::SeqCst) == 0 {
+                return;
+            }
             thread::sleep(Duration::from_millis(50));
         }
+        // SAFETY: this is the only place that drops the engine, and it is not used again.
+        unsafe { ManuallyDrop::drop(&mut self.0) };
     }
 }

@@ -250,6 +250,48 @@ fn test_back_within_a_page_right_after_a_crash() {
     server.close();
 }
 
+/// Issue #1816: the thread of a page that panics in a method takes down that page alone, also
+/// when the panic left an object that must not be finalized. Twenty times, in one process.
+#[test]
+fn test_a_panic_with_an_unfinished_object_takes_down_the_page_alone() {
+    let servo_test = servo_that_survives_a_panic();
+    let other = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(titled("other"))
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .build();
+    wait_until_shown(&servo_test, &other, "other");
+
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(titled("start"))
+        .delegate(delegate.clone())
+        .build();
+    wait_until_shown(&servo_test, &webview, "start");
+
+    for round in 0..20 {
+        let told = delegate.crashes.get();
+        let _ = evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "window.marked = true; \
+             setTimeout(() => ServoTestUtils.panicWithAnUnfinishedObject(), 0);",
+        );
+        servo_test.set_deadline(Duration::from_secs(30));
+        servo_test.spin(|| delegate.crashes.get() == told);
+        wait_until_said(
+            &servo_test,
+            &webview,
+            "String(document.body?.textContent.includes('Servo crashed!'))",
+            "true",
+        );
+        wait_until_shown(&servo_test, &other, "other");
+
+        let title = format!("again{round}");
+        webview.load(titled(&title));
+        wait_until_shown(&servo_test, &webview, &title);
+    }
+}
+
 #[test]
 fn test_crash_in_webview() {
     let servo_test = servo_that_survives_a_panic();

@@ -20,6 +20,8 @@ namespace ServoTestUtils {
   undefined js_backtrace();
 
   undefined panic();
+  // A panic that leaves a DOM object half made (issue #1816).
+  undefined panicWithAnUnfinishedObject();
 
   // Say `times` over, to the first process, what it refuses as breaking its rules: a message
   // for a page that this process does not hold (check 50 ends such a process).

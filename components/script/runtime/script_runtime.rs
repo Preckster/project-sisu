@@ -25,6 +25,8 @@ use std::ptr::NonNull;
 #[cfg(feature = "spidermonkey")]
 use std::rc::{Rc, Weak};
 #[cfg(feature = "spidermonkey")]
+use std::thread;
+#[cfg(feature = "spidermonkey")]
 use std::time::Instant;
 #[cfg(feature = "spidermonkey")]
 use std::{os, ptr};
@@ -147,6 +149,8 @@ use crate::dom::trustedtypes::trustedscript::TrustedScript;
 use crate::dom::window::Window;
 #[cfg(feature = "spidermonkey")]
 use crate::engine::handle::current_js_engine_handle;
+#[cfg(feature = "spidermonkey")]
+use crate::engine::handle::{runtime_destroyed, runtime_left, runtime_made};
 #[cfg(feature = "spidermonkey")]
 use crate::fetch::body::BodyMixin;
 #[cfg(feature = "spidermonkey")]
@@ -623,8 +627,11 @@ struct RuntimeCallbackData {
 #[cfg(feature = "spidermonkey")]
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) struct Runtime {
+    /// `None` only while the `Runtime` is dropped.
     #[ignore_malloc_size_of = "Type from mozjs"]
-    rt: RustRuntime,
+    rt: Option<RustRuntime>,
+    /// Whether this is the runtime of a worker that a page's script started.
+    has_parent: bool,
     job_queue: JobQueue,
     /// The data that is set on the SpiderMonkey runtime callbacks as a pointer.
     runtime_callback_data: Box<RuntimeCallbackData>,
@@ -671,6 +678,7 @@ impl Runtime {
         parent: Option<ParentRuntime>,
         script_event_loop_sender: Option<ScriptEventLoopSender>,
     ) -> Runtime {
+        let has_parent = parent.is_some();
         let mut runtime = if let Some(parent) = parent {
             unsafe { RustRuntime::create_with_parent(parent) }
         } else {
@@ -931,8 +939,10 @@ impl Runtime {
                 JS_SetGCParameter(cx, JSGCParamKey::JSGC_URGENT_THRESHOLD_MB, val as u32);
             }
         }
+        runtime_made();
         Runtime {
-            rt: runtime,
+            rt: Some(runtime),
+            has_parent,
             job_queue,
             runtime_callback_data: unsafe { Box::from_raw(runtime_callback_data) },
         }
@@ -945,7 +955,7 @@ impl Runtime {
     }
 
     pub(crate) fn thread_safe_js_context(&self) -> ThreadSafeJSContext {
-        self.rt.thread_safe_js_context()
+        self.deref().thread_safe_js_context()
     }
 }
 
@@ -953,11 +963,24 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         // Clear our main microtask_queue.
-        job_queue_clear(self.rt.cx_no_gc());
+        job_queue_clear(self.deref().cx_no_gc());
 
         LivePromiseReferences::destruct();
         script_bindings::refcounted::LiveDOMReferences::destruct();
         mark_runtime_dead();
+
+        // A thread that ends by a panic may have left an object half made or half changed.
+        // Destroying the `JSContext` would finalize every object, that one too, and end the
+        // process (issue #1816). So the context and all that is in it are left as they are.
+        // Not a runtime with a parent: SpiderMonkey does not let the parent be destroyed while
+        // the child is there.
+        if thread::panicking() && !self.has_parent {
+            std::mem::forget(self.rt.take());
+            runtime_left();
+        } else {
+            drop(self.rt.take());
+            runtime_destroyed();
+        }
     }
 }
 
@@ -965,14 +988,18 @@ impl Drop for Runtime {
 impl Deref for Runtime {
     type Target = RustRuntime;
     fn deref(&self) -> &RustRuntime {
-        &self.rt
+        self.rt
+            .as_ref()
+            .expect("the runtime is there until it is dropped")
     }
 }
 
 #[cfg(feature = "spidermonkey")]
 impl DerefMut for Runtime {
     fn deref_mut(&mut self) -> &mut RustRuntime {
-        &mut self.rt
+        self.rt
+            .as_mut()
+            .expect("the runtime is there until it is dropped")
     }
 }
 
