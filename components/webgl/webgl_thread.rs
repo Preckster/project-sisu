@@ -408,6 +408,33 @@ enum SetUpStep {
     SurfaceInfo,
 }
 
+/// Makes the GL context of a WebGL context: on Linux one that is told of a reset of the
+/// graphics device, where the driver can make it. Mesa's AMD driver ends the process when a
+/// context that did not ask for that meets a reset, and this thread is in the first process
+/// (#1416).
+fn create_gl_context(
+    device: &Device,
+    version: GLVersion,
+    flags: ContextAttributeFlags,
+) -> Result<Context, String> {
+    let create = |flags| {
+        let descriptor = device
+            .create_context_descriptor(&ContextAttributes { version, flags })
+            .map_err(|err| format!("Failed to create context descriptor: {:?}", err))?;
+        device
+            .create_context(&descriptor, None)
+            .map_err(|err| format!("Failed to create the GL context: {:?}", err))
+    };
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        match create(flags | ContextAttributeFlags::RESET_NOTIFICATION) {
+            Ok(context) => return Ok(context),
+            // A driver that cannot report them draws as well without.
+            Err(error) => warn!("No WebGL context that reports resets: {error}"),
+        }
+    }
+    create(flags)
+}
+
 /// Before a surface of `ctx` is destroyed: surfman deletes its GL objects by name in whatever
 /// context is current. On Linux `create_context` leaves the new one current, but not every
 /// backend of surfman does, so this does not rest on it. If `ctx` cannot be made current,
@@ -1060,24 +1087,16 @@ impl WebGLThread {
             ContextAttributeFlags::ALPHA |
             ContextAttributeFlags::DEPTH |
             ContextAttributeFlags::STENCIL;
-        let context_attributes = &ContextAttributes {
-            version: webgl_version.to_surfman_version(api_type),
-            flags,
-        };
+        let version = webgl_version.to_surfman_version(api_type);
 
         let device = self.get_or_create_device_for_painter(painter_id)?;
-        let context_descriptor = device
-            .create_context_descriptor(context_attributes)
-            .map_err(|err| format!("Failed to create context descriptor: {:?}", err))?;
 
         let safe_size = Size2D::new(
             requested_size.width.min(SAFE_VIEWPORT_DIMS[0]).max(1),
             requested_size.height.min(SAFE_VIEWPORT_DIMS[1]).max(1),
         );
 
-        let mut ctx = device
-            .create_context(&context_descriptor, None)
-            .map_err(|err| format!("Failed to create the GL context: {:?}", err))?;
+        let mut ctx = create_gl_context(&device, version, flags)?;
         let context_id = restored.unwrap_or_else(|| {
             WebGLContextId(
                 self.external_image_id_manager
@@ -5731,15 +5750,16 @@ mod tests {
         }
     }
 
-    /// A step that fails after surfman has made its context ends that request only: the
-    /// context is destroyed (surfman panics on the drop of one that is not, which would end
-    /// the thread for every page) and the next context is made.
+    /// A thread that the test calls directly, with one painter on the software renderer.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn a_context_that_cannot_be_made_ends_its_own_request_only() {
+    fn thread_of_a_test() -> (
+        WebGLThread,
+        GenericSender<WebGLMsg>,
+        SwapChains<WebGLContextId, Device>,
+    ) {
         use paint_api::PainterSurfmanDetails;
         use servo_base::generic_channel::channel;
-        use servo_base::id::{TEST_PAINTER_ID, TEST_WEBVIEW_ID};
+        use servo_base::id::TEST_PAINTER_ID;
 
         let connection = surfman::Connection::new().expect("a connection");
         let adapter = connection
@@ -5758,7 +5778,7 @@ mod tests {
         let swap_chains = SwapChains::new();
         #[cfg(feature = "webxr")]
         let webxr_init = crate::webxr::WebXRBridgeInit::new(sender.clone());
-        let mut thread = WebGLThread::new(WebGLThreadInit {
+        let thread = WebGLThread::new(WebGLThreadInit {
             no_more_contexts: Default::default(),
             paint_api: CrossProcessPaintApi::dummy(),
             external_image_id_manager: WebRenderExternalImageIdManager::default(),
@@ -5770,6 +5790,70 @@ mod tests {
             #[cfg(feature = "webxr")]
             webxr_init,
         });
+        (thread, thread_sender, swap_chains)
+    }
+
+    /// What a reset of a real card then gives cannot be seen with Mesa's software renderer,
+    /// which has none. What can be seen is that the driver took the request: for both
+    /// versions of WebGL, and for a context that is restored.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_webgl_context_is_told_of_a_reset_of_its_device() {
+        use servo_base::id::{TEST_PAINTER_ID, TEST_WEBVIEW_ID};
+
+        const RESET_NOTIFICATION_STRATEGY: u32 = 0x8256;
+        const LOSE_CONTEXT_ON_RESET: i32 = 0x8252;
+
+        let (mut thread, thread_sender, _) = thread_of_a_test();
+        let strategy = |thread: &mut WebGLThread, context_id| {
+            let data = thread
+                .make_current_if_needed(context_id)
+                .expect("the context");
+            unsafe { data.gl.get_parameter_i32(RESET_NOTIFICATION_STRATEGY) }
+        };
+        for version in [WebGLVersion::WebGL1, WebGLVersion::WebGL2] {
+            let (context_id, ..) = thread
+                .create_webgl_context(
+                    None,
+                    TEST_WEBVIEW_ID,
+                    version,
+                    Size2D::new(4, 4),
+                    GLContextAttributes {
+                        alpha: true,
+                        depth: true,
+                        stencil: true,
+                        antialias: false,
+                        premultiplied_alpha: true,
+                        preserve_drawing_buffer: false,
+                    },
+                )
+                .expect("a context");
+            assert_eq!(
+                strategy(&mut thread, context_id),
+                LOSE_CONTEXT_ON_RESET,
+                "{version:?}"
+            );
+
+            thread.lose_contexts(TEST_PAINTER_ID, &WebGLChan(thread_sender.clone()));
+            assert_eq!(thread.restore_webgl_context(context_id), Ok(()));
+            assert_eq!(
+                strategy(&mut thread, context_id),
+                LOSE_CONTEXT_ON_RESET,
+                "{version:?}, restored"
+            );
+            thread.remove_webgl_context(context_id);
+        }
+    }
+
+    /// A step that fails after surfman has made its context ends that request only: the
+    /// context is destroyed (surfman panics on the drop of one that is not, which would end
+    /// the thread for every page) and the next context is made.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_context_that_cannot_be_made_ends_its_own_request_only() {
+        use servo_base::id::{TEST_PAINTER_ID, TEST_WEBVIEW_ID};
+
+        let (mut thread, thread_sender, swap_chains) = thread_of_a_test();
         // Larger than the size that the context is first made with, so that the swap chain
         // is resized too.
         let create = |thread: &mut WebGLThread| {

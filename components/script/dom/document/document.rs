@@ -3013,10 +3013,10 @@ impl Document {
     ) {
         {
             let mut scripts = self.asap_scripts_set.borrow_mut();
-            let idx = scripts
-                .iter()
-                .position(|entry| &**entry == element)
-                .unwrap();
+            // A script that is not in the set is one that `abort` has taken out: it does not run.
+            let Some(idx) = scripts.iter().position(|entry| &**entry == element) else {
+                return;
+            };
             scripts.swap_remove(idx);
         }
         element.execute(cx, result);
@@ -8336,11 +8336,10 @@ impl PendingInOrderScriptVec {
 
     fn loaded(&self, element: &HTMLScriptElement, result: ScriptResult) {
         let mut scripts = self.scripts.borrow_mut();
-        let entry = scripts
-            .iter_mut()
-            .find(|entry| &*entry.element == element)
-            .unwrap();
-        entry.loaded(result);
+        // A script that is not in the list is one that `abort` has taken out: it does not run.
+        if let Some(entry) = scripts.iter_mut().find(|entry| &*entry.element == element) {
+            entry.loaded(result);
+        }
     }
 
     fn take_next_ready_to_be_executed(&self) -> Option<(DomRoot<HTMLScriptElement>, ScriptResult)> {
