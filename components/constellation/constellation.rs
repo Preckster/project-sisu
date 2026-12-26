@@ -224,7 +224,7 @@ use crate::media_processes::{MediaProcessSetup, MediaProcesses, web_view_of_page
 use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
 use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortSender, what_goes_after};
-use crate::port_transfer::{MessagePortInfo, TransferState};
+use crate::port_transfer::{Asker, MessagePortInfo, TransferState};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 #[cfg(feature = "multiprocess")]
 use crate::redirect::{Redirected, follow_redirect, redirected_load};
@@ -3691,7 +3691,8 @@ where
                         keeper: entry.keeper,
                     }
                 },
-                TransferState::CompletionRequested(target_router_id, _, mut current_buffer) => {
+                TransferState::CompletionRequested(asker, _, mut current_buffer) => {
+                    let target_router_id = asker.router;
                     // Here, before the global who failed the last transfer could return us the buffer,
                     // another global already sent us a request to complete a new transfer.
                     // So we use the returned buffer to update
@@ -3726,16 +3727,10 @@ where
                         warn!("No message-port sender for {:?}", target_router_id);
                     }
 
-                    // Update the state to completion-in-progress.
-                    MessagePortInfo {
-                        state: TransferState::CompletionInProgress(
-                            target_router_id,
-                            Default::default(),
-                        ),
-                        entangled_with: entry.entangled_with,
-                        sent_off_by: entry.sent_off_by,
-                        keeper: entry.keeper,
-                    }
+                    // Update the state to completion-in-progress: from here on the one that was
+                    // waiting keeps the port on its way.
+                    self.orphan_if_never_taken(port_id, asker.event_loop);
+                    MessagePortInfo::handed_over(asker, entry.entangled_with)
                 },
                 _ => {
                     warn!("Unexpected port transfer failed message received");
@@ -3787,8 +3782,8 @@ where
         ports: Vec<MessagePortId>,
         source_pipeline_id: PipelineId,
     ) {
-        // Whoever asks keeps the port on its way from now on: what comes until it has answered
-        // counts against it, and the port is given up if it ends before that.
+        // Whoever is sent what waited keeps the port on its way from then on: what comes until
+        // it has answered counts against it, and the port is given up if it ends before that.
         let (asked_by, keeper) = self.sending_of(source_pipeline_id);
         let mut response = FxHashMap::default();
         let mut room = MOST_SHARED_IN_ONE_MESSAGE;
@@ -3800,19 +3795,12 @@ where
                 );
                 continue;
             };
-            let buffer = info.state.asked(router_id);
-            let waits_for_another = matches!(
-                info.state,
-                TransferState::CompletionRequested(asker, ..) if asker == router_id
-            );
-            if buffer.is_some() || waits_for_another {
-                info.sent_off_by = asked_by;
-                info.keeper = keeper.clone();
-            }
-            let Some(buffer) = buffer else {
-                if waits_for_another {
-                    self.orphan_if_never_taken(port_id, asked_by);
-                }
+            let asker = Asker {
+                router: router_id,
+                event_loop: asked_by,
+                keeper: keeper.clone(),
+            };
+            let Some(buffer) = info.asked(asker) else {
                 continue;
             };
             let mut tasks = buffer.into_tasks();
@@ -4071,6 +4059,9 @@ where
 
     fn handle_remove_messageport_router(&mut self, router_id: MessagePortRouterId) {
         self.message_port_routers.remove(&router_id);
+        for info in self.message_ports.values_mut() {
+            info.router_removed(router_id);
+        }
     }
 
     fn handle_new_messageport(&mut self, router_id: MessagePortRouterId, port_id: MessagePortId) {

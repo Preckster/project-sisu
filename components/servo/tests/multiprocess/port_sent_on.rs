@@ -23,6 +23,7 @@ use crate::wait_for_title;
 tests![
     test_a_port_passed_to_and_fro_arrives_in_one_process,
     test_a_port_passed_to_and_fro_arrives_in_several_processes,
+    test_a_port_sent_on_while_its_request_waits_arrives,
 ];
 
 /// What the page, the frame and the worker share. A message with a port names those that are to
@@ -135,7 +136,55 @@ const WORKER: &str = r#"
     onmessage = arrived;
     "#;
 
-fn pass_a_port_to_and_fro(multiprocess: bool) {
+/// The page sends the port on before it has had its completion, and then stays busy. The frame
+/// asks for the port meanwhile, so that its request waits for the page's answer, sends the port
+/// on to itself, and asks again: it has to be told that the first request gets no completion.
+const BUSY_PAGE: &str = r#"<!doctype html><title>starting</title>
+    <iframe></iframe>
+    <script>
+    const frame = document.querySelector("iframe");
+    let held;
+    onmessage = event => {
+        if (event.ports.length) {
+            held = event.ports[0];
+            // Runs after the task that asks for the port, and before its completion.
+            postMessage("on", "*");
+        } else if (event.data == "on") {
+            frame.contentWindow.postMessage("port", "*", [held]);
+            const end = performance.now() + 1000;
+            while (performance.now() < end);
+        } else {
+            document.title = event.data;
+        }
+    };
+    frame.onload = () => {
+        const channel = new MessageChannel();
+        window.kept = channel.port1;
+        kept.postMessage(0);
+        postMessage("port", "*", [channel.port2]);
+        kept.postMessage(1);
+    };
+    frame.src = location.origin.replace("localhost", "127.0.0.1") + "/busy-frame.html";
+    </script>"#;
+
+const BUSY_FRAME: &str = r#"<!doctype html><script>
+    // A port of its own, so that it keeps its router, and with it what it has asked for.
+    const own = new MessageChannel();
+    let held;
+    let passes = 0;
+    const got = [];
+    onmessage = event => {
+        if (event.data == "on") return postMessage("port", "*", [held]);
+        held = event.ports[0];
+        if (!passes++) return postMessage("on", "*");
+        held.onmessage = message => {
+            got.push(message.data);
+            if (got.length == 2) parent.postMessage("done " + got.join(), "*");
+        };
+    };
+    </script>"#;
+
+fn pass_a_port_to_and_fro(multiprocess: bool, path: &str, title: &str) {
     let servo_test = ServoTest::new_with_builder(move |builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = multiprocess;
@@ -149,6 +198,8 @@ fn pass_a_port_to_and_fro(multiprocess: bool) {
                 "/step.js" => ("text/javascript", STEP),
                 "/worker.js" => ("text/javascript", WORKER),
                 "/frame.html" => ("text/html", FRAME),
+                "/busy.html" => ("text/html", BUSY_PAGE),
+                "/busy-frame.html" => ("text/html", BUSY_FRAME),
                 _ => ("text/html", PAGE),
             };
             response
@@ -159,12 +210,12 @@ fn pass_a_port_to_and_fro(multiprocess: bool) {
     );
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(url.url().into_url())
+        .url(url.url().into_url().join(path).expect("a path"))
         .delegate(delegate.clone())
         .build();
 
     assert!(
-        wait_for_title(&servo_test, &webview, "done 0"),
+        wait_for_title(&servo_test, &webview, title),
         "got {:?}",
         webview.page_title()
     );
@@ -173,9 +224,13 @@ fn pass_a_port_to_and_fro(multiprocess: bool) {
 }
 
 fn test_a_port_passed_to_and_fro_arrives_in_one_process() {
-    pass_a_port_to_and_fro(false);
+    pass_a_port_to_and_fro(false, "/", "done 0");
 }
 
 fn test_a_port_passed_to_and_fro_arrives_in_several_processes() {
-    pass_a_port_to_and_fro(true);
+    pass_a_port_to_and_fro(true, "/", "done 0");
+}
+
+fn test_a_port_sent_on_while_its_request_waits_arrives() {
+    pass_a_port_to_and_fro(true, "/busy.html", "done 0,1");
 }

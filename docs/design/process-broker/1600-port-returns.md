@@ -38,7 +38,10 @@ since a handler may send the port on.
 
 While an answer is out, the first process forwards nothing for the port: it keeps what comes
 and sends it after the answer "taken", or after what is given back. Until then the one that
-asked is who the kept messages count against, and the port is given up if it ends (728). A port
+was sent what waited is who the kept messages count against, and the port is given up if it
+ends (728). A global that asks while another's answer is out is noted only once it is sent what
+waited: until then both stay with who sent the port off. When a global is gone, nothing more is
+kept for what it had not answered, and a request of it that waits is dropped. A port
 that is sent off carries the messages that its global had not dispatched, and what waited for
 it since goes after them.
 
