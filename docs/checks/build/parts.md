@@ -67,6 +67,7 @@ Each part's steps are a list under its name: **one line for each step, sorted by
 - Glue: the tests of the glue of the real interfaces on Boa (issue #447)
 - Named access: a page of named access on `window` and `document` (issues #632 and #1012)
 - Names after `delete`: a page on names read through the window's prototypes after a `delete` (issue #1040)
+- Pages of `window-proxy`: each page that `tests/boa/window-proxy/run.py` loads fails unless every line it logs says PASS
 - Panics, empty settings stack: script that runs with an empty settings stack (`incumbent.html`, with the preference `dom_testbinding_enabled`), one of three pages on panics that ended a content process (issue #1449); it fails unless every line it logs says PASS
 - Panics, leaving: a page that is left while it holds canvases and WebGL objects (`leaving.html`, with `--multiprocess --exit`), one of the three pages of issue #1449; it fails unless every line it logs says PASS
 - Panics, rejected promise: a rejected promise (`rejections.html`), one of the three pages of issue #1449; it fails unless every line it logs says PASS
@@ -80,6 +81,7 @@ Each part's steps are a list under its name: **one line for each step, sorted by
 - WebGL objects: a page that lets go of many WebGL objects (`freed.html`, issue #1671, with one process and with several; `run.py` counts in the log of the WebGL thread what it is told to delete), which fails unless every line it logs says PASS
 - Window on Boa: the browser window is built on Boa too, with no `mozjs` crate in it ([Building with Boa](../../building.md#building-with-boa-the-experimental-engine), issue #1829)
 - Window on Boa check, downloads: the check of downloads
+- Window on Boa check, private window: the two checks of a private window (issue #1874)
 - Window on Boa check, self-check: the window's self-check
 - Window on Boa check, tabs: the check of tabs
 - `window.open`: a page of `window.open` and the other members that give a window (`open.html`, issue #1243)
@@ -123,6 +125,7 @@ Each part's steps are a list under its name: **one line for each step, sorted by
 - Try build, for a push to `dev`: the collected folder of the window on Boa is kept for 14 days as `windows-try-build-boa-<sha>`
 - Window on Boa: the browser window on Boa (issue #1829): no `mozjs` crate, the licence page of its own build, the build, and a run from the collected folder
 - Window on Boa check, downloads: the check of downloads
+- Window on Boa check, private window: the checks of a private window
 - Window on Boa check, self-check: the window's self-check
 - Window on Boa check, tabs: the check of tabs
 
