@@ -22,7 +22,8 @@
 //!
 //! **[`read`] trusts nothing:** another process or an old disk may have written the bytes. Every length is checked
 //! against the bytes that are left before memory is taken for it, a count only bounds a loop that reads at least one
-//! byte each time round, and every other wrong byte is an error too.
+//! byte each time round, and every other wrong byte is an error too. The one reservation beyond the input is a
+//! resizable buffer's `maxByteLength`, up to the engine's limit for a buffer, as the sender's own buffer had.
 
 use std::collections::HashMap;
 
@@ -1323,6 +1324,154 @@ mod tests {
             expected.extend([1, 1, 0, 0, 0, 0, b'1', 6, 1, 0, 0, 0, 0, b'b']);
             expected.extend([0, 0]);
             assert_eq!(bytes, expected);
+        });
+    }
+
+    /// Writes the value of `make`, which has to give `value` after the header, and reads it back: `check` sees the
+    /// copy as `c`.
+    #[track_caller]
+    fn pinned(make: &str, value: &[u8], check: &str) {
+        let context = &mut new_context();
+        let original = eval(context, make);
+        let bytes = serialize(&original, context, &mut Ids::default())
+            .unwrap_or_else(|_| panic!("{make} is not written"));
+        assert_eq!(bytes, message(value), "{make}");
+        let copy = deserialize(&message(value), context, &mut Ids::default())
+            .unwrap_or_else(|_| panic!("{make} is not read"));
+        context
+            .register_global_property(js_string!("c"), copy, Attribute::all())
+            .unwrap();
+        assert!(
+            eval(context, check).to_boolean(),
+            "{make}: {check} is false"
+        );
+    }
+
+    /// Every tag of version 1, by its number: a tag, a kind of view or an error name that moves would still be read
+    /// back by the same build, and old data would be misread.
+    #[test]
+    fn every_tag_of_version_1_has_its_number() {
+        in_the_mode(|| {
+            let one = 1f64.to_le_bytes();
+            let number = |tag: u8| [&[tag][..], &one].concat();
+            let string = |tag: u8| vec![tag, 1, 0, 0, 0, 0, b'a'];
+            let zero = [0; 8];
+            pinned("undefined", &[0], "c === undefined");
+            pinned("null", &[1], "c === null");
+            pinned("false", &[2], "c === false");
+            pinned("true", &[3], "c === true");
+            pinned("1", &number(4), "c === 1");
+            pinned("10n", &[5, 1, 0, 0, 0, 0, b'a'], "c === 10n");
+            pinned("'a'", &string(6), "c === 'a'");
+            pinned(
+                "var s = new Set(); s.add(s)",
+                &[18, 1, 0, 0, 0, 7, 0, 0, 0, 0],
+                "c.has(c)",
+            );
+            pinned(
+                "new Boolean(true)",
+                &[8, 1],
+                "c instanceof Boolean && c.valueOf()",
+            );
+            pinned(
+                "new Number(1)",
+                &number(9),
+                "c instanceof Number && +c === 1",
+            );
+            pinned(
+                "new String('a')",
+                &string(10),
+                "c instanceof String && `${c}` === 'a'",
+            );
+            pinned(
+                "Object(10n)",
+                &[11, 1, 0, 0, 0, 0, b'a'],
+                "typeof c === 'object' && c.valueOf() === 10n",
+            );
+            pinned("new Date(1)", &number(12), "c.getTime() === 1");
+            pinned(
+                "/a/g",
+                &[13, 1, 0, 0, 0, 0, b'a', 1, 0, 0, 0, 0, b'g'],
+                "String(c) === '/a/g'",
+            );
+            // No `maxByteLength`, a length of 8 and the bytes.
+            let buffer = [&[14, 0, 8, 0, 0, 0, 0, 0, 0, 0][..], &zero].concat();
+            pinned("new ArrayBuffer(8)", &buffer, "c.byteLength === 8");
+            // The offset 0 and no length of its own: the view follows its buffer.
+            let resizable = [
+                &[14, 1, 8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0][..],
+                &zero,
+            ]
+            .concat();
+            let kinds = [
+                "Int8Array",
+                "Uint8Array",
+                "Uint8ClampedArray",
+                "Int16Array",
+                "Uint16Array",
+                "Int32Array",
+                "Uint32Array",
+                "BigInt64Array",
+                "BigUint64Array",
+                "Float16Array",
+                "Float32Array",
+                "Float64Array",
+            ];
+            for (kind, name) in (0u8..).zip(kinds) {
+                pinned(
+                    &format!("new {name}(new ArrayBuffer(8, {{ maxByteLength: 8 }}))"),
+                    &[&[15, kind][..], &resizable, &zero, &[0]].concat(),
+                    &format!("c instanceof {name}"),
+                );
+            }
+            pinned(
+                "new DataView(new ArrayBuffer(8, { maxByteLength: 8 }))",
+                &[&[16][..], &resizable, &zero, &[0]].concat(),
+                "c instanceof DataView",
+            );
+            pinned(
+                "new Map([[null, true]])",
+                &[17, 1, 0, 0, 0, 1, 3],
+                "c instanceof Map && c.get(null) === true",
+            );
+            pinned(
+                "new Set([null])",
+                &[18, 1, 0, 0, 0, 1],
+                "c instanceof Set && c.has(null)",
+            );
+            pinned(
+                "[]",
+                &[19, 0, 0, 0, 0, 0],
+                "Array.isArray(c) && c.length === 0",
+            );
+            pinned("({})", &[20, 0], "Object.keys(c).length === 0");
+            let names = [
+                "Error",
+                "EvalError",
+                "RangeError",
+                "ReferenceError",
+                "SyntaxError",
+                "TypeError",
+                "URIError",
+            ];
+            for (number, name) in (0u8..).zip(names) {
+                pinned(
+                    &format!("new {name}()"),
+                    &[21, number, 0],
+                    &format!("Object.getPrototypeOf(c) === {name}.prototype"),
+                );
+            }
+            // A message and a cause.
+            pinned(
+                "new Error('a', { cause: null })",
+                &[21, 0, 3, 1, 0, 0, 0, 0, b'a', 1],
+                "c.message === 'a' && c.cause === null",
+            );
+            pinned(
+                "({ id: 7 })",
+                &[22, 9, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0],
+                "c.read === 7",
+            );
         });
     }
 
