@@ -883,9 +883,12 @@ struct Held {
     /// The namespaces that the constellation has given to threads of the process since, each on a
     /// request of the process (check 64).
     given_namespaces: HashSet<u32>,
-    /// The message ports that the constellation has handed to the process in a message
-    /// (check 65). None is taken back: a port that was sent on may be asked for again.
+    /// The message ports that the constellation has handed to the process in a message, and
+    /// that it has not passed on since (check 65).
     handed_ports: HashSet<MessagePortId>,
+    /// The ports of the process's own namespaces that it has passed on in a message, and has not
+    /// been handed back (check 65): that it made a port no longer lets it name the port.
+    passed_on_ports: HashSet<MessagePortId>,
     /// The origin whose service workers the process runs, if it is a service worker's manager.
     service_workers_of: Option<ImmutableOrigin>,
     /// The numbers of the process's own namespace that the constellation put into **another**
@@ -2181,19 +2184,33 @@ impl ProcessRecord {
     /// The constellation hands the process a message that carries the port `port`. Noted before
     /// the message is sent (check 65).
     pub fn hand_port(&self, port: MessagePortId) {
-        self.held().handed_ports.insert(port);
+        let mut held = self.held();
+        held.passed_on_ports.remove(&port);
+        held.handed_ports.insert(port);
+    }
+
+    /// The process sends a message that carries the port `port`: the port is the receiver's from
+    /// now on, and the process's again only if the constellation hands it back (check 65).
+    pub(crate) fn pass_port_on(&self, port: MessagePortId) {
+        let made_here = self.may_name_as_its_own(port.namespace_id);
+        let mut held = self.held();
+        held.handed_ports.remove(&port);
+        if made_here {
+            held.passed_on_ports.insert(port);
+        }
     }
 
     /// Whether the process may send the port `port` on, ask to take it, or pass it on in a
-    /// message (check 65): it made the port, or the constellation handed it the port. A process
-    /// that registered a service worker may name any: what a service worker transfers to a page
-    /// does not pass the constellation, and it is not registered while service workers are off
-    /// (check 62).
+    /// message (check 65): it made the port, or the constellation handed it the port, and it has
+    /// not passed it on since. A process that registered a service worker may name any: what a
+    /// service worker transfers to a page does not pass the constellation, and it is not
+    /// registered while service workers are off (check 62).
     pub(crate) fn holds_port(&self, port: MessagePortId) -> bool {
-        self.may_name_as_its_own(port.namespace_id) || {
-            let held = self.held();
-            held.handed_ports.contains(&port) || !held.service_worker_registrations.is_empty()
-        }
+        let made_here = self.may_name_as_its_own(port.namespace_id);
+        let held = self.held();
+        !held.service_worker_registrations.is_empty() ||
+            held.handed_ports.contains(&port) ||
+            (made_here && !held.passed_on_ports.contains(&port))
     }
 
     /// Whether the process made a number for `pipeline` itself (an iframe of a page that it

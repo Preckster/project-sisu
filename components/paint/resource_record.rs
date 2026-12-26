@@ -52,17 +52,38 @@ impl ResourceRecord {
         self.display_lists.remove(&pipeline);
     }
 
-    /// Whether an image is a texture on the graphics device itself, as a WebGL canvas is.
-    /// The record cannot bring such a picture to a new device.
-    pub(crate) fn has_gl_images(&self, ids: &WebRenderExternalImageIdManager) -> bool {
+    pub(crate) fn take_display_list(
+        &mut self,
+        pipeline: PipelineId,
+    ) -> Option<(Epoch, BuiltDisplayList)> {
+        self.display_lists.remove(&pipeline)
+    }
+
+    /// The images alone, for a further painter of the same id.
+    pub(crate) fn without_display_lists(&self) -> Self {
+        Self {
+            images: self.images.clone(),
+            display_lists: Default::default(),
+        }
+    }
+
+    /// Whether an image is a texture on the graphics device itself that a new device would not
+    /// have: a video that is drawn with GL, or a WebGL canvas unless WebGL outlives the
+    /// renewal. The record cannot bring such a picture to a new device.
+    pub(crate) fn has_images_left_behind(
+        &self,
+        ids: &WebRenderExternalImageIdManager,
+        webgl_outlives_renewal: bool,
+    ) -> bool {
         self.images.values().any(|(_, data)| {
             let ImageData::External(image) = data else {
                 return false;
             };
-            matches!(
-                ids.get(&image.id),
-                Some(WebRenderImageHandlerType::WebGl | WebRenderImageHandlerType::Media)
-            )
+            match ids.get(&image.id) {
+                Some(WebRenderImageHandlerType::WebGl) => !webgl_outlives_renewal,
+                Some(WebRenderImageHandlerType::Media) => true,
+                _ => false,
+            }
         })
     }
 
