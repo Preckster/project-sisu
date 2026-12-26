@@ -3026,12 +3026,23 @@ impl HTMLMediaElement {
         if !self.seekable().is_empty() {
             return false;
         }
+        // The player has had the whole resource. What asks now is the empty source of a
+        // pipeline that it started again after the end, and an end with nothing before it is an
+        // error there.
+        if let Some(ref context) = *self.current_fetch_context.borrow() &&
+            context.data_source.borrow().end_taken
+        {
+            return true;
+        }
         // Everything was taken: only the end may still have been on its way.
         if length.is_some_and(|length| offset >= length) {
             if let Some(ref player) = *self.player.borrow() &&
-                let Err(error) = player.lock().unwrap().end_of_stream()
+                let Some(ref context) = *self.current_fetch_context.borrow()
             {
-                warn!("Could not signal EOS to player: {error:?}");
+                match player.lock().unwrap().end_of_stream() {
+                    Ok(()) => context.data_source.borrow_mut().end_taken = true,
+                    Err(error) => warn!("Could not signal EOS to player: {error:?}"),
+                }
             }
             return true;
         }
@@ -4180,6 +4191,8 @@ struct BufferedDataSource {
     buffers: VecDeque<DataBuffer>,
     /// The place in the resource of the first byte that the player has not taken.
     next_offset: u64,
+    /// The player has taken the end of the stream. [`Self::reset`] leaves it.
+    end_taken: bool,
 }
 
 impl BufferedDataSource {
@@ -4188,6 +4201,7 @@ impl BufferedDataSource {
             locked: Cell::new(true),
             buffers: VecDeque::default(),
             next_offset: offset,
+            end_taken: false,
         }
     }
 
@@ -4229,6 +4243,7 @@ impl BufferedDataSource {
                         warn!("Could not signal EOS to player: {error:?}");
                         return Err(error);
                     }
+                    self.end_taken = true;
                 },
             }
         }
