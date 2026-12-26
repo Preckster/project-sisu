@@ -53,10 +53,10 @@ A host function given to Wasmtime must be `Send + Sync`, and nothing of Boa's is
 **Each entry into Wasm has a slot of its own** on a thread-local stack: the pointer to Boa's `Context`, the realm's state (which keeps it alive for the call, so script may remove the frame that owns the store), the `Caller` of the host function that is running for this entry, and the exception on its way through this entry. Nothing of this is in the realm's state, where a second level would overwrite it. A drop guard sets and takes back each of them, so a return, a trap, an interrupt and a panic that unwinds through Wasmtime all leave the stack as it was.
 
 - **Script to Wasm.** The arguments are converted first (this runs script). The store is taken, the entry is pushed, the function is called, the entry is popped, and its exception is taken from it, once.
-- **Wasm to script.** The host function puts its `Caller` into the top entry, which is the one it was called for, and takes it back when it is done.
-- **Every access to a store while script runs** (a call, `new WebAssembly.Instance`, and in 8-3 `buffer`, `grow`, `get`, `set`, `value`) goes through one function. It looks for the top-most entry **of that realm** that has a `Caller`, and takes it for the length of the access; with none, it borrows the store. So script of realm B inside a host function of A reaches A through A's `Caller` and B through B's store.
+- **Wasm to script.** The host function puts its `Caller` into the top entry, which is the one it was called for. It takes it back by the same drop guard, only after the result of the script has been converted: converting runs script too (`valueOf`, the iterator of a result of several values).
+- **Every access to a store while script runs** (a call, `new WebAssembly.Instance`, and in 8-3 `buffer`, `grow`, `get`, `set`, `value`) goes through one function. It looks for the top-most entry **of that realm** that has a `Caller`, and takes it for the length of the access; with none, it borrows the store. So script of realm B inside a host function of A reaches A through A's `Caller` and B through B's store. A store that is taken with no `Caller` to lead to it is a `RangeError`, never a panic.
 - **An exception** of the JavaScript function is kept, as Boa's `JsError` and not as a value, Wasm is unwound with a marker error, and the same `JsError` is returned on the other side. So what is no value, the interrupt first, crosses as itself at every level and stays uncatchable.
-- **Depth.** At most 256 entries, and no entry with less than 512 KiB of the thread's stack left (`stacker::remaining_stack`, which Boa's parser uses too); then a `RangeError`. A script thread has 8 MiB (`SCRIPT_STACK_SIZE`), a worker's too. `max_wasm_stack` is 512 KiB.
+- **Depth.** At most 256 entries; then a `RangeError`. And 512 KiB of the thread's stack must be left (`stacker::remaining_stack`, which Boa's parser uses too), looked at before each entry **and again before a host function enters script**, so that what Boa then recurses natively, up to its own limit, starts with no less than that. A script thread has 8 MiB (`SCRIPT_STACK_SIZE`), a worker's too. `max_wasm_stack` is 512 KiB.
 
 The `unsafe` is two dereferences, of the `Context` and of the `Caller`, both in that module. Its rule: the reference that a pointer was made from is not used while the pointer is.
 
@@ -64,7 +64,8 @@ Tests, `preck/js/tests/wasm_bridge.rs`, on a plain Boa context:
 
 - `the_outer_level_goes_on_after_the_inner_one_returns`, `…_throws`, `…_traps`, `…_panics`: script, Wasm, script, Wasm, script; after each the outer script calls into Wasm again and instantiates (from 8-3, grows a memory too).
 - `a_call_reaches_the_store_of_its_own_realm`: two realms, in each other's host functions.
-- `recursion_between_script_and_wasm_is_a_range_error`: without end, on a thread of 8 MiB, in the debug build, on Linux and Windows.
+- `a_result_converted_by_script_reaches_the_store`: the `valueOf` of an import's result, and the iterator of a result of several values, call an export of the same instance and instantiate a module.
+- `recursion_between_script_and_wasm_is_a_range_error`: without end, on a thread of 8 MiB, in the debug build, on Linux and Windows; and at the innermost of 200 levels, callbacks of built-ins nested as deep as Boa lets them. Each ends in a `RangeError` and no stack overflow.
 
 The file also runs once under AddressSanitizer, in a job; the result is in the pull request.
 
@@ -110,9 +111,25 @@ A `ResourceLimiter` on every store counts, and the counts of a process are share
 | Bytes of one module | 16 MiB | |
 
 - A limit that is met, and a reservation that fails, is a `RangeError` from `instantiate` or `Memory`, and -1 from `memory.grow`. Never a panic.
+- **The counts of the process are given back.** Wasmtime does not tell a `ResourceLimiter` that a memory or a store was freed. So the limiter is the store's data: when a realm's state is collected, its store drops it, and it takes the realm's bytes and memories off the process's counts. An instantiation that Wasmtime refuses gives back what it took. A growth that was allowed and then failed (`memory_grow_failed`) gives its bytes back; Wasmtime calls that also for a growth over the limits of the memory's type, which it never asked about, and then nothing is given back. The counts are atomic: workers have stores on other threads.
 - **Compile time.** Compiling runs on the script's thread and nothing can interrupt it. Every module is compiled there in this part, so a module of more than 16 MiB is refused with a `RangeError` before Cranelift sees it (`validate` still answers). The limits of the JavaScript interface on what is inside a module (a function body of 7,654,321 bytes, 1,000 parameters, 50,000 locals) are wasmparser's and are part of validation. Compiling off the script's thread is left for when a site needs more.
 
-Tests: `preck/js/tests/wasm_limits.rs`: `memories_and_tables_are_refused_at_the_limit` (the `RangeError`, and the next, smaller one works), `a_module_over_the_size_limit_is_a_range_error`. `preck/js/tests/wasm_compile_time.rs`, run by hand in a release build on the CI runner: the largest module under the cap, and one function at the limit of a body; the times are in the pull request, and a time of seconds lowers the cap.
+Tests: `preck/js/tests/wasm_limits.rs`: `memories_and_tables_are_refused_at_the_limit` (the `RangeError`, and a smaller module then works), `a_module_over_the_size_limit_is_a_range_error`, and `the_counts_of_the_process_are_given_back` (1,100 rounds of a new context with a 64 MiB memory, dropped and collected: every round succeeds, and the counts end where they began). In `wasm/limits.rs`, on the limiter itself: `a_growth_that_failed_gives_its_bytes_back`, `a_growth_over_the_type_gives_nothing_back`, `what_a_refused_instantiation_took_is_given_back`.
+
+`preck/js/tests/wasm_compile_time.rs`, run by hand in a release build on the CI runner. **No module that is accepted may take more than 1 s.** The modules are the shapes that are slow for a compiler, at the limits of the JavaScript interface: one body of 7,654,300 bytes, 49,999 locals live at once, a `br_table` of 50,000 targets, a `br_table` across 10,000 live locals, 100,000 nested blocks, and many functions up to the module's limit. A time over the threshold lowers the cap, where a cap can.
+
+Measured in a release build on a 32-core build machine, with the cap of 16 MiB:
+
+| Module | Cranelift's defaults | Without optimisations (chosen) | Also single-pass registers |
+| --- | --- | --- | --- |
+| One body of 7,654,300 bytes | 1.00 s | 0.47 s | 0.37 s |
+| Many functions, 16 MiB | 1.65 s | 0.78 s | 0.82 s |
+| 100,000 nested blocks | 0.46 s | 0.36 s | 0.27 s |
+| 49,999 locals live at once | 0.04 s | 0.04 s | 0.03 s |
+| A `br_table` across 10,000 live locals (130 KB) | **3.4 s** | **4.6 s** | **2.2 s** |
+| A `br_table` of 50,000 targets (485 KB) | **44 s** | **39 s** | **35 s** |
+
+Optimisations are off (`OptLevel::None`): the two shapes that a real program has are then under 1 s. **The two `br_table` shapes stay over it, in every setting, and no cap on a module's bytes helps: they are small.** Proposed: accept this for this part. A page can only hold up its own thread with it (with one process, the browser's), as it can with a sorting of a huge array that nothing interrupts. Refusing a shape would also refuse the large switch of a real interpreter. The mend is to compile off the script's thread, where the wait can be interrupted.
 
 ## 8. Compiling, and what a page may run
 
@@ -131,4 +148,7 @@ Tests: `preck/js/tests/wasm_limits.rs`: `memories_and_tables_are_refused_at_the_
 | --- | --- |
 | A cycle through both collectors is never freed (R7): an imported function that holds the instance that imports it. Both are of one realm, so it goes with the global | Memory of a page that instantiates often |
 | The limits of section 7 are too low for a site | A `RangeError` on the target sites |
+| With the process split off, all sites are one process and share its 4 GiB and 1,000 memories: one page can leave none for the others | A `RangeError` while another tab holds much |
+| Boa frees no realm (section 7): a page that makes many frames with memories reaches the process's limit | A `RangeError` after much navigation in frames |
+| Tables and instances have a limit for a realm and none for the process | Memory of a page with many frames |
 | Pulley is too slow for a site | The runs of the target sites |
