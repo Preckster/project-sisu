@@ -1406,6 +1406,88 @@ jobs:
           done
           echo "The page loads on Boa took $((SECONDS - started)) s"
 
+      # The browser window on Boa (issue #1829), as on Linux, and a build of it that a person can try:
+      # it holds the licence page of its own build (etc/ci/licence_pages.py boa), which is written over
+      # the checked-in one before the program is built. The page tests are not run on Boa. servoshell.exe
+      # is there from the step above, which `mach build` looks for after any build.
+      - name: Build the browser window on Boa, with its licence page (.\mach build -p preck-shell)
+        id: build-boa-shell
+        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
+        timeout-minutes: 45
+        env:
+          CARGO_ABOUT_VERSION: 0.9.3
+          CARGO_ABOUT_SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = cargo tree --locked -p preck-shell --no-default-features --features window,boa -e normal,build --prefix none
+          if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
+          if ($packages -match '^mozjs') { throw 'the Boa build of preck-shell brings SpiderMonkey' }
+          $name = "cargo-about-$env:CARGO_ABOUT_VERSION-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          curl.exe --proto '=https' --tlsv1.2 -fsSL -o $archive "https://github.com/EmbarkStudios/cargo-about/releases/download/$env:CARGO_ABOUT_VERSION/$name.tar.gz"
+          if ($LASTEXITCODE -ne 0) { throw 'cargo-about could not be downloaded' }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:CARGO_ABOUT_SHA256) { throw 'cargo-about is not the file of the checksum' }
+          tar -xzf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'cargo-about could not be unpacked' }
+          $env:PATH = "$(Join-Path $env:RUNNER_TEMP $name);$env:PATH"
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed' }
+          python etc\ci\licence_pages.py boa
+          if ($LASTEXITCODE -ne 0) { throw 'the licence page of the Boa build could not be written' }
+          .\mach build --media-stack dummy --locked -p preck-shell --no-default-features --features window,boa
+          if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell on Boa failed' }
+
+      - name: The browser window's self-check on Boa (preck-shell --check)
+        if: ${{ !cancelled() && steps.build-boa-shell.conclusion == 'success' && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: |
+          function Test-Shell {
+            target\debug\preck-shell.exe @args | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "preck-shell $args failed" }
+          }
+          foreach ($processes in @(), @('--multiprocess')) {
+            $profile = Join-Path $env:RUNNER_TEMP "preck-boa-$($processes.Count)"
+            Test-Shell @processes --check
+            Test-Shell @processes --check-tabs --profile $profile
+            Test-Shell @processes --check-tabs-again --profile $profile
+            Test-Shell @processes --check-downloads --profile "$profile-downloads" --downloads-folder "$profile-files"
+          }
+          Test-Shell --multiprocess --sandbox --check
+
+      - name: Collect the window on Boa for a person to try, and run it from there
+        id: collect-boa
+        if: ${{ !cancelled() && steps.build-boa-shell.conclusion == 'success' && github.job == 'boa' }}
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-try-boa'
+          & .\etc\ci\collect-windows-build.ps1 -Stage $stage -TargetDir debug -Programs 'preck-shell.exe' `
+            -Commit $env:GITHUB_SHA -Origin "run $env:GITHUB_RUN_ID of the Windows build and test workflow"
+          @"
+          Try build of the browser's window on Boa, the new JavaScript engine (not for everyday use)
+
+          Built from commit $env:GITHUB_SHA. Start preck-shell.exe, and keep all the files together.
+          The program is unsigned: in "Windows protected your PC" choose "More info", then "Run anyway".
+          It is a debug build and slow, and many sites do not work yet on Boa (see "Building
+          with Boa" in the repository), and it plays no audio or video. The licences: LICENCES.html and the folder licences.
+          "@ | Set-Content -Encoding utf8 "$stage\README.txt"
+          $away = Join-Path $env:RUNNER_TEMP 'windows-try-boa-run'
+          Copy-Item $stage $away -Recurse
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Set-Location $away
+          .\preck-shell.exe --multiprocess --sandbox --check | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed in the collected copy' }
+
+      # As the SpiderMonkey download: a pull request builds it and uploads nothing.
+      - name: Upload the window on Boa (kept for 14 days)
+        if: ${{ !cancelled() && steps.collect-boa.conclusion == 'success' && env.PUBLISH == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-try-build-boa-${{ github.sha }}
+          path: ${{ runner.temp }}\windows-try-boa\
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Keep the pictures of the Boa build (kept for 14 days)
         if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

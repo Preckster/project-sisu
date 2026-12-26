@@ -1381,6 +1381,44 @@ jobs:
         timeout-minutes: 10
         run: python3 tests/boa/tab-close/run.py target/debug/servoshell
 
+      # The browser window on Boa (issue #1829, docs/building.md, "Building with Boa"): it brings no
+      # SpiderMonkey, and passes its self-check in one process, with content processes and with the test
+      # lockdown. The page tests of preck-shell are not run on Boa.
+      - name: Build the browser window on Boa (./mach build -p preck-shell --features window,boa)
+        id: boa-shell
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          packages=$(cargo tree --locked -p preck-shell --no-default-features --features window,boa \
+            -e normal,build --prefix none)
+          if grep '^mozjs' <<< "$packages"; then
+            echo "::error::the Boa build of preck-shell brings SpiderMonkey"
+            exit 1
+          fi
+          ./mach build --locked -p preck-shell --no-default-features --features window,boa
+          df -h / | tail -n 1
+
+      - name: The browser window's self-check on Boa (preck-shell --check)
+        if: ${{ !cancelled() && steps.boa-shell.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell "$@"; }
+          shell --check
+          for processes in --single-process --multiprocess; do
+            option=""
+            if [[ $processes == --multiprocess ]]; then option=--multiprocess; fi
+            profile="$RUNNER_TEMP/preck-boa$processes"
+            shell $option --check-tabs --profile "$profile"
+            shell $option --check-tabs-again --profile "$profile"
+            shell $option --check-downloads --profile "$profile-downloads" --downloads-folder "$profile-files"
+          done
+          shell --multiprocess --check
+          log="$RUNNER_TEMP/preck-boa-sandbox.log"
+          shell --multiprocess --sandbox --check 2>&1 | tee "$log"
+          grep -q '^\[content [0-9]*\] preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
+
       # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
       # through WebDriver by the program that the build step made. tests/boa/wpt/failures.txt lists what fails; the
       # step fails on a new failure, a new crash, a listed line that passes and a run that did not end (docs/checks.md,
