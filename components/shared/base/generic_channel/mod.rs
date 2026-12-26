@@ -4,6 +4,7 @@
 
 //! Enum wrappers to be able to select different channel implementations at runtime.
 
+use std::collections::VecDeque;
 use std::fmt::Display;
 use std::marker::PhantomData;
 use std::panic::Location;
@@ -566,6 +567,15 @@ where
     where
         T: Send + 'static,
     {
+        self.route_bounded_bytes(bound, usize::MAX)
+    }
+
+    /// As [`route_bounded`](Self::route_bounded), and **at most `bytes` wait in the queue**, shared
+    /// memory counted (#719). One message that is larger waits alone, so none is refused.
+    pub fn route_bounded_bytes(self, bound: usize, bytes: usize) -> RoutedReceiver<T>
+    where
+        T: Send + 'static,
+    {
         match self.0 {
             GenericReceiverVariants::Ipc(ipc_receiver) => {
                 let (crossbeam_sender, crossbeam_receiver) =
@@ -573,9 +583,16 @@ where
                 let spawned = std::thread::Builder::new()
                     .name("RouteBounded".to_owned())
                     .spawn(move || {
+                        // The sizes of what was put into the queue last. This thread alone puts
+                        // into it, so the last `len` of them are of what waits there.
+                        let mut sizes = VecDeque::new();
                         loop {
-                            let message = match ipc_receiver.recv() {
-                                Ok(message) => Ok(message),
+                            let mut size = 0;
+                            let message = match ipc_receiver.recv_sized() {
+                                Ok((message, its_size)) => {
+                                    size = its_size;
+                                    Ok(message)
+                                },
                                 // Every sender is gone, or the socket is: the end.
                                 Err(IpcError::Disconnected | IpcError::Io(_)) => break,
                                 // A message that does not read as what the channel carries is
@@ -583,6 +600,20 @@ where
                                 // does, and the next one is read.
                                 Err(error) => Err(error.into()),
                             };
+                            // A queue that is dropped discards what waits in it, so this ends.
+                            let mut pause = Duration::from_millis(1);
+                            loop {
+                                while sizes.len() > crossbeam_sender.len() {
+                                    sizes.pop_front();
+                                }
+                                let waiting: usize = sizes.iter().sum();
+                                if waiting == 0 || waiting.saturating_add(size) <= bytes {
+                                    break;
+                                }
+                                std::thread::sleep(pause);
+                                pause = (pause * 2).min(Duration::from_millis(16));
+                            }
+                            sizes.push_back(size);
                             if crossbeam_sender.send(message).is_err() {
                                 break;
                             }
