@@ -54,7 +54,7 @@ fn test_what_an_ended_process_kept_in_the_file_manager_is_given_back() {
             *response.body_mut() = make_body(b"<title>page</title>".to_vec());
         },
     );
-    let url = url.into_url();
+    let url = url.url().into_url();
     // A tab of the server's page, and its content process.
     let tab = || -> (WebView, u32) {
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
