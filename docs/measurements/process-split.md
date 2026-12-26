@@ -361,9 +361,11 @@ Until issue #1170 a tab kept the process of every site that it had left, up to 2
 (`session_history_max_length`), so that Back is quick. That of its first `about:blank` was one of them: the
 first address that was typed in a tab was added after it.
 
-Now the first address takes the place of `about:blank`, and the histories of all tabs together keep at most
-8 left pages alive (`session_history_max_kept_pages`). The one that was left longest ago goes first, and is
-loaded again, with its scroll position and `history.state`, if the history goes back to it.
+Now the first address that the person gives a tab takes the place of `about:blank`, and the histories of all tabs
+together keep at most 8 left pages alive (`session_history_max_kept_pages`). The one that was left longest ago goes
+first, and is loaded again, with its `history.state`, if the history goes back to it. It is put where it was
+scrolled to, unless it has been scrolled meanwhile. A window that a page opened keeps its `about:blank` behind an
+address that the person gives it, as before: the page may have written into it.
 
 **8** is what the limit on memory leaves room for. Ten tabs of small pages on Linux take 528 MiB with the
 split and may take 680 (twice 340). A kept page costs about 17 MiB there (the table above), so 8 of them add

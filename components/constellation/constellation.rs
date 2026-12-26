@@ -2525,9 +2525,14 @@ where
             },
             ScriptToConstellationMessage::LeftScrolledAt(x, y) => {
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
-                    webview
-                        .left_scroll_positions
-                        .insert(source_pipeline_id, (x, y));
+                    // A page that was left before it had loaded was not put back yet: the top
+                    // that it says it is at is not where the person left it.
+                    let not_put_back = webview.unrestored_scroll.remove(&source_pipeline_id);
+                    if !not_put_back || (x, y) != (0., 0.) {
+                        webview
+                            .left_scroll_positions
+                            .insert(source_pipeline_id, (x, y));
+                    }
                 }
             },
             ScriptToConstellationMessage::DiscardLeftPage => {
@@ -6785,9 +6790,6 @@ where
             .get(&opener_webview_id)
             .map_or(Theme::Light, |webview| webview.theme());
         new_webview.set_theme(opener_theme);
-        // A window opens at its initial `about:blank`.
-        new_webview.first_blank = Some(new_pipeline_id);
-
         // Per <https://html.spec.whatwg.org/multipage/#initialize-the-navigable>
         // we want to set the session history entry directly instead of adding
         // a pending operation.
@@ -7587,13 +7589,14 @@ where
 
                 // Create the new pipeline
 
-                // The first address that a tab loads takes the place of the `about:blank` that it
-                // began with, as for a navigation that a page asks for on its initial
-                // `about:blank` (issue #1170).
-                let first_address = self
-                    .webviews
-                    .get(&webview_id)
-                    .is_some_and(|webview| webview.first_blank == Some(pipeline_id));
+                // The first address that the person gives a tab takes the place of the
+                // `about:blank` that it began with (issue #1170). A page has said itself what its
+                // navigation does: it replaces on the initial `about:blank`, and adds after one
+                // that was written with `document.open()`.
+                let first_address = asked_by == LoadAskedBy::Person &&
+                    self.webviews
+                        .get(&webview_id)
+                        .is_some_and(|webview| webview.first_blank == Some(pipeline_id));
                 let replace =
                     if history_handling == NavigationHistoryBehavior::Replace || first_address {
                         Some(NeedsToReload::No(pipeline_id))
@@ -8806,6 +8809,7 @@ where
         // It is there as it was left, so there is nothing to put back.
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             webview.left_scroll_positions.remove(&new_pipeline_id);
+            webview.unrestored_scroll.remove(&new_pipeline_id);
         }
 
         self.unload_document(old_pipeline_id);
@@ -9208,9 +9212,13 @@ where
             .retain(&webview.session_history, shown);
         // The reply of a page that is closed already still counts: its entry names it.
         let (named, _) = webview.session_history.names();
-        webview.left_scroll_positions.retain(|pipeline_id, _| {
+        let is_there = |pipeline_id: &PipelineId| {
             named.contains(pipeline_id) || self.pipelines.contains_key(pipeline_id)
-        });
+        };
+        webview
+            .left_scroll_positions
+            .retain(|pipeline_id, _| is_there(pipeline_id));
+        webview.unrestored_scroll.retain(is_there);
     }
 
     /// The document of `pipeline_id` replaced the entry it is on, by `replaceState` or by a
@@ -11349,6 +11357,13 @@ where
         self.pages_left += 1;
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.left_at = Some(self.pages_left);
+            // Left before it was put back where the one before it was: that place stays.
+            if let Some(place) = pipeline.scroll_to_restore &&
+                let Some(webview) = self.webviews.get_mut(&pipeline.webview_id)
+            {
+                webview.left_scroll_positions.insert(pipeline_id, place);
+                webview.unrestored_scroll.insert(pipeline_id);
+            }
             pipeline.set_has_active_document(false);
             let _ = pipeline
                 .event_loop

@@ -3675,13 +3675,12 @@ impl ScriptThread {
             let window = document.window();
             if window.is_top_level() {
                 let offset = window.scroll_offset(cx);
-                if offset.x != 0. || offset.y != 0. {
-                    let _ = self.senders.pipeline_to_constellation_sender.send((
-                        window.webview_id(),
-                        pipeline_id,
-                        ScriptToConstellationMessage::LeftScrolledAt(offset.x, offset.y),
-                    ));
-                }
+                // Also at the top: that replaces the place of an earlier leaving.
+                let _ = self.senders.pipeline_to_constellation_sender.send((
+                    window.webview_id(),
+                    pipeline_id,
+                    ScriptToConstellationMessage::LeftScrolledAt(offset.x, offset.y),
+                ));
             }
             document.unload(cx, true);
         }
@@ -3696,7 +3695,14 @@ impl ScriptThread {
     ) {
         let window = self.documents.borrow().find_window(pipeline_id);
         if let Some(window) = window {
-            window.scroll(cx, x, y, ScrollBehavior::Instant);
+            // A page that has been scrolled meanwhile stays where it is. Where the fragment of
+            // its address took it by itself does not count.
+            let offset = window.scroll_offset(cx);
+            if (offset.x == 0. && offset.y == 0.) ||
+                window.Document().scrolled_by_fragment() == Some((offset.x, offset.y))
+            {
+                window.scroll(cx, x, y, ScrollBehavior::Instant);
+            }
         }
     }
 
