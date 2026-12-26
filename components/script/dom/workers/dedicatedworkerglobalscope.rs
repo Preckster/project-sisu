@@ -595,6 +595,9 @@ impl DedicatedWorkerGlobalScope {
                     cx,
                     image_codec,
                 );
+                let worker_global_scope =
+                    dedicated_worker_global_scope.upcast::<WorkerGlobalScope>();
+                let _clear_js_runtime = ClearJsRuntimeOnDrop(worker_global_scope);
 
                 #[cfg(feature = "devtools")]
                 if devtools_enabled && let Some(debugger_global) = &debugger_global {
@@ -605,9 +608,6 @@ impl DedicatedWorkerGlobalScope {
                         Some(worker_id),
                     );
                 }
-                let worker_global_scope =
-                    dedicated_worker_global_scope.upcast::<WorkerGlobalScope>();
-                let _clear_js_runtime = ClearJsRuntimeOnDrop(worker_global_scope);
                 if let Some(control) = shared_worker_control {
                     // <https://html.spec.whatwg.org/multipage/#active-needed-worker>
                     // Step 2.2. If owner is a WorkerGlobalScope that is actively needed, then return true.

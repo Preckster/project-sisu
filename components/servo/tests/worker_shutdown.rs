@@ -962,28 +962,30 @@ const PANICS: Files = &[
 ];
 
 /// Runs `start` in a page, in which one worker then panics, and waits until `runtimes` says what
-/// became of the runtimes: how many were left, and how many destroyed. The page goes on, its
-/// thread ends with the engine, and nothing else panics there.
-#[cfg(feature = "spidermonkey")]
+/// became of the runtimes: how many were left, and how many destroyed. On Boa no runtime is
+/// counted, so the panic itself is waited for. The page goes on, its thread ends with the engine,
+/// and nothing else panics there.
 fn a_worker_panics(left_max: u64, start: &str, runtimes: &str) {
     let browser = Browser::with(PANICS, 20, Some(left_max));
     browser.run(&browser.webview, start);
     let expected = JSValue::String(runtimes.into());
     browser.spin_until("the worker's runtime was not given up", || {
-        browser.run(&browser.webview, "ServoTestUtils.panickedRuntimes()") == expected
+        if cfg!(feature = "spidermonkey") {
+            browser.run(&browser.webview, "ServoTestUtils.panickedRuntimes()") == expected
+        } else {
+            browser.panics.load(Ordering::SeqCst) == 1
+        }
     });
     assert_eq!(browser.run(&browser.webview, "1 + 1"), JSValue::Number(2.));
     browser.shut_down_after_panics(1);
 }
 
 /// The page's runtime cannot be destroyed while the worker's is there, so it is left too.
-#[cfg(feature = "spidermonkey")]
 #[test]
 fn test_shutdown_after_a_worker_panicked() {
     a_worker_panics(8, &start("/unfinished.js"), "2,0");
 }
 
-#[cfg(feature = "spidermonkey")]
 #[test]
 fn test_shutdown_after_a_nested_worker_panicked() {
     a_worker_panics(8, &start("/nested-panics.js"), "3,0");
