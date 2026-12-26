@@ -695,6 +695,9 @@ pub struct Constellation<STF, SWF> {
     /// The pipelines that were told to reload for the person, and have not asked for it yet.
     reloads_asked_for: FxHashSet<PipelineId>,
 
+    /// How many times a document was left: the order of `Pipeline::left_at`.
+    pages_left: u64,
+
     /// The pipelines that were told to stop and have not answered. What they ask for meanwhile
     /// was asked before they stopped, so it is not loaded.
     stopping: FxHashSet<PipelineId>,
@@ -1039,6 +1042,7 @@ where
                     last_frame_request: 0,
                     last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
+                    pages_left: 0,
                     stopping: Default::default(),
                     pending_javascript_evaluations: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
@@ -2526,6 +2530,18 @@ where
             },
             ScriptToConstellationMessage::DiscardDocument { left } => {
                 self.handle_discard_document(webview_id, source_pipeline_id, left);
+            },
+            ScriptToConstellationMessage::LeftScrolledAt(x, y) => {
+                if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                    // A page that was left before it had loaded was not put back yet: the top
+                    // that it says it is at is not where the person left it.
+                    let not_put_back = webview.unrestored_scroll.remove(&source_pipeline_id);
+                    if !not_put_back || (x, y) != (0., 0.) {
+                        webview
+                            .left_scroll_positions
+                            .insert(source_pipeline_id, (x, y));
+                    }
+                }
             },
             ScriptToConstellationMessage::DiscardLeftPage => {
                 self.handle_discard_left_page(webview_id, source_pipeline_id);
@@ -5633,6 +5649,9 @@ where
             user_content_manager_id,
             is_private,
         );
+        if load_data.url.as_str() == "about:blank" {
+            new_webview.first_blank = Some(pipeline_id);
+        }
         new_webview.add_pending_change(SessionHistoryChange {
             webview_id,
             browsing_context_id,
@@ -6824,7 +6843,6 @@ where
             .get(&opener_webview_id)
             .map_or(Theme::Light, |webview| webview.theme());
         new_webview.set_theme(opener_theme);
-
         // Per <https://html.spec.whatwg.org/multipage/#initialize-the-navigable>
         // we want to set the session history entry directly instead of adding
         // a pending operation.
@@ -7624,11 +7642,20 @@ where
 
                 // Create the new pipeline
 
-                let replace = if history_handling == NavigationHistoryBehavior::Replace {
-                    Some(NeedsToReload::No(pipeline_id))
-                } else {
-                    None
-                };
+                // The first address that the person gives a tab takes the place of the
+                // `about:blank` that it began with (issue #1170). A page has said itself what its
+                // navigation does: it replaces on the initial `about:blank`, and adds after one
+                // that was written with `document.open()`.
+                let first_address = asked_by == LoadAskedBy::Person &&
+                    self.webviews
+                        .get(&webview_id)
+                        .is_some_and(|webview| webview.first_blank == Some(pipeline_id));
+                let replace =
+                    if history_handling == NavigationHistoryBehavior::Replace || first_address {
+                        Some(NeedsToReload::No(pipeline_id))
+                    } else {
+                        None
+                    };
 
                 // The tab may have ties, or get some before the page is there, which is looked
                 // at then. So the page gets an event loop that the tab's group does not know:
@@ -7938,6 +7965,16 @@ where
         debug!("Load finished in {pipeline_id:?} aborted={aborted}");
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.load_finished = true;
+            // Only now is the page as long as the place that it was left at needs.
+            if !aborted && let Some((x, y)) = pipeline.scroll_to_restore.take() {
+                let _ = pipeline
+                    .event_loop
+                    .send(ScriptThreadMessage::RestoreScrollPosition(
+                        pipeline_id,
+                        x,
+                        y,
+                    ));
+            }
             if !aborted {
                 pipeline.completely_loaded = true;
                 pipeline.load_status = LoadStatus::Complete;
@@ -8771,6 +8808,8 @@ where
                 // The state stays kept for the old page: a load that is ended before the new
                 // one arrives leaves the history naming the pipeline that was let go.
                 if let Some(pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
+                    pipeline.scroll_to_restore =
+                        webview.left_scroll_positions.get(&pipeline_id).copied();
                     pipeline.history_state_id = history_state_id;
                     pipeline.inherited_history_states =
                         webview.session_history.states_of(pipeline_id);
@@ -8819,6 +8858,12 @@ where
                     return None;
                 },
             };
+
+        // It is there as it was left, so there is nothing to put back.
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview.left_scroll_positions.remove(&new_pipeline_id);
+            webview.unrestored_scroll.remove(&new_pipeline_id);
+        }
 
         self.unload_document(old_pipeline_id);
 
@@ -9297,6 +9342,15 @@ where
         let gone = webview
             .kept_history_states
             .retain(&webview.session_history, shown);
+        // The reply of a page that is closed already still counts: its entry names it.
+        let (named, _) = webview.session_history.names();
+        let is_there = |pipeline_id: &PipelineId| {
+            named.contains(pipeline_id) || self.pipelines.contains_key(pipeline_id)
+        };
+        webview
+            .left_scroll_positions
+            .retain(|pipeline_id, _| is_there(pipeline_id));
+        webview.unrestored_scroll.retain(is_there);
         let is_private = webview.is_private;
         self.delete_history_states(is_private, gone);
     }
@@ -10585,23 +10639,59 @@ where
             if is_shown(&self.pipelines, &self.browsing_contexts, evicted_id) {
                 continue;
             }
-            let Some(load_data) = self.load_data_to_load_again(evicted_id) else {
-                continue;
-            };
-
-            // Before it is closed: closing its frames drops what no entry names.
-            if let Some(webview) = self.webviews.get_mut(&webview_id) {
-                webview.session_history.replace_reloader(
-                    NeedsToReload::No(evicted_id),
-                    NeedsToReload::Yes(evicted_id, load_data),
-                );
-            }
-            self.keep_state_of_let_go(webview_id, evicted_id);
-            self.close_pipeline(evicted_id, DiscardBrowsingContext::No);
+            self.let_go_of_left_page(webview_id, evicted_id);
         }
 
         // Every navigation ends here, also one that cut the entries ahead.
         self.prune_kept_history_states(webview_id);
+        self.trim_kept_pages();
+    }
+
+    /// Lets go of the left pages that the histories of all tabs keep alive, beyond
+    /// `session_history_max_kept_pages`: the ones that were left longest ago go first
+    /// (issue #1170). Their processes end with them, if no other page is in them.
+    #[servo_tracing::instrument(skip_all)]
+    fn trim_kept_pages(&mut self) {
+        let most = pref!(session_history_max_kept_pages) as usize;
+        let mut kept: Vec<_> = self
+            .pipelines
+            .values()
+            .filter_map(|pipeline| {
+                let left_at = pipeline.left_at?;
+                let webview = self.webviews.get(&pipeline.webview_id)?;
+                (pipeline.browsing_context_id == BrowsingContextId::from(pipeline.webview_id) &&
+                    !is_shown(&self.pipelines, &self.browsing_contexts, pipeline.id) &&
+                    webview.session_history.holds(pipeline.id))
+                .then_some((left_at, pipeline.webview_id, pipeline.id))
+            })
+            .collect();
+        if kept.len() <= most {
+            return;
+        }
+        kept.sort_unstable_by_key(|(left_at, ..)| *left_at);
+        let excess = kept.len() - most;
+        for (_, webview_id, pipeline_id) in kept.into_iter().take(excess) {
+            self.let_go_of_left_page(webview_id, pipeline_id);
+            self.prune_kept_history_states(webview_id);
+        }
+    }
+
+    /// Closes a document that history keeps alive and no frame or tab shows, so that a
+    /// traversal to it loads it again.
+    fn let_go_of_left_page(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
+            return;
+        };
+
+        // Before it is closed: closing its frames drops what no entry names.
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview.session_history.replace_reloader(
+                NeedsToReload::No(pipeline_id),
+                NeedsToReload::Yes(pipeline_id, load_data),
+            );
+        }
+        self.keep_state_of_let_go(webview_id, pipeline_id);
+        self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -11402,7 +11492,16 @@ where
     #[servo_tracing::instrument(skip_all)]
     fn unload_document(&mut self, pipeline_id: PipelineId) {
         self.hide_frames(pipeline_id);
+        self.pages_left += 1;
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
+            pipeline.left_at = Some(self.pages_left);
+            // Left before it was put back where the one before it was: that place stays.
+            if let Some(place) = pipeline.scroll_to_restore &&
+                let Some(webview) = self.webviews.get_mut(&pipeline.webview_id)
+            {
+                webview.left_scroll_positions.insert(pipeline_id, place);
+                webview.unrestored_scroll.insert(pipeline_id);
+            }
             pipeline.set_has_active_document(false);
             let _ = pipeline
                 .event_loop

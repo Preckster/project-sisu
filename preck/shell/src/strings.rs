@@ -20,6 +20,7 @@ pub mod legal;
 pub mod location;
 pub mod menu;
 pub mod permission;
+pub mod private;
 pub mod settings;
 pub mod sidebar;
 

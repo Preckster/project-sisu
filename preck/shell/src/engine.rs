@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
 use dpi::PhysicalSize;
 use euclid::Scale;
+use iced::advanced::clipboard::Kind as ClipboardKind;
 use preck_blocker::hook::Hook;
 pub use servo::PrivateSession;
 use servo::{
@@ -63,7 +64,7 @@ use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 use crate::window_kind::WindowKind;
-use crate::{keep_awake, limit};
+use crate::{keep_awake, limit, private_clipboard};
 
 mod clear;
 mod find;
@@ -181,6 +182,9 @@ impl RefreshDriver for Paced {
 /// What the engine's delegate learns, shared with the [`Engine`].
 #[derive(Default)]
 struct Shared {
+    /// Whether the page is a private one: what it copies is kept out of the clipboard's
+    /// history.
+    private: bool,
     /// The password that the person typed, and the proxy and user that asked for it, until the
     /// engine asks for that one. It is the window's: every tab holds the same one.
     proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
@@ -381,7 +385,8 @@ const CLIPBOARD_REFUSED: &str = "The window did not allow the page to read the c
 /// The clipboard, for a window that decides for pages (issue #334). The person's own paste is
 /// answered at once, from the system's clipboard; a page's read is put in the queue that the
 /// window takes (`Engine::take_permission_asks`) with the document that reads, and is answered
-/// when the window has decided. Writing and clearing are the system's.
+/// when the window has decided. Writing and clearing are the system's; a private page's text is
+/// written with the marks of [`private_clipboard`].
 struct ClipboardGate(Rc<Shared>);
 
 impl ClipboardDelegate for ClipboardGate {
@@ -419,7 +424,11 @@ impl ClipboardDelegate for ClipboardGate {
     }
 
     fn set_text(&self, webview: WebView, new_contents: String) {
-        DefaultClipboardDelegate.set_text(webview, new_contents);
+        if self.0.private {
+            private_clipboard::write(ClipboardKind::Standard, new_contents);
+        } else {
+            DefaultClipboardDelegate.set_text(webview, new_contents);
+        }
     }
 }
 
@@ -1735,11 +1744,14 @@ impl Engine {
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
+        kind: WindowKind,
     ) -> Result<Engine, EngineError> {
         let clock = Clock::default();
         let driver = Rc::new(Paced(clock.clone()));
         let context = page_context(size, driver)?;
-        let engine = Engine::over(self.core.clone(), context, clock, scale, self.zoom.get());
+        let mut engine = Engine::over(self.core.clone(), context, clock, scale, self.zoom.get());
+        // Before the first page: it is of its window's kind from its first request.
+        engine.kind = kind;
         Ok(engine.with_first_page(url))
     }
 
@@ -1762,6 +1774,7 @@ impl Engine {
     fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
         let shared = Rc::new(Shared {
             proxy_password: self.proxy_password.clone(),
+            private: self.kind.is_private(),
             ..Shared::default()
         });
         shared.requested.borrow_mut().push(url.to_string());
@@ -1802,6 +1815,12 @@ impl Engine {
             shared,
             private: self.kind.is_private(),
         }
+    }
+
+    /// What is kept of closed pages, which outlives the window.
+    #[cfg(test)]
+    pub(crate) fn closed_pages(&self) -> Rc<RefCell<ClosedTabs<WebViewId>>> {
+        self.closed.clone()
     }
 
     /// The last private window is going: what closed private pages left is

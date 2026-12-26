@@ -546,6 +546,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
         Command::ReopenTab |
         Command::NewWindow |
         Command::CloseWindow |
+        Command::NewPrivateWindow |
         Command::MoveTabLeft |
         Command::MoveTabRight |
         Command::GoToTab(_) |

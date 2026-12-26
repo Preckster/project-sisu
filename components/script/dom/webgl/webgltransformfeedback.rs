@@ -112,6 +112,14 @@ impl WebGLTransformFeedback {
 }
 
 impl WebGLTransformFeedback {
+    /// For the default object of a context that is restored.
+    pub(crate) fn reset(&self) {
+        self.is_active.set(false);
+        self.is_paused.set(false);
+        self.program.set(None);
+        self.buffers.borrow_mut().clear();
+    }
+
     pub(crate) fn bind(&self, context: &WebGLRenderingContext, target: u32) {
         context.send_command(WebGLCommand::BindTransformFeedback(target, self.id()));
         self.has_been_bound.set(true);

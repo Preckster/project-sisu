@@ -861,7 +861,7 @@ impl GlobalScope {
             .collect();
         for context in contexts {
             if ids.contains(&context.context_id().0) {
-                context.lose();
+                context.lose_as_told();
             }
         }
     }

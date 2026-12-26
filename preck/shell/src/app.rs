@@ -103,8 +103,8 @@ use crate::watch::watched;
 use crate::{
     appearance, bookmarks, bookmarks_view, check_tabs, check_typing, download_view, fonts,
     group_view, history, history_view, licences, limit, look, menu_view, notice_view,
-    notification_view, question_view, report_view, settings_view, sidebar_view, site_view,
-    start_view, strings, suggest_view, tab_view,
+    notification_view, private_mark, question_view, report_view, settings_view, sidebar_view,
+    site_view, start_view, strings, suggest_view, tab_view,
 };
 
 mod address;
@@ -211,6 +211,7 @@ fn surveyed_parts(
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
     parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
+    parts.push((widget::Id::new(private_mark::ID), Part::PrivateMark));
     for button in WindowButton::ALL {
         parts.push((title_bar_view::id(button), Part::WindowButton(button)));
     }
@@ -907,7 +908,7 @@ struct App {
     /// a start page has no `page_size`, which only the view of a web page reports.
     shown: bool,
     /// Set by the command "New window" until the window has been opened (`app/windows.rs`).
-    wants_window: bool,
+    wants_window: Option<WindowKind>,
     /// The settings that this window last did what they say with (`app/settings_page.rs`).
     applied: crate::settings::profile::Profile,
 }
@@ -968,6 +969,11 @@ pub fn run(options: Options) -> iced::Result {
 
 impl App {
     fn title(&self) -> String {
+        // The system, its task list and its logs keep titles: a private window's names no
+        // page (rule PM4 of `docs/design/ux/windows.md`).
+        if self.kind.is_private() {
+            return strings::private::WINDOW.to_owned();
+        }
         let tab = self.tabs.active();
         match tab.content {
             Content::Start(page) => strings::window_title(Some(&page.tab_label(strings::NO_TITLE))),
