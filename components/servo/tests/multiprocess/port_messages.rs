@@ -88,6 +88,17 @@ const WORKER: &str = r#"
     };
     "#;
 
+/// What the server has heard about one of the page's sends.
+#[derive(Default)]
+struct Heard {
+    /// The page has sent everything.
+    sent: AtomicBool,
+    /// The worker has asked whether it has.
+    asked: AtomicBool,
+    /// The worker was told that it has, and goes on to take the port.
+    let_go: AtomicBool,
+}
+
 fn test_messages_for_a_port_on_its_way() {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
@@ -96,27 +107,26 @@ fn test_messages_for_a_port_on_its_way() {
         builder.opts(opts)
     });
     // After Servo: the server takes its async runtime, which only Servo may start.
-    let sent_flags: Arc<[(&str, AtomicBool); 4]> = Arc::new(
-        ["pictures", "frames", "large", "small"].map(|name| (name, AtomicBool::new(false))),
-    );
-    let server_flags = sent_flags.clone();
+    let sends: Arc<[(&str, Heard); 4]> =
+        Arc::new(["pictures", "frames", "large", "small"].map(|name| (name, Heard::default())));
+    let server_sends = sends.clone();
     let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             let path = request.uri().path();
             let flag = |prefix: &str| {
                 let name = path.strip_prefix(prefix)?;
-                server_flags.iter().find(|(flag, _)| *flag == name)
+                server_sends.iter().find(|(send, _)| *send == name)
             };
             let (kind, body) = if path == "/worker.js" {
                 ("text/javascript", WORKER.to_owned())
-            } else if let Some((_, sent)) = flag("/ready-") {
-                (
-                    "text/plain",
-                    u8::from(sent.load(Ordering::SeqCst)).to_string(),
-                )
-            } else if let Some((_, sent)) = flag("/sent-") {
-                sent.store(true, Ordering::SeqCst);
+            } else if let Some((_, send)) = flag("/ready-") {
+                let sent = send.sent.load(Ordering::SeqCst);
+                send.asked.store(true, Ordering::SeqCst);
+                send.let_go.fetch_or(sent, Ordering::SeqCst);
+                ("text/plain", u8::from(sent).to_string())
+            } else if let Some((_, send)) = flag("/sent-") {
+                send.sent.store(true, Ordering::SeqCst);
                 ("text/plain", String::new())
             } else {
                 ("text/html", PAGE.to_owned())
@@ -146,16 +156,19 @@ fn test_messages_for_a_port_on_its_way() {
     // All the pictures, with the message after them, and of the small messages as many as may
     // wait.
     // This once ran into the limit above with the title still "starting" (issue #1808). The
-    // flags tell how far the page came.
-    let sent: Vec<&str> = sent_flags
+    // server's notes tell how far the page and its workers came.
+    let heard: Vec<String> = sends
         .iter()
-        .filter(|(_, sent)| sent.load(Ordering::SeqCst))
-        .map(|(name, _)| *name)
+        .map(|(name, send)| {
+            let [sent, asked, let_go] =
+                [&send.sent, &send.asked, &send.let_go].map(|flag| flag.load(Ordering::SeqCst));
+            format!("{name}: sent {sent}, asked {asked}, let go {let_go}")
+        })
         .collect();
     assert_eq!(
         title,
         "300 61 17 16384",
-        "the page had sent {sent:?}, crashes: {}",
+        "heard {heard:?}, crashes: {}",
         delegate.crashes.get()
     );
     assert_eq!(delegate.crashes.get(), 0);
