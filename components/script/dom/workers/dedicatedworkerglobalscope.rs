@@ -293,6 +293,32 @@ impl WorkerEventLoopMethods for DedicatedWorkerGlobalScope {
     }
 }
 
+/// Boa: drops the runtime of a worker whose thread panics while it unwinds, where a page's
+/// thread drops its own.
+#[cfg(not(feature = "spidermonkey"))]
+struct DropRuntimeOnPanic(DomRoot<DedicatedWorkerGlobalScope>);
+
+#[cfg(not(feature = "spidermonkey"))]
+impl Drop for DropRuntimeOnPanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.upcast::<WorkerGlobalScope>().clear_js_runtime();
+        }
+    }
+}
+
+/// Boa: frees the heap of this worker's thread in order, and says how many DOM objects a
+/// collection could not free (`tests/boa/worker/run.py` reads the line). The caller has dropped
+/// its runtime and its roots.
+#[cfg(not(feature = "spidermonkey"))]
+#[expect(unsafe_code)]
+fn shut_down_heap() {
+    // SAFETY: the worker's thread is at its end. Its runtime and the roots of its global are
+    // dropped, and nothing that stays on the thread holds a handle to its heap.
+    let report = unsafe { js::dom::shut_down_thread(None) };
+    log::debug!(target: "worker_teardown", "{report}");
+}
+
 impl DedicatedWorkerGlobalScope {
     #[allow(clippy::too_many_arguments)]
     fn new_inherited(
@@ -605,6 +631,11 @@ impl DedicatedWorkerGlobalScope {
                         Some(worker_id),
                     );
                 }
+                // Boa: the runtime is in a DOM object, so a panic does not unwind through it, and
+                // dropping it with the heap, as the thread ends, would end the program.
+                #[cfg(not(feature = "spidermonkey"))]
+                let runtime_of_a_panic =
+                    DropRuntimeOnPanic(DomRoot::from_ref(&*dedicated_worker_global_scope));
                 let worker_global_scope =
                     dedicated_worker_global_scope.upcast::<WorkerGlobalScope>();
                 if let Some(control) = shared_worker_control {
@@ -675,6 +706,15 @@ impl DedicatedWorkerGlobalScope {
                 dedicated_worker_global_scope.clear_animation_frame_callbacks_and_unregister();
                 global_scope.tear_down();
                 worker_global_scope.clear_js_runtime();
+
+                #[cfg(not(feature = "spidermonkey"))]
+                {
+                    drop(runtime_of_a_panic);
+                    drop(dedicated_worker_global_scope);
+                    #[cfg(feature = "devtools")]
+                    drop(debugger_global);
+                    shut_down_heap();
+                }
             })
             .expect("Thread spawning failed")
     }
