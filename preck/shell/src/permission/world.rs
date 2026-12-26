@@ -418,6 +418,15 @@ impl Tab {
 #[derive(Clone, Debug, Default)]
 pub struct Kept(Rc<RefCell<Store>>);
 
+impl Kept {
+    /// The last private window was closed (rule PA9).
+    pub(super) fn forget_private(&self) {
+        let mut store = self.0.borrow_mut();
+        store.private_kept.clear();
+        store.dismissals.retain(|(private, _, _), _| !private);
+    }
+}
+
 #[derive(Debug, Default)]
 struct Store {
     /// The profile: "Block" and "Always allow" of ordinary windows.

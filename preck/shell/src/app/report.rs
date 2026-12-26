@@ -81,7 +81,7 @@ impl App {
             crate::site_button::Blocking::NotWorking => report_rules::Blocking::NotWorking,
         };
         facts.blocked = self.site.blocked_addresses();
-        facts.window = notice::WINDOW;
+        facts.window = self.kind;
         facts
     }
 

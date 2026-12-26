@@ -41,7 +41,7 @@ impl App {
     /// CL2): the closed tabs, those that can be opened again and those that the engine keeps,
     /// the cookies and site data and the cache through the engine, the list of downloads, and the
     /// answers given to sites. Nothing is sent (rule CL5).
-    fn carry_out_clearing(&mut self, request: Request) {
+    pub(super) fn carry_out_clearing(&mut self, request: Request) {
         // Whatever the range: neither list of closed tabs keeps the time of a visit.
         if request.has(Data::History) {
             self.tabs.forget_closed(|_| true);
@@ -82,6 +82,8 @@ impl App {
         profile.lists.answers.clear();
         profile.lists.taken_back.clear();
         self.apply_profile(&profile);
+        // What private windows were told is kept beside the profile (rule PV6).
+        self.program.answers.forget_private();
         if let Some(page) = self.settings.as_mut() {
             page.profile.lists.answers.clear();
             page.profile.lists.taken_back.clear();
@@ -169,7 +171,8 @@ impl App {
     /// The page that a tab finished loading, or the title it set later, goes to the list (rule
     /// HI1). Nothing is added while the setting is off (rule HI3).
     pub(super) fn note_visits(&mut self, visited: Vec<Visited>) {
-        if visited.is_empty() {
+        // Nothing of a private window goes to the history (rule PV2).
+        if visited.is_empty() || self.kind.is_private() {
             return;
         }
         let now = history::now();

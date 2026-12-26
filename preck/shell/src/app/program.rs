@@ -42,8 +42,9 @@ pub(super) struct Program {
     pub(super) site: Rc<SiteState>,
     pub(super) blocked_days: Rc<RefCell<BlockedDays>>,
     pub(super) blocker_failed: Option<Arc<AtomicBool>>,
-    /// How many windows there are.
+    /// How many windows there are, and how many of them are private.
     windows: Rc<Cell<usize>>,
+    private_windows: Rc<Cell<usize>>,
     /// How many there have been: the last one's number.
     opened: Rc<Cell<u64>>,
     /// The tabs that each of them holds, for the files of the tabs.
@@ -101,6 +102,7 @@ impl Program {
             ))),
             blocker_failed,
             windows: Rc::default(),
+            private_windows: Rc::default(),
             opened: Rc::default(),
             open_tabs: Rc::default(),
         };
@@ -108,14 +110,30 @@ impl Program {
     }
 
     /// A window is new. Answers its number, which no other window of this run has.
-    pub(super) fn open_window(&self) -> u64 {
+    pub(super) fn open_window(&self, kind: WindowKind) -> u64 {
         self.windows.set(self.windows.get() + 1);
+        if kind.is_private() {
+            self.private_windows.set(self.private_windows.get() + 1);
+        }
         self.opened.set(self.opened.get() + 1);
         self.opened.get()
     }
 
+    pub(super) fn private_windows(&self) -> usize {
+        self.private_windows.get()
+    }
+
+    /// Whether a window of this kind that goes now is the last private one.
+    pub(super) fn is_last_private(&self, kind: WindowKind) -> bool {
+        kind.is_private() && self.private_windows.get() <= 1
+    }
+
     /// A window is gone. Answers whether it was the last.
-    pub(super) fn close_window(&self) -> bool {
+    pub(super) fn close_window(&self, kind: WindowKind) -> bool {
+        if kind.is_private() {
+            self.private_windows
+                .set(self.private_windows.get().saturating_sub(1));
+        }
         self.windows.set(self.windows.get().saturating_sub(1));
         self.windows.get() == 0
     }
@@ -128,6 +146,7 @@ mod tests {
     use super::*;
     use crate::bookmarks::page::Stop;
     use crate::download::{Entry, State as DownloadState};
+    use crate::download_list::PRIVATE_IDS;
     use crate::permission::world::GUARD_MS;
     use crate::permission::{Feature, Kind, Remembered};
     use crate::settings::profile::change;
@@ -406,6 +425,34 @@ mod tests {
         drop(b);
         a.pump_downloads();
         assert_eq!(a.downloads_said.as_deref(), Some("a.zip finished"));
+    }
+
+    /// A private download whose window is closed is announced in another private window, and
+    /// never in an ordinary one: the words name the file.
+    #[test]
+    fn a_private_download_is_never_announced_in_an_ordinary_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut ordinary, _other) = two_windows(folder.path());
+        let private_window = || {
+            let system = look::System {
+                dark: false,
+                contrast: None,
+            };
+            let program = ordinary.program.clone();
+            App::window_as(program, Options::default(), system, WindowKind::Private)
+        };
+        let owner = private_window();
+        let mut left = private_window();
+        {
+            let mut downloads = ordinary.downloads.borrow_mut();
+            downloads.belongs_to(PRIVATE_IDS, owner.number);
+            downloads.say(PRIVATE_IDS, "secret.zip finished");
+        }
+        drop(owner);
+        ordinary.pump_downloads();
+        assert_eq!(ordinary.downloads_said, None);
+        left.pump_downloads();
+        assert_eq!(left.downloads_said.as_deref(), Some("secret.zip finished"));
     }
 
     /// Rule WN4: a permission question is announced in the tree of its window and in no other.
