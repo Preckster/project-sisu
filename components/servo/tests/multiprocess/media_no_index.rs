@@ -180,8 +180,19 @@ fn seeks_without_an_index(media_process: bool) {
             state()
         );
     }
+    // A paused video answers where it is, not where it was told to go.
+    assert_eq!(
+        run(
+            "video.pause(); window.before = video.currentTime; video.currentTime = 100; \
+             video.currentTime === before"
+        ),
+        Ok(JSValue::Boolean(true)),
+        "{:?}",
+        state()
+    );
+
     // A player that stopped where no new one could go is not given to another video.
-    let _ = run("video.pause(); window.before = video.currentTime; fill()");
+    let _ = run("fill()");
     assert!(
         holds("played >= 7"),
         "the others do not play: {:?}",

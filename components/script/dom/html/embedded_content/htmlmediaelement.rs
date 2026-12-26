@@ -2198,6 +2198,10 @@ impl HTMLMediaElement {
 
         if seekable.is_empty() {
             self.seeking.set(false);
+            // `currentTime` was set to what was asked for, and a paused video would keep
+            // answering that (issue #1745).
+            self.official_playback_position
+                .set(self.current_playback_position.get());
             return;
         }
 
