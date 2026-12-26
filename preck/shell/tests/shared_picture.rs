@@ -88,6 +88,24 @@ impl Window {
         }
     }
 
+    /// As at the end of a frame, until only `opened` sets of textures and no old fence are
+    /// left.
+    fn let_go(&mut self, opened: usize) {
+        let asked = std::time::Instant::now();
+        loop {
+            self.pipeline.trim();
+            if self.pipeline.held() == (opened, 0) {
+                return;
+            }
+            assert!(
+                asked.elapsed() < Duration::from_secs(30),
+                "still held: {:?}",
+                self.pipeline.held()
+            );
+            std::thread::yield_now();
+        }
+    }
+
     /// Draws the picture as the window does and reads it back: RGBA, top row first.
     fn draw(&mut self, picture: &Arc<Picture>, size: PhysicalSize<u32>) -> Vec<u8> {
         let extent = wgpu::Extent3d {
@@ -248,6 +266,10 @@ fn the_window_draws_what_the_engine_drew() {
     drop((second, second_sender, second_context));
     context.make_current().expect("the first context");
 
+    // The textures of the first size and of the closed window are gone, and so are their
+    // fences once the card is past them.
+    window.let_go(1);
+
     // A new window device, as after a lost one: it opens the textures again.
     let mut window = Window::new();
     let copy = send(&context, &mut sender, &picture, 150);
@@ -271,4 +293,25 @@ fn the_window_draws_what_the_engine_drew() {
     draw(&context, 190);
     assert!(!sender.send(&context, &picture));
     assert_eq!(picture.way(), Way::Copy("for the test".to_string()));
+}
+
+#[test]
+fn a_picture_that_is_given_up_leaves_nothing_open() {
+    let size = PhysicalSize::new(64, 32);
+    let context = SoftwareRenderingContext::new(size).expect("the engine's context");
+    let picture = Picture::new(|| {});
+    let mut sender = Sender::default();
+    let mut window = Window::new();
+    let copy = send(&context, &mut sender, &picture, 10);
+    assert_eq!(window.draw(&picture, size), copy);
+    assert_eq!(window.pipeline.held(), (1, 0));
+
+    picture.give_up("for the test".to_string());
+    window.let_go(0);
+
+    // The engine has gone to another adapter: it is tried again.
+    picture.try_again();
+    let copy = send(&context, &mut sender, &picture, 20);
+    assert_eq!(window.draw(&picture, size), copy);
+    assert_eq!(picture.way(), Way::Shared);
 }

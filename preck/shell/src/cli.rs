@@ -139,12 +139,12 @@ Options:
   --software           Draw the window on the processor. Without it the graphics card draws it,
                        and the processor where there is no card that can.
   --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
-                       them. A card that is lost is not yet survived by the pages.
+                       them. A page with WebGL does not survive the loss of the card.
   --share-picture      With --card-for-pages, on Windows: hand the page's picture to the window
                        on the graphics card, without a copy through memory. Where that cannot
                        be done, it is copied.
   --lose-card          With --check: take the graphics device away under the window, which must
-                       go on with a new one.
+                       go on with a new one; with --card-for-pages the pages' device too.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are locked down only with --sandbox.
   --sandbox            Lock the content processes down, as far as the lockdown is built for this
