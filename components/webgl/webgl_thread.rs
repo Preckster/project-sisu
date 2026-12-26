@@ -1861,12 +1861,6 @@ impl WebGLImpl {
             WebGLCommand::GetUniformLocation(program_id, ref name, ref chan) => {
                 Self::uniform_location(gl, program_id, name, chan)
             },
-            WebGLCommand::GetShaderInfoLog(shader_id, ref chan) => {
-                Self::shader_info_log(gl, shader_id, chan)
-            },
-            WebGLCommand::GetProgramInfoLog(program_id, ref chan) => {
-                Self::program_info_log(gl, program_id, chan)
-            },
             WebGLCommand::CompileShader(shader_id, ref source, extensions) => {
                 // The thread does not come here: another thread translates for it.
                 let source = source.clone();
@@ -2625,6 +2619,9 @@ impl WebGLImpl {
                 let info = Self::program_link_info(gl, program_id);
                 if is_taken {
                     state.draws.program_linked(gl, program_id, &info);
+                    if !info.linked {
+                        Self::log_link_failure(gl, program_id);
+                    }
                 }
                 sender.send_or_warn(info)
             },
@@ -3825,14 +3822,11 @@ impl WebGLImpl {
         chan.send_or_warn(location.map(|l| l.0 as i32));
     }
 
-    fn shader_info_log(gl: &Gl, shader_id: WebGLShaderId, chan: &GenericSender<String>) {
-        let log = unsafe { gl.get_shader_info_log(shader_id.glow()) };
-        chan.send_or_warn(log);
-    }
-
-    fn program_info_log(gl: &Gl, program_id: WebGLProgramId, chan: &GenericSender<String>) {
+    /// The driver's own words for why a program did not link go to the browser's log. A page is
+    /// not told them: their wording can tell which driver it is (issue #1757).
+    fn log_link_failure(gl: &Gl, program_id: WebGLProgramId) {
         let log = unsafe { gl.get_program_info_log(program_id.glow()) };
-        chan.send_or_warn(log);
+        warn!("LinkProgram failed, the driver says: {log}");
     }
 
     fn create_framebuffer(gl: &Gl, chan: &GenericSender<Option<WebGLFramebufferId>>) {

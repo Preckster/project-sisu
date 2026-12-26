@@ -18,7 +18,7 @@ use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
 use servo_constellation_traits::{
     HistoryTraversalSource, LoadData, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::browsingcontext::{
     BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
@@ -164,6 +164,8 @@ pub(crate) struct LostPage {
     /// What stands for it in the history entry that is shown. If the page had added entries of
     /// its own, this is not under `pipeline_id`, which the first of them kept.
     pub entry: NeedsToReload,
+    /// The history state of the entry shown, and the origin of the document that stored it.
+    pub history_state: Option<(HistoryStateId, ImmutableOrigin)>,
 }
 
 impl ConstellationWebView {

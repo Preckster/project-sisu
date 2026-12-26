@@ -521,6 +521,11 @@ impl ServoInner {
                 .borrow()
                 .notify_error(ServoError::DrawingStopped);
         }
+        if self.paint.borrow().take_moved_to_processor() {
+            self.delegate
+                .borrow()
+                .notify_error(ServoError::PagesDrawnByProcessor);
+        }
         self.run_pending_paint_callbacks();
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();
@@ -679,6 +684,8 @@ impl ServoInner {
 
     fn handle_embedder_message(&self, message: EmbedderMsg) {
         match message {
+            // Dropping the sender lets the gate of a content process read on (#719).
+            EmbedderMsg::TakenByTheWindow(_) => {},
             EmbedderMsg::Status(webview_id, status_text) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_status_text(status_text);

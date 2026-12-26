@@ -520,10 +520,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
           if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
           if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
+          # With the engine on the card, its device is taken away too.
+          target\debug\preck-shell.exe --check --lose-card --card-for-pages 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card --card-for-pages failed' }
+          if (-not ($said -match 'a new graphics device draws the pages')) { throw "the pages' device was not replaced" }
           # The engine on the system's adapter: the runner's software adapter stands in.
           target\debug\preck-shell.exe --check --card-for-pages 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --card-for-pages failed' }
           if (-not ($said -match "pages are drawn on the system's graphics adapter")) { throw 'the pages were not drawn on the adapter' }
+          if (-not ($said -match "the pages' graphics adapter: the same as the window's")) { throw "the pages are not on the window's adapter" }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and
@@ -605,6 +610,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
           target\debug\preck-shell.exe --check-tabs-restarted --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-restarted.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
+          # Two windows (issue #601). The first run waits with both open and is killed; the
+          # next must have both, and closes one; the last must have the other alone.
+          $windows = Join-Path $env:RUNNER_TEMP 'preck-tabs-windows-profile'
+          $log = Join-Path $env:RUNNER_TEMP 'preck-shell-tabs-windows.log'
+          $first = Start-Process -FilePath target\debug\preck-shell.exe -ArgumentList '--check-tabs-windows', '--profile', "`"$windows`"" -RedirectStandardOutput $log -PassThru -NoNewWindow
+          for ($look = 0; $look -lt 1000; $look++) {
+            if ($first.HasExited -or (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { break }
+            Start-Sleep -Milliseconds 200
+          }
+          Get-Content $log
+          if ($first.HasExited -or -not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-tabs-windows failed' }
+          Stop-Process -Id $first.Id -Force
+          $first.WaitForExit()
+          foreach ($part in 'windows-again', 'windows-restarted') {
+            $log = Join-Path $env:RUNNER_TEMP "preck-shell-tabs-$part.log"
+            target\debug\preck-shell.exe "--check-tabs-$part" --profile $windows --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-$part.png" 2>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { throw "preck-shell --check-tabs-$part failed" }
+            if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw "preck-shell --check-tabs-$part did not finish" }
+          }
 
       - name: Keep the pictures of the page test of the tabs (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}

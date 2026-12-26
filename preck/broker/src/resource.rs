@@ -30,14 +30,14 @@ use net_traits::{
 };
 use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use servo_base::generic_channel::{
-    ANSWER_OVERHEAD, AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf,
-    forward_ipc_stream, proxy_ipc_stream,
+    GenericCallback, GenericSender, LaterScope, SendError, StreamOf, forward_ipc_stream,
+    proxy_ipc_stream,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_SENDER, MOST_WEBSOCKETS};
-use crate::gate::gate_answering_notify;
+use crate::gate::{Owed, gate_answering_notify};
 use crate::orb::OpaqueResponseBlocking;
 use crate::record::{LiveRequest, ProcessRecord, navigation_key};
 use crate::{Refused, files};
@@ -1562,56 +1562,50 @@ pub(crate) fn late_keeping_alive(
 }
 
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for
-/// ever: a request gets a network error, a cookie question gets an empty answer. What has no one
-/// waiting is dropped, and a reply channel in it closes.
+/// ever (see [`refusal`]).
 pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
+    if let Some(refusal) = refusal(message, reason) {
+        refusal.write();
+    }
+}
+
+/// What a message that is not passed on is answered: a request gets a network error, a cookie
+/// question gets an empty answer. What has no one waiting is `None`, and a reply channel in it
+/// closes. Only the sender and the answer are kept, the rest of the message is dropped here.
+fn refusal(message: CoreResourceMsg, reason: &str) -> Option<Owed> {
+    let failed = |id, callback: GenericCallback<FetchResponseMsg>| {
+        let error = NetworkError::ResourceLoadError(format!("refused by the broker: {reason}"));
+        Owed::new(
+            callback,
+            [
+                FetchResponseMsg::ProcessResponse(id, Err(error.clone())),
+                FetchResponseMsg::ProcessResponseEOF(
+                    id,
+                    Err(error),
+                    ResourceFetchTiming::new(ResourceTimingType::Error),
+                ),
+            ],
+        )
+    };
     match message {
         CoreResourceMsg::Fetch(request, FetchChannels::ResponseMsg(callback)) => {
-            let error = NetworkError::ResourceLoadError(format!("refused by the broker: {reason}"));
-            let _ = callback.send(FetchResponseMsg::ProcessResponse(
-                request.id,
-                Err(error.clone()),
-            ));
-            let _ = callback.send(FetchResponseMsg::ProcessResponseEOF(
-                request.id,
-                Err(error),
-                ResourceFetchTiming::new(ResourceTimingType::Error),
-            ));
+            Some(failed(request.id, callback))
         },
-        CoreResourceMsg::FetchRedirect(request, _, callback) => {
-            let error = NetworkError::ResourceLoadError(format!("refused by the broker: {reason}"));
-            let _ = callback.send(FetchResponseMsg::ProcessResponse(
-                request.id,
-                Err(error.clone()),
-            ));
-            let _ = callback.send(FetchResponseMsg::ProcessResponseEOF(
-                request.id,
-                Err(error),
-                ResourceFetchTiming::new(ResourceTimingType::Error),
-            ));
-        },
+        CoreResourceMsg::FetchRedirect(request, _, callback) => Some(failed(request.id, callback)),
         CoreResourceMsg::Fetch(_, FetchChannels::WebSocket { event_sender, .. }) => {
-            let _ = event_sender.send(WebSocketNetworkEvent::Fail);
+            Some(Owed::new(event_sender, [WebSocketNetworkEvent::Fail]))
         },
-        CoreResourceMsg::GetCookieStringForUrl(_, reply, _) => {
-            let _ = reply.send(None);
-        },
-        CoreResourceMsg::GetCookiesForUrl(_, reply, _) => {
-            let _ = reply.send(Vec::new());
-        },
-        CoreResourceMsg::SetCookieForUrl(_, _, _, Some(reply)) => {
-            let _ = reply.send(());
-        },
+        CoreResourceMsg::GetCookieStringForUrl(_, reply, _) => Some(Owed::new(reply, [None])),
+        CoreResourceMsg::GetCookiesForUrl(_, reply, _) => Some(Owed::new(reply, [Vec::new()])),
+        CoreResourceMsg::SetCookieForUrl(_, _, _, Some(reply)) => Some(Owed::new(reply, [()])),
         // A history state that is not the process's is no state, as for a page that has none; a
         // page is waiting for each of these two.
-        CoreResourceMsg::GetHistoryState(_, reply) => {
-            let _ = reply.send(None);
-        },
+        CoreResourceMsg::GetHistoryState(_, reply) => Some(Owed::new(reply, [None])),
         CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(_, reply) => {
-            let _ = reply.send(0);
+            Some(Owed::new(reply, [0]))
         },
-        CoreResourceMsg::ToFileManager(message) => files::answer_refusal(message),
-        _ => {},
+        CoreResourceMsg::ToFileManager(message) => files::refusal(message),
+        _ => None,
     }
 }
 
@@ -2135,13 +2129,10 @@ fn follow_body_stream(
 
 /// The answer that a request is owed when a sender in it turned it away (the process has as many
 /// senders that the first process answers into as it may): the refusal of [`answer_refusal`], a
-/// network error for a fetch, written by the thread that serves the process's answers.
-pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<(AnswerJob, usize)> {
+/// network error for a fetch.
+pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<Owed> {
     let reason = format!("the first process answers for as many requests as it may: {why}");
-    Some((
-        Box::new(move || answer_refusal(message, &reason)),
-        ANSWER_OVERHEAD,
-    ))
+    refusal(message, &reason)
 }
 
 /// The gate to the network of the process that `record` stands for: `rule` (the engine's is

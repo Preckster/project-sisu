@@ -58,10 +58,12 @@
 //!   error (`QuotaExceededError`), and the rest of the gate is for commits, aborts and the like.
 //!   That rest is no guarantee: a refused request keeps its place until its error is written,
 //!   so a burst of them can fill it for a moment, and a commit or abort that comes then is
-//!   turned away, with the same error. An answer owed for a message turned away keeps only the
-//!   sender and what is written into it, is counted in the queue's bytes, and its descriptor is
-//!   taken from the budget ([`DescriptorBudget`]). A process whose share of the budget is used
-//!   up gets no such answer: the message is dropped.
+//!   turned away, with the same error.
+//! * **An answer owed for a message turned away keeps only the sender and what is written into
+//!   it** ([`crate::Owed`], #1731), is counted in the queue's bytes with the answer's size, and
+//!   its descriptor is taken from the budget ([`DescriptorBudget`]). A gate owes only so many,
+//!   and with no descriptor left only the one in hand; it reads no further until the process
+//!   takes them.
 //!
 //! Windows: a send into a pipe whose buffer is full waits as one into a socket does, and the gates
 //! read and replace in the same way (since #510). The handles of a message that no gate has read

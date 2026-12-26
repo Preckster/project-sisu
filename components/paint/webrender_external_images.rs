@@ -79,6 +79,18 @@ impl WebGLExternalImages {
     }
 }
 
+/// WebRender can panic between locking a picture and unlocking it, on a lost device. The pictures
+/// that are still locked are given back with it: a window that is renewed has the same WebGL
+/// contexts, which would otherwise stay busy and keep their pictures.
+impl Drop for WebGLExternalImages {
+    fn drop(&mut self) {
+        let locked: Vec<_> = self.locked_front_buffers.keys().copied().collect();
+        for id in locked {
+            self.unlock_swap_chain(id);
+        }
+    }
+}
+
 impl WebRenderExternalImageApi for WebGLExternalImages {
     fn lock(&mut self, id: u64) -> (ExternalImageSource<'_>, Size2D<i32>) {
         let (texture_id, size) = self.lock_swap_chain(WebGLContextId(id)).unwrap_or_default();

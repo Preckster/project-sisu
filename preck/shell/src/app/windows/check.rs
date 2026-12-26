@@ -111,7 +111,7 @@ fn serve() -> String {
     format!("http://{address}/")
 }
 
-fn key(key: char, shift: bool) -> Message {
+pub(super) fn key(key: char, shift: bool) -> Message {
     Message::Key(Shortcut {
         ctrl: true,
         alt: false,
@@ -120,21 +120,21 @@ fn key(key: char, shift: bool) -> Message {
     })
 }
 
-fn titled(app: &App, title: &str) -> bool {
+pub(super) fn titled(app: &App, title: &str) -> bool {
     app.tabs.active().page.title.as_deref() == Some(title)
 }
 
 /// The name of the picture `what`: `shell.png` gives `shell-second.png`.
-fn beside(path: &Path, what: &str) -> PathBuf {
+pub(super) fn beside(path: &Path, what: &str) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!("{stem}-{what}.png"))
 }
 
-fn picture_of(id: window::Id) -> Task<Routed> {
+pub(super) fn picture_of(id: window::Id) -> Task<Routed> {
     window::screenshot(id).map(Routed::Picture)
 }
 
-fn ok(line: &str) {
+pub(super) fn ok(line: &str) {
     println!("ok: {line}");
     // Said for the time limit, which names the step that hung.
     limit::step(line);
@@ -155,7 +155,7 @@ impl Windows {
         Task::batch([typed, go])
     }
 
-    fn check_fails(&mut self, why: &str) -> Task<Routed> {
+    pub(super) fn check_fails(&mut self, why: &str) -> Task<Routed> {
         eprintln!("preck-shell: the check failed: {why}");
         exit()
     }

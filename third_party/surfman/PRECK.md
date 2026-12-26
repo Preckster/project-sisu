@@ -8,7 +8,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # `surfman` 0.14.0, with a change of ours
 
-The crate as published on crates.io (MIT, Apache-2.0 or MPL-2.0; the licence files are beside this one), without its `Cargo.lock`, its `.github` folder and its `rust-toolchain.toml`. The workspace takes it in place of the published one (`[patch.crates-io]` in the root `Cargo.toml`).
+The crate as published on crates.io (MIT, Apache-2.0 or MPL-2.0; the licence files are beside this one), without its `Cargo.lock`, its `Cargo.toml.orig` (the repository ignores `*.orig`), its `.github` folder and its `rust-toolchain.toml`. The workspace takes it in place of the published one (`[patch.crates-io]` in the root `Cargo.toml`).
 
 ## The change (issue #1416)
 

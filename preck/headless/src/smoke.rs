@@ -1113,10 +1113,10 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
     result
 }
 
-/// A short clip begins to play, with the events and the size that it should have, and its frame
-/// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
-/// report it (issue #1270). With `--sandbox` it plays in a media process, by default in the
-/// content process, and with `--single-process` in servoshell's own process.
+/// A short clip plays to its end, with the events and the size that it should have, and its
+/// frame reaches the screenshot (issues #460 and #1270). With `--sandbox` it plays in a media
+/// process, by default in the content process, and with `--single-process` in servoshell's own
+/// process.
 /// The playback pipeline is the window's: servoshell calls `servo::choose_playback_pipeline()` as
 /// each of its processes starts, the media process too (issue #1487). This program only starts
 /// servoshell and has no media library of its own.
@@ -1127,7 +1127,7 @@ fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
         problems: Vec::new(),
     };
     let expectation = Expectation {
-        contains: vec!["video 2x2: loadedmetadata canplay playing".to_owned()],
+        contains: vec!["video 2x2: loadedmetadata canplay playing ended".to_owned()],
         // The clip's green as the decoder turns it back into RGB.
         pixels: vec![(100, 100, [0x00, 0x7d, 0x01])],
         ..Expectation::default()

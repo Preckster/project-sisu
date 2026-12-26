@@ -123,6 +123,22 @@ impl StructuredSerializedData {
         }
     }
 
+    /// Call `visit` with the number of each message port that the data carries, also of those
+    /// in the messages that wait inside the ports. Whoever is given the data holds these ports.
+    pub fn for_each_port(&self, visit: &mut dyn FnMut(MessagePortId)) {
+        for (id, port) in self.ports.iter().flatten() {
+            visit(*id);
+            port.for_each_port(visit);
+        }
+        for (id, stream) in self.transform_streams.iter().flatten() {
+            visit(*id);
+            for (id, port) in [&stream.readable, &stream.writable] {
+                visit(*id);
+                port.for_each_port(visit);
+            }
+        }
+    }
+
     /// Clone the serialized data for use with broadcast-channels.
     pub fn clone_for_broadcast(&self) -> StructuredSerializedData {
         for transferrable in Transferrable::iter() {
