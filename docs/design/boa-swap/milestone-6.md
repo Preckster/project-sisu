@@ -179,4 +179,4 @@ Until 8-2 is in, `WebAssembly` is not defined on Boa, and a page that needs it d
 | Boa's loader wants a `Future` where Servo calls back when a fetch ends | 6c-1's first day. Then our Boa gets a loader that is called back, as a topic |
 | `host-objects` lets a host break what the engine relies on (its inline caches look objects up by shape) | 6e-1's design says which caches such an object is kept out of, and a test reads each of its properties twice |
 | WebAssembly on Pulley is too slow for the sites that use it | 10-2 shows whether any of the first 50 needs it. The way out is the compiler in its own process ([`boa-machine-code.md`](../boa-machine-code.md)) |
-| The whole run takes too long to repeat | 10-3 says how long it takes; it runs before the gate and after each milestone, not for each pull request |
+| The whole run takes too long to repeat | It takes three and a half hours on four of GitHub's machines ([`whole-run.md`](whole-run.md)); it runs before the gate and after each milestone, not for each pull request |
