@@ -721,6 +721,22 @@ mod tests {
         }
     }
 
+    /// The software renderer pays for a layer by its size: the row and the button after it,
+    /// which are not cut, have layers no higher than the row, in a room much higher than that.
+    #[test]
+    fn the_layers_of_the_row_are_no_higher_than_the_row() {
+        let room = Rectangle::with_size(iced::Size::new(600.0, 400.0));
+        let mut held = Held::new(row_of(&[1, 2], 1, None, true));
+        held.picture(Instant::now(), None);
+        let high = held.layout().size().height;
+        assert!(high < 100.0, "{high}");
+        let layers = draw(&mut held, room).layers();
+        assert!(layers.len() > 1);
+        for layer in &layers[1..] {
+            assert!(layer.bounds.height <= high, "{:?}, {high}", layer.bounds);
+        }
+    }
+
     /// The row as a whole, with the part that scrolls, which is as wide as the tabs that are
     /// left: the tab after one that closed is seen whole while it comes from further right.
     #[test]

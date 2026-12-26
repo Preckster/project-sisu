@@ -1299,8 +1299,15 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
             // renderer compares the layers of two pictures by their place in the list: one more
             // or one fewer and it paints the whole window again (issue #1746).
             let seen = if !place.clips {
-                // A thing that is not cut is seen wherever it has come to.
-                Some(*viewport)
+                // A thing that is not cut is seen wherever it has come to, along the row. Its
+                // layer is no higher than it is: the software renderer pays for a layer by its
+                // size in every picture.
+                Rectangle {
+                    y: layout.bounds().y,
+                    height: layout.bounds().height,
+                    ..*viewport
+                }
+                .intersection(viewport)
             } else if moved.x == 0.0 && !cut {
                 layout.bounds().intersection(viewport)
             } else {
