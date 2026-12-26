@@ -146,6 +146,9 @@ pub enum WebGLMsg {
     ),
     /// Drops a WebGLContext.
     RemoveContext(WebGLContextId),
+    /// Makes a context that was lost anew, with the same id (#1416). The answer is an error
+    /// if the context is not lost, or may not be restored.
+    RestoreContext(WebGLContextId, GenericSender<Result<(), String>>),
     /// Runs a WebGLCommand in a specific WebGLContext.
     WebGLCommand(WebGLContextId, WebGLCommand, WebGLCommandBacktrace),
     /// Runs a WebXRCommand (WebXR layers need to be created in the WebGL
@@ -257,6 +260,13 @@ impl WebGLMsgSender {
             sender,
             size_returner,
         ))
+    }
+
+    /// Ask for a lost context to be restored.
+    #[inline]
+    pub fn send_restore(&self, sender: GenericSender<Result<(), String>>) -> WebGLSendResult {
+        self.sender
+            .send(WebGLMsg::RestoreContext(self.ctx_id, sender))
     }
 
     #[inline]

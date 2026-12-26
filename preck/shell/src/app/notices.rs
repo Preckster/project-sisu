@@ -115,7 +115,7 @@ impl App {
             LinePressed::Nothing => Task::none(),
             // The address goes on the clipboard, and the line says "Copied." (NM9). The keyboard
             // stays on the button.
-            LinePressed::Copy(address) => iced::clipboard::write(address),
+            LinePressed::Copy(address) => self.copy(address),
             // A button that is gone cannot keep the keyboard: it goes to the page (NK5).
             LinePressed::Closed => self.set_focus(Focus::Page),
         }

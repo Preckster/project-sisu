@@ -131,15 +131,15 @@ impl App {
         )
     }
 
-    /// The window that the command "New window" opens from this one (rule WN1): one tab on the
-    /// new tab page with the cursor in the address field, at the size of this window, over the
-    /// same profile and the same Servo.
-    pub(super) fn another(&self) -> (App, Task<Message>) {
+    /// The window that "New window" or "New private window" opens from this one (rules WN1 and
+    /// WN9): one tab on the new tab page with the cursor in the address field, at the size of
+    /// this window, over the same profile and the same Servo.
+    pub(super) fn another(&self, kind: WindowKind) -> (App, Task<Message>) {
         let opened = start_page::open(StartPage::NewTab);
         let url = opened
             .load
             .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"));
-        let mut app = self.window_beside(url);
+        let mut app = self.window_beside(url, kind);
         let tab = app.tabs.active_mut();
         tab.content = Content::Start(StartPage::NewTab);
         tab.address = opened.address;
@@ -152,7 +152,7 @@ impl App {
     /// none is loaded; otherwise one of them is shown and all are loaded, as in the first window.
     pub(super) fn another_with(&self, saved: SavedTabs, unloaded: bool) -> (App, Task<Message>) {
         if unloaded {
-            let (mut app, focus) = self.another();
+            let (mut app, focus) = self.another(WindowKind::Ordinary);
             app.restore_unloaded(saved);
             app.keep_in_list();
             return (app, focus);
@@ -163,9 +163,9 @@ impl App {
             .get(shown)
             .and_then(|(address, _)| parse_address(address).ok())
         else {
-            return self.another();
+            return self.another(WindowKind::Ordinary);
         };
-        let mut app = self.window_beside(url.clone());
+        let mut app = self.window_beside(url.clone(), WindowKind::Ordinary);
         let tab = app.tabs.active_mut();
         tab.content = Content::Web;
         tab.address = url.to_string();
@@ -176,19 +176,13 @@ impl App {
 
     /// One more window of this window's size, over the same profile and the same Servo, whose
     /// first page loads `url`. The caller says what its one tab is.
-    fn window_beside(&self, url: Url) -> App {
+    fn window_beside(&self, url: Url, kind: WindowKind) -> App {
         let mut options = self.options.for_another_window();
         options.size = (
             self.window_width.round().max(1.0) as u32,
             self.window_height.round().max(1.0) as u32,
         );
-        // "New window" opens an ordinary one, from a private window too (rule WN1).
-        let mut app = App::window_as(
-            self.program.clone(),
-            options,
-            self.system,
-            WindowKind::Ordinary,
-        );
+        let mut app = App::window_as(self.program.clone(), options, self.system, kind);
         app.less_motion = self.less_motion;
         app.keyboard_cues = self.keyboard_cues;
         app.kept_said = None;
@@ -197,7 +191,7 @@ impl App {
         match self
             .engine
             .as_ref()
-            .map(|engine| engine.another_window(size, app.text_scale, url))
+            .map(|engine| engine.another_window(size, app.text_scale, url, kind))
         {
             Some(Ok(engine)) => {
                 app.engine = Some(engine);
@@ -275,7 +269,7 @@ impl App {
             number,
             focused: true,
             shown: false,
-            wants_window: false,
+            wants_window: None,
             applied,
             bookmarks,
             bookmarks_items: Vec::new(),

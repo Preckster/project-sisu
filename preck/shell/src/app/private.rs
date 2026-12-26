@@ -8,13 +8,25 @@
 //! PV5): closing it, the question before that while a file is downloading
 //! ([`crate::close_question`]), and what goes with the last one.
 
+use iced::advanced::clipboard::Kind;
 use iced::widget::{column, opaque};
 
 use super::*;
 use crate::close_question::{self, Pressed, Stop};
+use crate::private_clipboard;
 use crate::strings::downloads as words;
 
 impl App {
+    /// Puts `text` on the clipboard for a Copy button of the window, marked in a private one.
+    pub(super) fn copy(&self, text: String) -> Task<Message> {
+        if self.kind.is_private() {
+            private_clipboard::write(Kind::Standard, text);
+            Task::none()
+        } else {
+            iced::clipboard::write(text)
+        }
+    }
+
     /// Closes the window, unless it is the last private one and a file is still downloading:
     /// then the person is asked first (rule PV5).
     pub(super) fn request_close(&mut self) -> Task<Message> {
