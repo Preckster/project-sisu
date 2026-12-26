@@ -140,23 +140,28 @@ fn element(data: &[u8]) -> Option<(usize, u32, Option<u64>)> {
 }
 
 /// Whether the content of a `SeekHead` names one of `ids`.
-fn names(mut seek_head: &[u8], ids: &[u32]) -> bool {
-    while let Some((used, id, Some(size))) = element(seek_head) {
-        let Some(content) = seek_head[used..].get(..size as usize) else {
-            break;
-        };
-        if id == SEEK && names(content, ids) {
-            return true;
-        }
-        if id == SEEK_ID &&
-            number(content, 4)
-                .is_some_and(|(_, named)| ids.iter().any(|id| u64::from(*id) == named))
-        {
-            return true;
-        }
-        seek_head = &seek_head[used + size as usize..];
-    }
-    false
+fn names(seek_head: &[u8], ids: &[u32]) -> bool {
+    // Each entry is a `Seek` that holds a `SeekID`. Nothing deeper is looked at, so that a
+    // made-up file cannot use up the stack.
+    children(seek_head)
+        .filter(|(id, _)| *id == SEEK)
+        .flat_map(|(_, seek)| children(seek))
+        .any(|(id, content)| {
+            id == SEEK_ID &&
+                number(content, 4)
+                    .is_some_and(|(_, named)| ids.iter().any(|id| u64::from(*id) == named))
+        })
+}
+
+/// The elements in `data`, each with its ID and content, as far as they are whole.
+fn children(mut data: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    std::iter::from_fn(move || {
+        let (used, id, size) = element(data)?;
+        let size = usize::try_from(size?).ok()?;
+        let content = data[used..].get(..size)?;
+        data = &data[used + size..];
+        Some((id, content))
+    })
 }
 
 #[cfg(test)]
@@ -217,6 +222,20 @@ mod tests {
         assert!(!lacks(&file(&[seek_head(CUES)])));
         assert!(!lacks(&file(&[seek_head(SEEK_HEAD)])));
         assert!(!lacks(&file(&[with_content(CUES, &[0; 20])])));
+    }
+
+    #[test]
+    fn seeks_nested_in_seeks_are_not_followed() {
+        // Some 13,000 of them, as many as a `SeekHead` that is read can hold.
+        let mut nested = Vec::new();
+        while nested.len() + 5 <= MAX_SEEK_HEAD as usize {
+            let size = 0x20_0000 | nested.len() as u32;
+            let mut seek = vec![0x4d, 0xbb];
+            seek.extend(&size.to_be_bytes()[1..]);
+            seek.append(&mut nested);
+            nested = seek;
+        }
+        assert!(!names(&nested, &[CUES]));
     }
 
     #[test]

@@ -867,10 +867,12 @@ impl HTMLMediaElement {
         if self.ended_playback(LoopCondition::Ignored) &&
             self.direction_of_playback() == PlaybackDirection::Forwards
         {
-            self.seek(
-                self.earliest_possible_position(),
-                /* approximate_for_speed */ false,
-            );
+            if !self.start_again_without_a_seek(cx) {
+                self.seek(
+                    self.earliest_possible_position(),
+                    /* approximate_for_speed */ false,
+                );
+            }
         }
 
         self.player_use.started.set(true);
@@ -1612,6 +1614,7 @@ impl HTMLMediaElement {
 
         *current_fetch_context = Some(HTMLMediaElementFetchContext::new(
             request.id,
+            offset.unwrap_or(0),
             global.core_resource_thread(),
         ));
         let listener =
@@ -2575,10 +2578,12 @@ impl HTMLMediaElement {
         // Step 1. If the media element has a loop attribute specified, then seek to the earliest
         // posible position of the media resource and return.
         if self.Loop() {
-            self.seek(
-                self.earliest_possible_position(),
-                /* approximate_for_speed */ false,
-            );
+            if !self.start_again_without_a_seek(cx) {
+                self.seek(
+                    self.earliest_possible_position(),
+                    /* approximate_for_speed */ false,
+                );
+            }
             return;
         }
 
@@ -3008,7 +3013,42 @@ impl HTMLMediaElement {
         }
     }
 
-    fn playback_need_data(&self) {
+    /// Fetches on after a [`CancelReason::Backoff`] where nothing can be sought, so that the
+    /// seek in [`Self::playback_need_data`] would be dropped: from the first byte that the
+    /// player has not taken. `false` if that is not how things are.
+    fn fetch_on_without_a_seek(&self, cx: &JSContext) -> bool {
+        let (offset, length) = match *self.current_fetch_context.borrow() {
+            Some(ref context) if context.cancel_reason == Some(CancelReason::Backoff) => (
+                context.data_source.borrow().next_offset,
+                context.content_length,
+            ),
+            _ => return false,
+        };
+        if !self.seekable().is_empty() {
+            return false;
+        }
+        // Everything was taken: only the end may still have been on its way.
+        if length.is_some_and(|length| offset >= length) {
+            if let Some(ref player) = *self.player.borrow() &&
+                let Err(error) = player.lock().unwrap().end_of_stream()
+            {
+                warn!("Could not signal EOS to player: {error:?}");
+            }
+            return true;
+        }
+        self.fetch_request(cx, Some(offset), None);
+        // The player has asked already, and may not ask again before it has these bytes.
+        if let Some(ref context) = *self.current_fetch_context.borrow() {
+            context.data_source.borrow().set_locked(false);
+        }
+        true
+    }
+
+    fn playback_need_data(&self, cx: &JSContext) {
+        if self.fetch_on_without_a_seek(cx) {
+            return;
+        }
+
         // The media engine signals that the source needs more data. If we already have a valid
         // fetch request, we do nothing. Otherwise, if we have no request and the previous request
         // was cancelled because we got an EnoughData event, we restart fetching where we left.
@@ -4139,13 +4179,16 @@ struct BufferedDataSource {
     locked: Cell<bool>,
     /// Temporary storage for incoming data.
     buffers: VecDeque<DataBuffer>,
+    /// The place in the resource of the first byte that the player has not taken.
+    next_offset: u64,
 }
 
 impl BufferedDataSource {
-    fn new() -> BufferedDataSource {
+    fn new(offset: u64) -> BufferedDataSource {
         BufferedDataSource {
             locked: Cell::new(true),
             buffers: VecDeque::default(),
+            next_offset: offset,
         }
     }
 
@@ -4175,10 +4218,12 @@ impl BufferedDataSource {
         while let Some(buffer) = self.buffers.pop_front() {
             match buffer {
                 DataBuffer::Payload(payload) => {
+                    let length = payload.len() as u64;
                     if let Err(error) = player.lock().unwrap().push_data(payload) {
                         warn!("Could not push input data to player: {error:?}");
                         return Err(error);
                     }
+                    self.next_offset += length;
                 },
                 DataBuffer::EndOfStream => {
                     if let Err(error) = player.lock().unwrap().end_of_stream() {
@@ -4219,6 +4264,8 @@ pub(crate) struct HTMLMediaElementFetchContext {
     is_seekable: bool,
     /// Indicates whether the fetched stream is origin clean.
     origin_clean: bool,
+    /// The length of the resource, if the answer told it.
+    content_length: Option<u64>,
     /// Whether the answer ended before its body did.
     broken_off: bool,
     /// The buffered data source which to be processed by media backend.
@@ -4231,6 +4278,7 @@ pub(crate) struct HTMLMediaElementFetchContext {
 impl HTMLMediaElementFetchContext {
     fn new(
         request_id: RequestId,
+        offset: u64,
         core_resource_thread: CoreResourceThread,
     ) -> HTMLMediaElementFetchContext {
         HTMLMediaElementFetchContext {
@@ -4238,8 +4286,9 @@ impl HTMLMediaElementFetchContext {
             cancel_reason: None,
             is_seekable: false,
             origin_clean: true,
+            content_length: None,
             broken_off: false,
-            data_source: RefCell::new(BufferedDataSource::new()),
+            data_source: RefCell::new(BufferedDataSource::new(offset)),
             fetch_controller: FetchController::new(request_id, false, core_resource_thread),
         }
     }
@@ -4366,6 +4415,9 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
                 let Some(content_length) = content_length
             {
                 self.expected_content_length = Some(content_length);
+            }
+            if let Some(ref mut context) = *element.current_fetch_context.borrow_mut() {
+                context.content_length = content_length;
             }
         }
 
@@ -4690,7 +4742,7 @@ impl HTMLMediaElementEventHandler {
             PlayerEvent::MetadataUpdated(ref metadata) => {
                 element.playback_metadata_updated(cx, metadata)
             },
-            PlayerEvent::NeedData => element.playback_need_data(),
+            PlayerEvent::NeedData => element.playback_need_data(cx),
             PlayerEvent::PositionChanged(position) => {
                 element.playback_position_changed(cx, position)
             },
