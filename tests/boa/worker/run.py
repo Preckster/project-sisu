@@ -31,10 +31,14 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from typing import IO
 
 TIMEOUT = 600
 # The seconds within which the thread of a worker that is ended must be gone.
 END_LIMIT = 1.0
+# The seconds the lines of the ended workers may take to reach the log: with `--multiprocess` the main process passes
+# them on.
+LOG_LIMIT = 5.0
 BATCHES = 20
 BATCH = 50
 # The workers that end before the program is stopped: two endless ones, the thousand, and the one after the panic.
@@ -239,13 +243,21 @@ def check(program: subprocess.Popen[bytes]) -> str:
     )
 
 
+CLEAN = "no DOM object was alive at the end of the thread"
+
+
+def read_log(log: IO[bytes]) -> str:
+    """The log so far. The program shares the file's offset, so it is read without moving it."""
+    return os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
+
+
 def heaps(output: str) -> str:
     """What is wrong with what the workers said about their heaps as they ended, or an empty text."""
     left = [line for line in output.splitlines() if "still alive at the end of the thread" in line]
     if left:
         start = output.index(left[0])
         return f"{len(left)} workers ended with live DOM objects, the first:\n{output[start : start + 1500]}"
-    clean = output.count("no DOM object was alive at the end of the thread")
+    clean = output.count(CLEAN)
     if clean < ENDED:
         return f"only {clean} of {ENDED} ended workers said that no DOM object was left"
     return ""
@@ -269,11 +281,14 @@ def main() -> int:
         )
         try:
             problem = check(program)
+            # A worker's thread is gone before its line is in the log. A line that never comes is told by `heaps`.
+            deadline = time.monotonic() + LOG_LIMIT
+            while not problem and read_log(log).count(CLEAN) < ENDED and time.monotonic() < deadline:
+                time.sleep(0.02)
         finally:
             program.kill()
             program.wait()
-        log.seek(0)
-        output = log.read().decode(errors="replace")
+        output = read_log(log)
     if not problem and "panicked" in output:
         problem = "the log holds 'panicked'"
     problem = problem or heaps(output)
