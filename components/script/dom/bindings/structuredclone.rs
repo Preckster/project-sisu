@@ -873,7 +873,8 @@ pub(crate) fn write(
 /// Read structured serialized data, possibly containing transferred objects.
 /// Returns a vec of rooted transfer-received ports, or an error.
 ///
-/// On Boa nothing is transferred yet, so there are no ports.
+/// On Boa nothing is transferred yet, so there are no ports, and a message that carries an object beside its bytes
+/// is refused: the bytes cannot refer to it.
 #[cfg(feature = "boa")]
 pub(crate) fn read(
     cx: &mut JSContext,
@@ -881,9 +882,53 @@ pub(crate) fn read(
     data: StructuredSerializedData,
     rval: MutableHandleValue,
 ) -> Fallible<Vec<DomRoot<MessagePort>>> {
+    // Every field by name, so that a new one is not forgotten here.
+    let StructuredSerializedData {
+        serialized,
+        blobs,
+        files,
+        file_lists,
+        points,
+        rects,
+        quads,
+        matrices,
+        exceptions,
+        quota_exceeded_errors,
+        ports,
+        transform_streams,
+        image_bitmaps,
+        transferred_image_bitmaps,
+        offscreen_canvases,
+        image_data,
+        crypto_keys,
+    } = data;
+    fn carries<K, V>(table: &Option<FxHashMap<K, V>>) -> bool {
+        table.as_ref().is_some_and(|table| !table.is_empty())
+    }
+    if carries(&blobs) ||
+        carries(&files) ||
+        carries(&file_lists) ||
+        carries(&points) ||
+        carries(&rects) ||
+        carries(&quads) ||
+        carries(&matrices) ||
+        carries(&exceptions) ||
+        carries(&quota_exceeded_errors) ||
+        carries(&ports) ||
+        carries(&transform_streams) ||
+        carries(&image_bitmaps) ||
+        carries(&transferred_image_bitmaps) ||
+        carries(&offscreen_canvases) ||
+        carries(&image_data) ||
+        carries(&crypto_keys)
+    {
+        return Err(Error::DataClone(Some(
+            "the message carries an object that cannot be read".to_owned(),
+        )));
+    }
     let mut realm = enter_auto_realm(cx, global);
     let cx = &mut realm.current_realm();
-    js::structured_clone::read(cx, &data.serialized, rval).map_err(boa_error)?;
+    js::structured_clone::read(cx, &serialized, rval).map_err(boa_error)?;
     Ok(vec![])
 }
 

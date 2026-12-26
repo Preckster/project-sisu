@@ -35,7 +35,7 @@ use boa_engine::object::builtins::{
     JsArray, JsArrayBuffer, JsDataView, JsDate, JsMap, JsRegExp, JsSet, JsTypedArray,
 };
 use boa_engine::object::{JsObject, ObjectInitializer};
-use boa_engine::property::{PropertyDescriptor, PropertyKey};
+use boa_engine::property::{Attribute, PropertyDescriptor, PropertyKey};
 use boa_engine::{
     Context, JsBigInt, JsError, JsNativeError, JsResult, JsString, JsValue, JsVariant, js_string,
 };
@@ -107,9 +107,6 @@ const KINDS: [TypedArrayKind; 12] = [
     TypedArrayKind::Float32,
     TypedArrayKind::Float64,
 ];
-
-/// The largest `maxByteLength` that is read: `ToIndex` allows no more.
-const MAX_INDEX: u64 = (1 << 53) - 1;
 
 /// Why a value was not written or read.
 #[derive(Debug)]
@@ -567,10 +564,8 @@ impl<'a> Reader<'a> {
         let wide = self.flag()?;
         let bytes = self.take(length * if wide { 2 } else { 1 })?;
         let units: Vec<u16> = if wide {
-            bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .collect()
+            let (pairs, _) = bytes.as_chunks::<2>();
+            pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect()
         } else {
             bytes.iter().map(|byte| u16::from(*byte)).collect()
         };
@@ -654,19 +649,9 @@ impl<'a> Reader<'a> {
                     None
                 };
                 let length = self.u64()?;
-                if max.is_some_and(|max| max < length || max > MAX_INDEX) {
-                    return Err(CORRUPT);
-                }
                 // Taken from the input first, so that no more is allocated than is there.
                 let data = self.take(length)?;
-                let buffer = JsArrayBuffer::new(data.len(), context)?;
-                if let Some(mut target) = buffer.data_mut() {
-                    target.copy_from_slice(data);
-                }
-                let buffer = match max {
-                    Some(max) => buffer.with_max_byte_length(max),
-                    None => buffer,
-                };
+                let buffer = array_buffer(data, max, context)?;
                 self.number(buffer)
             },
             tag::TYPED_ARRAY => {
@@ -804,12 +789,73 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A buffer with a copy of `data`, resizable up to `max` if that is given. The engine's constructor makes it, as it
+/// does for `new ArrayBuffer(length, { maxByteLength })`: it refuses a size above its limit
+/// (`max_buffer_size` of the host hooks), reserves the memory and counts it for the collector. A `max` that it
+/// refuses, one below the length included, is wrong data.
+fn array_buffer(data: &[u8], max: Option<u64>, context: &mut Context) -> Result<JsObject, Stop> {
+    let mut arguments = vec![JsValue::from(data.len() as f64)];
+    if let Some(max) = max {
+        let options = ObjectInitializer::new(context)
+            .property(
+                js_string!("maxByteLength"),
+                JsValue::from(max as f64),
+                Attribute::all(),
+            )
+            .build();
+        arguments.push(options.into());
+    }
+    let buffer = context
+        .intrinsics()
+        .constructors()
+        .array_buffer()
+        .constructor()
+        .construct(&arguments, None, context)
+        .map_err(|_| CORRUPT)?;
+    if let Some(mut target) = JsArrayBuffer::from_object(buffer.clone())?.data_mut() {
+        target.copy_from_slice(data);
+    }
+    Ok(buffer)
+}
+
+/// An own property that is not enumerable, as `message` of an error is.
+fn define_hidden(
+    object: &JsObject,
+    key: JsString,
+    value: JsValue,
+    context: &mut Context,
+) -> JsResult<bool> {
+    let descriptor = PropertyDescriptor::builder()
+        .value(value)
+        .writable(true)
+        .enumerable(false)
+        .configurable(true);
+    object.define_property_or_throw(key, descriptor, context)
+}
+
 #[cfg(test)]
 mod tests {
-    use boa_engine::property::Attribute;
     use boa_engine::{Context, Source, js_string};
 
     use super::*;
+    use crate::boa::dom::{
+        collecting_at_every_allocation, gc_stress_feature, testing,
+        without_collecting_at_every_allocation,
+    };
+
+    /// Runs `test` on a thread that is in the mode that collects at every allocation when the feature
+    /// `gc-stress` is on (`docs/design/boa-swap/gc-stress.md`).
+    fn in_the_mode(test: impl FnOnce() + Send + 'static) {
+        testing::on_a_thread_of_its_own(move || {
+            assert_eq!(collecting_at_every_allocation(), gc_stress_feature());
+            test();
+        });
+    }
+
+    /// A context whose own set-up, of thousands of objects, is not in the mode.
+    fn new_context() -> Context {
+        without_collecting_at_every_allocation(Context::default)
+    }
 
     fn eval(context: &mut Context, source: &str) -> JsValue {
         context
@@ -820,7 +866,7 @@ mod tests {
     /// Copies the value of `make` and then runs `check`, which sees the copy as `c` and has to give `true`.
     #[track_caller]
     fn copies(make: &str, check: &str) {
-        let context = &mut Context::default();
+        let context = &mut new_context();
         let value = eval(context, make);
         let Ok(bytes) = serialize(&value, context) else {
             panic!("{make} is not written");
@@ -839,7 +885,7 @@ mod tests {
 
     #[track_caller]
     fn refused(make: &str) {
-        let context = &mut Context::default();
+        let context = &mut new_context();
         let value = eval(context, make);
         assert!(
             matches!(serialize(&value, context), Err(Stop::DataClone(_))),
@@ -849,165 +895,195 @@ mod tests {
 
     #[test]
     fn primitives() {
-        copies("undefined", "c === undefined");
-        copies("null", "c === null");
-        copies("true", "c === true");
-        copies("false", "c === false");
-        copies("-0", "Object.is(c, -0)");
-        copies("NaN", "Object.is(c, NaN)");
-        copies("7", "c === 7");
-        copies(
-            "-(2n ** 100n) - 1n",
-            "c === -1267650600228229401496703205377n",
-        );
-        copies("0n", "c === 0n");
-        copies("'a\\0\\xff'", "c === 'a\\0\\xff'");
-        copies("'\\u{1F600}\\uD800'", "c === '\\u{1F600}\\uD800'");
+        in_the_mode(|| {
+            copies("undefined", "c === undefined");
+            copies("null", "c === null");
+            copies("true", "c === true");
+            copies("false", "c === false");
+            copies("-0", "Object.is(c, -0)");
+            copies("NaN", "Object.is(c, NaN)");
+            copies("7", "c === 7");
+            copies(
+                "-(2n ** 100n) - 1n",
+                "c === -1267650600228229401496703205377n",
+            );
+            copies("0n", "c === 0n");
+            copies("'a\\0\\xff'", "c === 'a\\0\\xff'");
+            copies("'\\u{1F600}\\uD800'", "c === '\\u{1F600}\\uD800'");
+        });
     }
 
     #[test]
     fn built_in_objects() {
-        copies(
-            "[new Boolean(false), new Number(-0), new String('ab'), Object(5n)]",
-            "c.every(x => typeof x === 'object') && c[0].valueOf() === false && Object.is(c[1].valueOf(), -0) \
+        in_the_mode(|| {
+            copies(
+                "[new Boolean(false), new Number(-0), new String('ab'), Object(5n)]",
+                "c.every(x => typeof x === 'object') && c[0].valueOf() === false && Object.is(c[1].valueOf(), -0) \
              && c[2] instanceof String && c[2].valueOf() === 'ab' && c[3].valueOf() === 5n",
-        );
-        copies(
-            "new Date(12345)",
-            "c instanceof Date && c.getTime() === 12345",
-        );
-        copies("new Date(NaN)", "Number.isNaN(c.getTime())");
-        copies(
-            "var r = /a\\//gv; Object.defineProperty(r, 'flags', { value: 'i' }); r.lastIndex = 3; r",
-            "c instanceof RegExp && c.source === 'a\\\\/' && c.global && c.unicodeSets && !c.ignoreCase \
+            );
+            copies(
+                "new Date(12345)",
+                "c instanceof Date && c.getTime() === 12345",
+            );
+            copies("new Date(NaN)", "Number.isNaN(c.getTime())");
+            copies(
+                "var r = /a\\//gv; Object.defineProperty(r, 'flags', { value: 'i' }); r.lastIndex = 3; r",
+                "c instanceof RegExp && c.source === /a\\//.source && c.global && c.unicodeSets && !c.ignoreCase \
              && c.lastIndex === 0",
-        );
-        copies(
-            "new Map([[{ a: 1 }, new Set([2, 'x'])]])",
-            "c instanceof Map && c.size === 1 && [...c][0][0].a === 1 && [...c][0][1].has('x')",
-        );
-        copies(
-            "var a = [1, , 3]; a.extra = 'e'; a",
-            "Array.isArray(c) && c.length === 3 && !(1 in c) && c[2] === 3 && c.extra === 'e'",
-        );
-        copies(
-            "var o = Object.create({ inherited: 1 }, { hidden: { value: 2 } }); o['__proto__x'] = 3; \
+            );
+            copies(
+                "new Map([[{ a: 1 }, new Set([2, 'x'])]])",
+                "c instanceof Map && c.size === 1 && [...c][0][0].a === 1 && [...c][0][1].has('x')",
+            );
+            copies(
+                "var a = [1, , 3]; a.extra = 'e'; a",
+                "Array.isArray(c) && c.length === 3 && !(1 in c) && c[2] === 3 && c.extra === 'e'",
+            );
+            copies(
+                "var o = Object.create({ inherited: 1 }, { hidden: { value: 2 } }); o['__proto__x'] = 3; \
              o[Symbol()] = 4; o[7] = 8; Object.defineProperty(o, '__proto__', { value: 5, enumerable: true }); o",
-            "Object.getPrototypeOf(c) === Object.prototype && !('inherited' in c) && !('hidden' in c) \
+                "Object.getPrototypeOf(c) === Object.prototype && !('inherited' in c) && !('hidden' in c) \
              && c['__proto__x'] === 3 && Object.getOwnPropertySymbols(c).length === 0 && c[7] === 8 \
              && Object.getOwnPropertyDescriptor(c, '__proto__').value === 5",
-        );
-        copies(
-            "class A { #x = 1; constructor() { this.y = 2 } }; new A()",
-            "c.y === 2 && Object.getPrototypeOf(c) === Object.prototype",
-        );
+            );
+            copies(
+                "class A { #x = 1; constructor() { this.y = 2 } }; new A()",
+                "c.y === 2 && Object.getPrototypeOf(c) === Object.prototype",
+            );
+        });
     }
 
     #[test]
     fn errors() {
-        copies(
-            "new TypeError('no', { cause: [1] })",
-            "c instanceof TypeError && c.message === 'no' && c.cause[0] === 1 \
+        in_the_mode(|| {
+            copies(
+                "new TypeError('no', { cause: [1] })",
+                "c instanceof TypeError && c.message === 'no' && c.cause[0] === 1 \
              && !Object.keys(c).length",
-        );
-        copies(
-            "var e = new RangeError(); e.name = 'Mine'; e",
-            "Object.getPrototypeOf(c) === Error.prototype && !Object.hasOwn(c, 'message')",
-        );
-        copies("var e = new Error('x'); e.cause = e; e", "c.cause === c");
-        copies(
-            "var e = new Error(); Object.defineProperty(e, 'message', { get() { throw 1 } }); e",
-            "!Object.hasOwn(c, 'message')",
-        );
+            );
+            copies(
+                "var e = new RangeError(); e.name = 'Mine'; e",
+                "Object.getPrototypeOf(c) === Error.prototype && !Object.hasOwn(c, 'message')",
+            );
+            copies("var e = new Error('x'); e.cause = e; e", "c.cause === c");
+            copies(
+                "var e = new Error(); Object.defineProperty(e, 'message', { get() { throw 1 } }); e",
+                "!Object.hasOwn(c, 'message')",
+            );
+        });
     }
 
     #[test]
     fn buffers_and_views() {
-        copies(
-            "new Uint8Array([1, 2, 3]).buffer",
-            "c instanceof ArrayBuffer && !c.resizable && String(new Uint8Array(c)) === '1,2,3'",
-        );
-        copies(
-            "var b = new ArrayBuffer(8, { maxByteLength: 16 }); \
+        in_the_mode(|| {
+            copies(
+                "new Uint8Array([1, 2, 3]).buffer",
+                "c instanceof ArrayBuffer && !c.resizable && String(new Uint8Array(c)) === '1,2,3'",
+            );
+            copies(
+                "var b = new ArrayBuffer(4, { maxByteLength: 64 }); new Uint8Array(b).set([1, 2, 3, 4]); b",
+                "c.resizable && c.maxByteLength === 64 && c.byteLength === 4 \
+             && (c.resize(64), c.byteLength === 64) && String(new Uint8Array(c, 0, 5)) === '1,2,3,4,0'",
+            );
+            copies(
+                "var b = new ArrayBuffer(8, { maxByteLength: 16 }); \
              [new Int16Array(b, 2, 2), new Uint8Array(b, 1), new DataView(b, 1, 2), new DataView(b, 4), b]",
-            "var [i, u, d, e, b] = c; [i, u, d, e].every(v => v.buffer === b) && b.maxByteLength === 16 \
+                "var [i, u, d, e, b] = c; [i, u, d, e].every(v => v.buffer === b) && b.maxByteLength === 16 \
              && i instanceof Int16Array && i.byteOffset === 2 && i.length === 2 && d.byteOffset === 1 \
              && d.byteLength === 2 && (b.resize(12), u.length === 11 && e.byteLength === 8 && i.length === 2)",
-        );
-        copies(
-            "[new BigUint64Array([5n]), new Float16Array([1.5])]",
-            "c[0][0] === 5n && c[1] instanceof Float16Array && c[1][0] === 1.5",
-        );
-        refused("var b = new ArrayBuffer(1); b.transfer(); b");
-        refused(
-            "var b = new ArrayBuffer(4, { maxByteLength: 4 }); var v = new Uint8Array(b, 2, 2); \
+            );
+            copies(
+                "[new BigUint64Array([5n]), new Float16Array([1.5])]",
+                "c[0][0] === 5n && c[1] instanceof Float16Array && c[1][0] === 1.5",
+            );
+            let context = &mut new_context();
+            let value = eval(context, "new ArrayBuffer(1)");
+            let object = value.as_object().expect("a buffer");
+            JsArrayBuffer::from_object(object)
+                .and_then(|buffer| buffer.detach(&JsValue::undefined()))
+                .expect("the buffer is detached");
+            assert!(matches!(
+                serialize(&value, context),
+                Err(Stop::DataClone(_))
+            ));
+            refused(
+                "var b = new ArrayBuffer(4, { maxByteLength: 4 }); var v = new Uint8Array(b, 2, 2); \
              b.resize(1); v",
-        );
-        refused(
-            "var b = new ArrayBuffer(4, { maxByteLength: 4 }); var v = new DataView(b, 2); b.resize(1); v",
-        );
-        refused("new SharedArrayBuffer(1)");
+            );
+            refused(
+                "var b = new ArrayBuffer(4, { maxByteLength: 4 }); var v = new DataView(b, 2); b.resize(1); v",
+            );
+            refused("new SharedArrayBuffer(1)");
+        });
     }
 
     #[test]
     fn what_cannot_be_cloned() {
-        for make in [
-            "Symbol()",
-            "Object(Symbol())",
-            "(function () {})",
-            "Math.max",
-            "new Proxy({}, {})",
-            "new Proxy([], {})",
-            "new WeakMap()",
-            "new WeakSet()",
-            "Promise.resolve()",
-            "new WeakRef({})",
-            "(function* () {})()",
-            "[1][Symbol.iterator]()",
-            "(function () { return arguments })(1)",
-            "(function () { 'use strict'; return arguments })(1)",
-            "new Intl.NumberFormat()",
-            "({ deep: [new Map([[1, () => 1]])] })",
-        ] {
-            refused(make);
-        }
+        in_the_mode(|| {
+            for make in [
+                "Symbol()",
+                "Object(Symbol())",
+                "(function () {})",
+                "Math.max",
+                "new Proxy({}, {})",
+                "new Proxy([], {})",
+                "new WeakMap()",
+                "new WeakSet()",
+                "Promise.resolve()",
+                "new WeakRef({})",
+                "(function* () {})()",
+                "[1][Symbol.iterator]()",
+                "(function () { return arguments })(1)",
+                "(function () { 'use strict'; return arguments })(1)",
+                "new Intl.NumberFormat()",
+                "({ deep: [new Map([[1, () => 1]])] })",
+            ] {
+                refused(make);
+            }
+        });
     }
 
     #[test]
     fn one_object_stays_one_object() {
-        copies(
-            "var o = {}; var a = [o, o, new Map(), new Set()]; a[2].set(a, a[2]); a[3].add(a[3]); o.a = a; a",
-            "c[0] === c[1] && c[0].a === c && c[2].get(c) === c[2] && c[3].has(c[3])",
-        );
+        in_the_mode(|| {
+            copies(
+                "var o = {}; var a = [o, o, new Map(), new Set()]; a[2].set(a, a[2]); a[3].add(a[3]); o.a = a; a",
+                "c[0] === c[1] && c[0].a === c && c[2].get(c) === c[2] && c[3].has(c[3])",
+            );
+        });
     }
 
     #[test]
     fn what_a_getter_changes_is_not_copied_twice_or_taken_back() {
-        copies(
-            "var first = { v: 1 }; var o = { first, get second() { first.v = 2; delete o.third; o.fourth = 4; \
+        in_the_mode(|| {
+            copies(
+                "var first = { v: 1 }; var o = { first, get second() { first.v = 2; delete o.third; o.fourth = 4; \
              return 2 }, third: 3 }; o",
-            "c.first.v === 1 && c.second === 2 && !('third' in c) && !('fourth' in c)",
-        );
-        copies(
-            "var m = new Map([[1, { get x() { m.set(2, 2); m.delete(3); return 0 } }], [3, 3]]); m",
-            "c.size === 2 && c.get(3) === 3",
-        );
-        // Objects that getters make and drop do not share a number.
-        copies(
-            "var o = {}; for (let i = 0; i < 200; i++) Object.defineProperty(o, 'k' + i, \
+                "c.first.v === 1 && c.second === 2 && !('third' in c) && !('fourth' in c)",
+            );
+            copies(
+                "var m = new Map([[1, { get x() { m.set(2, 2); m.delete(3); return 0 } }], [3, 3]]); m",
+                "c.size === 2 && c.get(3) === 3",
+            );
+            // Objects that getters make and drop do not share a number.
+            copies(
+                "var o = {}; for (let i = 0; i < 200; i++) Object.defineProperty(o, 'k' + i, \
              { enumerable: true, get() { return { i } } }); o",
-            "Object.keys(c).every((k, i) => c[k].i === i)",
-        );
+                "Object.keys(c).every((k, i) => c[k].i === i)",
+            );
+        });
     }
 
     #[test]
     fn a_getter_that_throws_is_the_exception() {
-        let context = &mut Context::default();
-        let value = eval(context, "({ get a() { throw new SyntaxError('mine') } })");
-        let Err(Stop::Js(error)) = serialize(&value, context) else {
-            panic!("the exception is lost");
-        };
-        assert!(error.to_string().contains("mine"));
+        in_the_mode(|| {
+            let context = &mut new_context();
+            let value = eval(context, "({ get a() { throw new SyntaxError('mine') } })");
+            let Err(Stop::Js(error)) = serialize(&value, context) else {
+                panic!("the exception is lost");
+            };
+            assert!(error.to_string().contains("mine"));
+        });
     }
 
     #[test]
@@ -1020,7 +1096,7 @@ mod tests {
                     "var a = []; for (let i = 0; i < 5000; i++) a = [a]; a",
                     "var n = 0; while (c.length) { c = c[0]; n++ } n === 5000",
                 );
-                let context = &mut Context::default();
+                let context = &mut new_context();
                 let value = eval(
                     context,
                     "var a = {}; for (let i = 0; i < 1000000; i++) a = { a }; a",
@@ -1048,102 +1124,100 @@ mod tests {
         bytes
     }
 
+    /// An empty resizable buffer with this `maxByteLength`.
+    fn resizable(max: u64) -> Vec<u8> {
+        [&[tag::ARRAY_BUFFER, 1][..], &max.to_le_bytes(), &[0; 8]].concat()
+    }
+
     /// The layout of version 1. What IndexedDB wrote stays readable: a change here needs a new version.
     #[test]
     fn the_bytes_of_version_1() {
-        let context = &mut Context::default();
-        let value = eval(context, "({ a: [true, 'b'] })");
-        let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
-        let mut expected = b"SCLN\x01\0\0\0".to_vec();
-        expected.extend([20, 1, 1, 0, 0, 0, 0, b'a']);
-        expected.extend([19, 2, 0, 0, 0]);
-        expected.extend([1, 1, 0, 0, 0, 0, b'0', 3]);
-        expected.extend([1, 1, 0, 0, 0, 0, b'1', 6, 1, 0, 0, 0, 0, b'b']);
-        expected.extend([0, 0]);
-        assert_eq!(bytes, expected);
+        in_the_mode(|| {
+            let context = &mut new_context();
+            let value = eval(context, "({ a: [true, 'b'] })");
+            let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
+            let mut expected = b"SCLN\x01\0\0\0".to_vec();
+            expected.extend([20, 1, 1, 0, 0, 0, 0, b'a']);
+            expected.extend([19, 2, 0, 0, 0]);
+            expected.extend([1, 1, 0, 0, 0, 0, b'0', 3]);
+            expected.extend([1, 1, 0, 0, 0, 0, b'1', 6, 1, 0, 0, 0, 0, b'b']);
+            expected.extend([0, 0]);
+            assert_eq!(bytes, expected);
+        });
     }
 
     #[test]
     fn wrong_bytes_are_an_error_and_take_no_memory() {
-        let context = &mut Context::default();
-        let max = [0xFF; 8];
-        let wrong: Vec<Vec<u8>> = vec![
-            Vec::new(),
-            b"SCLN".to_vec(),
-            b"XXXX\x01\0\0\0\0".to_vec(),
-            b"SCLN\x02\0\0\0\0".to_vec(),
-            message(&[]),
-            message(&[200]),
-            // Something after the value.
-            message(&[tag::NULL, 0]),
-            // Lengths that the input does not have.
-            message(&[tag::STRING, 0xFF, 0xFF, 0xFF, 0xFF, 1]),
-            message(&[&[tag::ARRAY_BUFFER, 0][..], &max].concat()),
-            message(&[&[tag::MAP][..], &max[..4]].concat()),
-            message(&[&[tag::SET][..], &max[..4]].concat()),
-            // A `maxByteLength` below the length, and one that is too large.
-            message(&[&[tag::ARRAY_BUFFER, 1][..], &[0; 8], &[1], &[0; 7], &[0]].concat()),
-            message(&[&[tag::ARRAY_BUFFER, 1][..], &max, &[0; 8]].concat()),
-            // A reference to nothing, and a view's to itself.
-            message(&[tag::REFERENCE, 0, 0, 0, 0]),
-            message(&[tag::TYPED_ARRAY, 1, tag::REFERENCE, 0, 0, 0, 0]),
-            // A view of what is no buffer, one of no kind, and one that does not fit.
-            message(&[&[tag::TYPED_ARRAY, 1, tag::NULL][..], &[0; 8], &[0]].concat()),
-            message(&[tag::TYPED_ARRAY, 99]),
-            message(
-                &[
-                    &[tag::DATA_VIEW, tag::ARRAY_BUFFER, 0][..],
-                    &[0; 8],
-                    &max,
-                    &[0],
-                ]
-                .concat(),
-            ),
-            // Bad flags, names, digits and keys.
-            message(&[tag::ARRAY_BUFFER, 7]),
-            message(&[tag::ERROR, 7, 0]),
-            message(&[tag::ERROR, 0, 4]),
-            message(&[tag::BIGINT, 1, 0, 0, 0, 0, b'x']),
-            message(&[tag::REGEXP, 1, 0, 0, 0, 0, b'(', 0, 0, 0, 0, 0]),
-            message(
-                &[
-                    &[tag::ARRAY, 0, 0, 0, 0, 1, 6, 0, 0, 0, 0][..],
-                    b"length",
-                    &[tag::NULL, 0],
-                ]
-                .concat(),
-            ),
-        ];
-        for bytes in wrong {
-            assert!(
-                matches!(deserialize(&bytes, context), Err(Stop::DataClone(_))),
-                "{bytes:?} is read"
+        in_the_mode(|| {
+            let context = &mut new_context();
+            let max = [0xFF; 8];
+            let wrong: Vec<Vec<u8>> = vec![
+                Vec::new(),
+                b"SCLN".to_vec(),
+                b"XXXX\x01\0\0\0\0".to_vec(),
+                b"SCLN\x02\0\0\0\0".to_vec(),
+                message(&[]),
+                message(&[200]),
+                // Something after the value.
+                message(&[tag::NULL, 0]),
+                // Lengths that the input does not have.
+                message(&[tag::STRING, 0xFF, 0xFF, 0xFF, 0xFF, 1]),
+                message(&[&[tag::ARRAY_BUFFER, 0][..], &max].concat()),
+                message(&[&[tag::MAP][..], &max[..4]].concat()),
+                message(&[&[tag::SET][..], &max[..4]].concat()),
+                // A `maxByteLength` below the length, and one that is too large.
+                message(&[&[tag::ARRAY_BUFFER, 1][..], &[0; 8], &[1], &[0; 7], &[0]].concat()),
+                message(&[&[tag::ARRAY_BUFFER, 1][..], &max, &[0; 8]].concat()),
+                // A `maxByteLength` above the engine's limit for a buffer (1.5 GiB), and the largest that
+                // `ToIndex` allows.
+                message(&resizable(1_610_612_736 + 1)),
+                message(&resizable((1 << 53) - 1)),
+                // A reference to nothing, and a view's to itself.
+                message(&[tag::REFERENCE, 0, 0, 0, 0]),
+                message(&[tag::TYPED_ARRAY, 1, tag::REFERENCE, 0, 0, 0, 0]),
+                // A view of what is no buffer, one of no kind, and one that does not fit.
+                message(&[&[tag::TYPED_ARRAY, 1, tag::NULL][..], &[0; 8], &[0]].concat()),
+                message(&[tag::TYPED_ARRAY, 99]),
+                message(
+                    &[
+                        &[tag::DATA_VIEW, tag::ARRAY_BUFFER, 0][..],
+                        &[0; 8],
+                        &max,
+                        &[0],
+                    ]
+                    .concat(),
+                ),
+                // Bad flags, names, digits and keys.
+                message(&[tag::ARRAY_BUFFER, 7]),
+                message(&[tag::ERROR, 7, 0]),
+                message(&[tag::ERROR, 0, 4]),
+                message(&[tag::BIGINT, 1, 0, 0, 0, 0, b'x']),
+                message(&[tag::REGEXP, 1, 0, 0, 0, 0, b'(', 0, 0, 0, 0, 0]),
+                message(
+                    &[
+                        &[tag::ARRAY, 0, 0, 0, 0, 1, 6, 0, 0, 0, 0][..],
+                        b"length",
+                        &[tag::NULL, 0],
+                    ]
+                    .concat(),
+                ),
+            ];
+            for bytes in wrong {
+                assert!(
+                    matches!(deserialize(&bytes, context), Err(Stop::DataClone(_))),
+                    "{bytes:?} is read"
+                );
+            }
+            // Every shorter piece of a good message is wrong too.
+            let value = eval(
+                context,
+                "[1.5, 'é€', 2n, /x/g, new Date(0), new Int8Array(2), new Map([[1, 2]]), new Error('m')]",
             );
-        }
-        // Every shorter piece of a good message is wrong too.
-        let value = eval(
-            context,
-            "[1.5, 'é€', 2n, /x/g, new Date(0), new Int8Array(2), new Map([[1, 2]]), new Error('m')]",
-        );
-        let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
-        for length in 0..bytes.len() {
-            assert!(deserialize(&bytes[..length], context).is_err(), "{length}");
-        }
-        assert!(deserialize(&bytes, context).is_ok());
+            let bytes = serialize(&value, context).unwrap_or_else(|_| panic!("not written"));
+            for length in 0..bytes.len() {
+                assert!(deserialize(&bytes[..length], context).is_err(), "{length}");
+            }
+            assert!(deserialize(&bytes, context).is_ok());
+        });
     }
-}
-
-/// An own property that is not enumerable, as `message` of an error is.
-fn define_hidden(
-    object: &JsObject,
-    key: JsString,
-    value: JsValue,
-    context: &mut Context,
-) -> JsResult<bool> {
-    let descriptor = PropertyDescriptor::builder()
-        .value(value)
-        .writable(true)
-        .enumerable(false)
-        .configurable(true);
-    object.define_property_or_throw(key, descriptor, context)
 }
