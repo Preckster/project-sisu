@@ -197,10 +197,21 @@ impl Tab {
         tab
     }
 
+    /// Wait until the page with this title is the tab's page and has loaded. The title and the
+    /// status are not enough: until the tab shows the new page, the status is still the old
+    /// page's `Complete` (issue #1619). So the address is looked at too: it has the title as its
+    /// path, and the notice stands at the address of the answer it replaces.
     fn wait_for(&self, title: &str) {
         spin_for(&self.servo_test, title, || {
             self.webview.page_title().as_deref() == Some(title) &&
-                self.webview.load_status() == LoadStatus::Complete
+                self.webview.load_status() == LoadStatus::Complete &&
+                self.webview.url().is_some_and(|url| {
+                    let path = &url.path()[1..];
+                    match title {
+                        NOTICE => matches!(path, "answer" | "slow"),
+                        _ => path == title,
+                    }
+                })
         });
     }
 

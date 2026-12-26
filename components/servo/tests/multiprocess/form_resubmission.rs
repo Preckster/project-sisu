@@ -142,10 +142,21 @@ fn spin_a_while(servo_test: &ServoTest) {
     servo_test.spin(move || start.elapsed() < Duration::from_secs(2));
 }
 
+/// Waits until the page with this title is the tab's page and has loaded. The title and the
+/// status are not enough: until the tab shows the new page, the status is still the old page's
+/// `Complete` (issue #1619). So the address is looked at too: it has the title as its path, and
+/// the notice stands at the address of the answer it replaces.
 fn wait_for_page(servo_test: &ServoTest, webview: &WebView, title: &str) {
     spin_for(servo_test, title, || {
         webview.page_title().as_deref() == Some(title) &&
-            webview.load_status() == LoadStatus::Complete
+            webview.load_status() == LoadStatus::Complete &&
+            webview.url().is_some_and(|url| {
+                let path = &url.path()[1..];
+                match title {
+                    NOTICE => path == "answer",
+                    _ => path == title,
+                }
+            })
     });
     first_page_seen();
 }
