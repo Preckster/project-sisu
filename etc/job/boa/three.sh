@@ -10,8 +10,8 @@
 set -o nounset
 tree=$PWD
 OUT=$JOB_RESULTS
-base=f965770d89e0c30909c0160da1227a10bbf669e4
-new=528e880c9ecbfe8b4423d4bfb44918ef9b24fab6
+base=81109a9fdb4b76fffe532b06ec6c6b8ef7badea3
+new=314b1c867e87aa293328a71284afe2fd55db299e
 features=boa_engine/annex-b,boa_engine/float16,boa_engine/intl_bundled,boa_engine/xsum
 unset RUSTFLAGS
 export RUSTC_WRAPPER=
@@ -43,8 +43,8 @@ case $JOB_PART in
     echo "clippy=$?"
     grep -E '^(error|warning)' -A9 "$OUT/clippy.log" | grep -v '^warning: unused workspace' | head -n 120
     PRECK_PROGRAMS=4000 cargo test --release -p boa_engine --features "$features" --lib -- random_programs_give 2>&1 | tail -n 5
-    git checkout -q e0721e588d7b85d5028c1df85f614219bf8b605e && cargo test -p boa_engine --features "$features" --lib -- prototype_caches inline_cache typed_array 2>&1 | grep -E '^error|FAILED|panicked|^test result|^warning: unused [iv]'
-    git checkout -q fa96fbece75b6ae08780156c568a7500c49060a2 && cargo test -p boa_string 2>&1 | grep -E '^error|FAILED|panicked|^test result'
+    git checkout -q 1ee6de9fe45e98df36c3c144c28c037d8c6039fb && cargo test -p boa_engine --features "$features" --lib -- prototype_caches inline_cache typed_array 2>&1 | grep -E '^error|FAILED|panicked|^test result|^warning: unused [iv]'
+    git checkout -q e8e25e7857f83d368dba41d35833d60a01a16945 && cargo test -p boa_string 2>&1 | grep -E '^error|FAILED|panicked|^test result'
     exit $status ;;
 2)
     cd "$tree" || exit 1

@@ -42,7 +42,7 @@ MUTANTS = [
     ("elements: a detached buffer takes every value", OBJECT, "        return array.kind.write_number(value, None);\n", "        return true;\n"),
     ("elements: Int8 is read as Uint8", KINDS, "i8::from_ne_bytes(*bytes.first_chunk()?).into()", "(*bytes.first()?).into()"),
     ("elements: Uint16 is read as Int16", KINDS, "u16::from_ne_bytes(*bytes.first_chunk()?).into()", "i16::from_ne_bytes(*bytes.first_chunk()?).into()"),
-    ("elements: a half always goes up", ENGINE + "builtins/number/conversions.rs", "(fraction == 0.5 && below % 2 == 1)", "fraction == 0.5"),
+    ("elements: a half always goes up", ENGINE + "builtins/number/conversions.rs", "Some(Ordering::Equal) => below % 2 == 1", "Some(Ordering::Equal) => true"),
     ("elements: any getter is taken for ours", OBJECT, "(ours == Some(true)).then(", "ours.is_some().then("),
     ("elements: Infinity and NaN are names", OBJECT, " | b'I' | b'N'", ""),
     ("elements: -0 and -1 are names", OBJECT, "b'0'..=b'9' | b'-' |", "b'0'..=b'9' |"),
