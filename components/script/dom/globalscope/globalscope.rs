@@ -1990,8 +1990,10 @@ impl GlobalScope {
     /// Give the blob URL entry `id` the policies that `maker` has now. A `blob:` page takes them
     /// over, however the policies of its maker change later.
     pub(crate) fn set_blob_url_policy(&self, id: Uuid, maker: &GlobalScope) {
+        let mut policy_container = (*maker.policy_container()).clone();
+        policy_container.keep_self_origins(maker.origin().immutable());
         let policy = BlobUrlPolicy {
-            policy_container: (*maker.policy_container()).clone(),
+            policy_container,
             insecure_requests_policy: maker.insecure_requests_policy(),
             upgrade_insecure_navigations_set: maker.upgrade_insecure_navigations_set().clone(),
         };
