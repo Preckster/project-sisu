@@ -79,6 +79,7 @@ pub(crate) mod dxgi {
     };
     use winapi::shared::winerror::SUCCEEDED;
     use winapi::um::d3d11::ID3D11Device;
+    use winapi::um::winnt::LARGE_INTEGER;
     use wio::com::ComPtr;
 
     use super::AdapterLuid;
@@ -116,6 +117,30 @@ pub(crate) mod dxgi {
             }
         }
         found
+    }
+
+    /// The maker's PCI number and the user-mode driver's version of the adapter `wanted`.
+    pub(crate) fn driver_of(wanted: AdapterLuid) -> Option<(u32, [u16; 4])> {
+        let (_, adapter) = adapters().into_iter().find(|(luid, _)| *luid == wanted)?;
+        // SAFETY: all zeroes is a value of this structure of numbers.
+        let mut description: DXGI_ADAPTER_DESC = unsafe { std::mem::zeroed() };
+        // SAFETY: the result is a local.
+        if !SUCCEEDED(unsafe { adapter.GetDesc(&mut description) }) {
+            return None;
+        }
+        // SAFETY: all zeroes is a value of this union of numbers.
+        let mut version: LARGE_INTEGER = unsafe { std::mem::zeroed() };
+        // SAFETY: the result is a local; `IDXGIDevice` is the interface that Windows gives
+        // the driver's version for.
+        if !SUCCEEDED(unsafe {
+            adapter.CheckInterfaceSupport(&IDXGIDevice::uuidof(), &mut version)
+        }) {
+            return None;
+        }
+        // SAFETY: the call has written the whole number.
+        let version = unsafe { *version.QuadPart() } as u64;
+        let parts = [48, 32, 16, 0].map(|shift| (version >> shift) as u16);
+        Some((description.VendorId, parts))
     }
 
     /// The adapter of a Direct3D 11 device. Releases the caller's reference to the device.
@@ -179,6 +204,10 @@ mod test {
         eprintln!("adapters: {adapters:?}");
         assert!(!adapters.is_empty());
         for adapter in &adapters {
+            let driver = SoftwareRenderingContext::driver_of_adapter(*adapter);
+            eprintln!("driver: {driver:?}");
+            let (vendor_id, version) = driver.expect("the driver's version");
+            assert!(vendor_id != 0 && version != [0; 4]);
             SoftwareRenderingContext::draw_beside(Some(*adapter));
             let context = context();
             assert_eq!(context.adapter_luid(), Some(*adapter));

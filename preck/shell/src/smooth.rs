@@ -13,6 +13,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use crate::card_list::is_the_processor;
 use crate::drawing::{Adapter, Drawer};
 
 /// How long the page is scrolled.
@@ -359,25 +360,12 @@ pub struct Facts {
     pub window_drawer: Option<Drawer>,
     /// What `wgpu` draws with, where it draws the window.
     pub window_adapter: Option<Adapter>,
+    /// The graphics driver and whether it draws the pages (`card_list::report_lines`).
+    pub driver: Option<String>,
     /// Whether the pages on the card are on the window's adapter.
     pub adapters: Option<String>,
     /// How the page's picture reaches the window.
     pub picture: Option<String>,
-}
-
-/// Whether OpenGL's name of what draws is one of the processor's.
-fn is_the_processor(renderer: &str) -> bool {
-    let renderer = renderer.to_ascii_lowercase();
-    [
-        "llvmpipe",
-        "softpipe",
-        "swiftshader",
-        "swrast",
-        "basic render",
-        "software",
-    ]
-    .iter()
-    .any(|name| renderer.contains(name))
 }
 
 /// The report, which a person can send as it is.
@@ -413,6 +401,9 @@ pub fn report(facts: &Facts, record: &Recorder) -> String {
         None => "not known".to_string(),
     };
     let _ = writeln!(out, "the window is drawn by: {window_drawn}");
+    if let Some(driver) = &facts.driver {
+        let _ = writeln!(out, "{driver}");
+    }
     if let Some(adapters) = &facts.adapters {
         let _ = writeln!(out, "the pages' graphics adapter: {adapters}");
     }

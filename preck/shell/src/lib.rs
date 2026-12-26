@@ -103,6 +103,7 @@ pub mod autoscroll;
 pub mod blocked_days;
 pub mod bookmarks;
 pub mod broken;
+pub mod card_list;
 pub mod check;
 pub mod check_downloads;
 pub mod check_place;
