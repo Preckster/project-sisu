@@ -141,7 +141,7 @@ pub fn proxy_target(object: &JsObject) -> Option<JsObject> {
 }
 
 /// What [`set_proxy_data`] put on the proxy `object`. No trap runs.
-fn proxy_data(object: &JsObject) -> Option<JsObject> {
+pub(super) fn proxy_data(object: &JsObject) -> Option<JsObject> {
     let descriptor = object.borrow().properties().get(&target_key())?;
     descriptor.value()?.as_object()
 }
