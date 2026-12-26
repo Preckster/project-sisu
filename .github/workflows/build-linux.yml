@@ -1381,6 +1381,12 @@ jobs:
         timeout-minutes: 10
         run: python3 tests/boa/tab-close/run.py target/debug/servoshell
 
+      # The same with the pages in content processes (issue #1822).
+      - name: A tab with an endless script is closed on the Boa build with content processes (tests/boa/tab-close)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 10
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell --multiprocess
+
       # The browser window on Boa (issue #1829, docs/building.md, "Building with Boa"): it brings no
       # SpiderMonkey, and passes its self-check in one process, with content processes and with the test
       # lockdown. The page tests of preck-shell are not run on Boa.
@@ -1420,7 +1426,7 @@ jobs:
           grep -q '^\[content [0-9]*\] preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
 
       # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
-      # through WebDriver by the program that the build step made. tests/boa/wpt/failures.txt lists what fails; the
+      # through WebDriver by the program that the build step made. tests/boa/wpt/failures/ lists what fails; the
       # step fails on a new failure, a new crash, a listed line that passes and a run that did not end (docs/checks.md,
       # "Web platform tests on Boa"). It writes nothing to the build cache.
       - name: Web platform tests on the Boa build, against the list of failures (etc/ci/boa_wpt.py)

@@ -2363,9 +2363,6 @@ impl ScriptThread {
             ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, sent) => {
                 self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url, sent)
             },
-            ScriptThreadMessage::RemoveHistoryStates(pipeline_id, history_states) => {
-                self.handle_remove_history_states(cx, pipeline_id, history_states)
-            },
             ScriptThreadMessage::FocusDocumentAsPartOfFocusingSteps(
                 pipeline_id,
                 sequence,
@@ -2475,6 +2472,17 @@ impl ScriptThread {
             msg @ ScriptThreadMessage::ExitScriptThread => {
                 panic!("should have handled {:?} already", msg)
             },
+            #[cfg(feature = "webgl")]
+            ScriptThreadMessage::LoseWebGLContexts(ids) => {
+                for (_, document) in self.documents.borrow().iter() {
+                    document
+                        .window()
+                        .upcast::<GlobalScope>()
+                        .lose_webgl_contexts(&ids);
+                }
+            },
+            #[cfg(not(feature = "webgl"))]
+            ScriptThreadMessage::LoseWebGLContexts(..) => {},
             ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
                 self.handle_set_scroll_states(pipeline_id, scroll_states)
             },
@@ -3744,18 +3752,6 @@ impl ScriptThread {
         window
             .History(cx)
             .activate_state(cx, history_state_id, url, sent);
-    }
-
-    fn handle_remove_history_states(
-        &self,
-        cx: &mut JSContext,
-        pipeline_id: PipelineId,
-        history_states: Vec<HistoryStateId>,
-    ) {
-        let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
-            return warn!("update history state after pipeline {pipeline_id} closed.",);
-        };
-        window.History(cx).remove_states(history_states);
     }
 
     /// The page that embeds `id`, which runs in another script thread, says what part of it

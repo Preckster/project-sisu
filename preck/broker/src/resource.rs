@@ -11,6 +11,7 @@
 //! until someone has said which of the three it is. The table of
 //! `docs/design/process-broker.md` is this match.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use http::header::{self, LOCATION, REFERRER_POLICY};
@@ -19,8 +20,8 @@ use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{
-    BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
-    RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
+    BodyChunkRequest, Destination, Origin, RedirectMode, Referrer, RequestBuilder, RequestClient,
+    RequestId, RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
     is_cors_safelisted_method,
 };
 use net_traits::response::{PendingRedirect, ResponseInit};
@@ -1442,6 +1443,9 @@ fn check_using(
         CoreResourceMsg::StoreCacheToDisk(_) => first_process_only("StoreCacheToDisk"),
         CoreResourceMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
         CoreResourceMsg::Exit(_) => first_process_only("Exit"),
+        // What the gate writes itself, so that the file manager knows whose a thing is.
+        CoreResourceMsg::FileManagerForProcess(..) => first_process_only("FileManagerForProcess"),
+        CoreResourceMsg::ProcessFilesEnded(_) => first_process_only("ProcessFilesEnded"),
 
         // The identifiers that a process made (F1): the requests, the history states and the pages'
         // keep-alive records. The cookie listeners are with the cookies, above.
@@ -1617,6 +1621,8 @@ enum Watching {
     /// Any other request: an opaque answer reaches the process only as far as ORB lets it (check
     /// 12).
     Opaque(Box<OpaqueResponseBlocking>),
+    /// The same for a script, whose address is noted (check 67).
+    Script(Box<OpaqueResponseBlocking>),
 }
 
 /// A navigation that was passed on, as far as its answers are read.
@@ -1763,6 +1769,15 @@ fn watching(
                 let _ = target.send(response);
             },
             Watching::Opaque(blocking) => {
+                for out in blocking.feed(response) {
+                    let _ = target.send(out);
+                }
+            },
+            Watching::Script(blocking) => {
+                // Before the process has the script, which may import at once.
+                if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = &response {
+                    record.script_answered(&metadata.metadata().final_url);
+                }
                 for out in blocking.feed(response) {
                     let _ = target.send(out);
                 }
@@ -1915,11 +1930,22 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             }
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) => {
-            let blocking = OpaqueResponseBlocking::new(&builder.method, &record.media);
+            let blocking = Box::new(OpaqueResponseBlocking::new(&builder.method, &record.media));
+            let answers = if matches!(
+                builder.destination,
+                Destination::Script |
+                    Destination::Worker |
+                    Destination::SharedWorker |
+                    Destination::ServiceWorker
+            ) {
+                Watching::Script(blocking)
+            } else {
+                Watching::Opaque(blocking)
+            };
             match watching(
                 record,
                 callback.clone(),
-                Watching::Opaque(Box::new(blocking)),
+                answers,
                 record.live_request(builder.id, builder.keep_alive),
             ) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
@@ -2131,6 +2157,9 @@ where
 {
     let (record_after, network) = (Arc::clone(record), target.clone());
     let late = late_keeping_alive(Arc::clone(record), target.clone());
+    // Whether anything was passed on that the file manager counts as the process's.
+    let has_files = Arc::new(AtomicBool::new(false));
+    let had_files = Arc::clone(&has_files);
     // The request that the gate's thread is sending on.
     let sending = Arc::new(Mutex::new(None));
     let sent = Arc::clone(&sending);
@@ -2147,10 +2176,23 @@ where
                 ) => Some((builder.id, builder.keep_alive)),
                 _ => None,
             };
-            message
+            message.map(|message| match message {
+                CoreResourceMsg::ToFileManager(message) if is_counted(&message) => {
+                    has_files.store(true, Ordering::Relaxed);
+                    CoreResourceMsg::FileManagerForProcess(record.number(), message)
+                },
+                message => message,
+            })
         },
         turned_away,
         late,
+        // Every copy of the sender is gone: the process has ended, and all that it sent has been
+        // passed on before this.
+        move |record: &Arc<ProcessRecord>, network: &GenericSender<CoreResourceMsg>| {
+            if had_files.load(Ordering::Relaxed) {
+                let _ = network.send(CoreResourceMsg::ProcessFilesEnded(record.number()));
+            }
+        },
         move || {
             let id = sent.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some((id, keep_alive)) = id &&
@@ -2217,6 +2259,22 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
     }
 }
 
+/// Whether the file manager counts what `message` makes, or gives up, as the process's.
+fn is_counted(message: &FileManagerThreadMsg) -> bool {
+    match message {
+        FileManagerThreadMsg::SelectFiles(..) |
+        FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::AddSlicedURLEntry(..) |
+        FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::ActivateBlobURL(..) |
+        FileManagerThreadMsg::RevokeBlobURL(..) => true,
+        FileManagerThreadMsg::ReadFile(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
+        FileManagerThreadMsg::GetTokenForFile(..) |
+        FileManagerThreadMsg::RevokeTokenForFile(..) => false,
+    }
+}
+
 /// **Check 12, an answer that is kept for the Cache API.** With this mark on a request the network
 /// puts a handle into the answer with which the process asks for the body itself, past the filter
 /// of this gate, and the network does not look at the preference. The mark is taken off whatever
@@ -2228,6 +2286,51 @@ fn keep_nothing_for_the_cache_api(message: &mut CoreResourceMsg) {
         message
     {
         builder.retain_response_for_cache = false;
+    }
+}
+
+/// **Check 67, the referrer of a request** (issue #1601, F49). The network sends the referrer to
+/// the server and the content blocker takes it for the page that asks, so it is one that the
+/// asking page may give:
+///
+/// - an address of the process's own ([`ProcessRecord::may_give_as_referrer`]);
+/// - for a navigation, one of the origin of a load that the constellation sent this process: the
+///   page that made the load may run in another process;
+/// - for the import of a module, one of the origin of a script that the network answered this
+///   process with: it may be a script of another site.
+///
+/// Any other is **written over** with "no referrer", and nothing is refused: a page with a
+/// `<base>` of another site imports with that base as its referrer, and is not a broken page.
+fn only_a_referrer_of_its_own(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    let Some(referrer) = builder.referrer.to_url() else {
+        return;
+    };
+    let may = record.may_give_as_referrer(referrer) ||
+        match builder.mode {
+            RequestMode::Navigate => record.was_sent_referrer(referrer),
+            RequestMode::CorsMode => {
+                builder.method == Method::GET &&
+                    matches!(
+                        builder.destination,
+                        Destination::Script |
+                            Destination::Worker |
+                            Destination::SharedWorker |
+                            Destination::ServiceWorker |
+                            Destination::Json |
+                            Destination::Style |
+                            Destination::Text
+                    ) &&
+                    record.was_answered_script_of(referrer)
+            },
+            _ => false,
+        };
+    if !may {
+        builder.referrer = Referrer::NoReferrer;
     }
 }
 
@@ -2257,6 +2360,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
             say_what_the_first_process_knows(record, &mut message);
+            only_a_referrer_of_its_own(record, &mut message);
             count_for_a_page_that_is_known(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =

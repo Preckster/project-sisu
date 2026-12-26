@@ -5074,9 +5074,31 @@ impl Document {
     /// If no further blockers remain, any delayed tasks in the queue will
     /// be executed in queue order until the queue is empty.
     pub(crate) fn remove_script_and_layout_blocker(&self, cx: &mut JSContext) {
+        self.release_script_and_layout_blocker();
+        self.run_delayed_tasks(cx);
+    }
+
+    /// As [`Self::remove_script_and_layout_blocker`], for a change that holds back two documents
+    /// (which may be one and the same). Delayed tasks run script, which can reach either of them,
+    /// so both are released before any task runs.
+    pub(crate) fn remove_script_and_layout_blockers(
+        cx: &mut JSContext,
+        first: &Document,
+        second: &Document,
+    ) {
+        first.release_script_and_layout_blocker();
+        second.release_script_and_layout_blocker();
+        first.run_delayed_tasks(cx);
+        second.run_delayed_tasks(cx);
+    }
+
+    fn release_script_and_layout_blocker(&self) {
         assert!(self.script_and_layout_blockers.get() > 0);
         self.script_and_layout_blockers
             .set(self.script_and_layout_blockers.get() - 1);
+    }
+
+    fn run_delayed_tasks(&self, cx: &mut JSContext) {
         while self.script_and_layout_blockers.get() == 0 {
             let Some(task) = self.delayed_tasks.borrow_mut().pop_front() else {
                 return;
