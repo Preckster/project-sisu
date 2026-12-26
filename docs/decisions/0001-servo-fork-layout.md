@@ -613,6 +613,8 @@ git cherry-pick -x -s <commit id on Servo's main>
 
 This lands as an ordinary, squashed pull request, opened by the rule in section 7. `servo-upstream` does not move.
 
+So a file that the fix adds counts as a file of ours in the `Style` check. Do not put our header on it: give it a line in `etc/ci/licence_header_exceptions.txt`, under "Files from other projects", that names Servo's commit. The next merge of Servo brings the file itself and takes the line out again; the check fails on a line that covers no file of ours.
+
 ### What the merge of 21 December 2026 taught
 
 Written on 23 December 2026 ([#678](https://github.com/preck-dev/project-sisu/issues/678)), from the merge of `8750753` (#559, pull request 682). It adds to the steps above and changes none of them.

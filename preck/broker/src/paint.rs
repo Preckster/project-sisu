@@ -611,6 +611,10 @@ pub(crate) fn gate(
             writer.group(),
             watch,
             move |message| {
+                // As in `gate.rs` (#1334).
+                if record.broke_the_rules() {
+                    return None;
+                }
                 let message = match message {
                     Ok(message) => message,
                     Err(error) => {
@@ -706,11 +710,36 @@ fn serve(
         let Some(message) = message else {
             continue;
         };
+        // What waited in the queue is dropped once the process is to be ended (#1334), also if
+        // the decision fell while its data was read, or because of it.
+        // What the rule has taken off the record still goes (as `gives_back` in `gate.rs`).
+        let message = if record.broke_the_rules() {
+            let Some(message) = only_what_is_given_back(message) else {
+                continue;
+            };
+            message
+        } else {
+            message
+        };
         if painting.send(Ok(message)).is_err() {
             // Painting has gone: the first process is shutting down.
             break;
         }
         waker.wake();
+    }
+}
+
+/// What of `message` gives something back: the deletion of fonts and of images, which the rule
+/// has taken off the record. Nothing that adds or changes goes with it: what it changes may have
+/// been dropped, and WebRender panics at an update of an image that it does not have.
+fn only_what_is_given_back(message: PaintMessage) -> Option<PaintMessage> {
+    match message {
+        PaintMessage::RemoveFonts(..) => Some(message),
+        PaintMessage::UpdateImages(painter, mut updates) => {
+            updates.retain(|update| matches!(update, ImageUpdate::DeleteImage(_)));
+            (!updates.is_empty()).then_some(PaintMessage::UpdateImages(painter, updates))
+        },
+        _ => None,
     }
 }
 
@@ -751,6 +780,7 @@ fn with_its_data(
     if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
     {
         record.turn_away(CHANNEL, &refused);
+        display_list_data_receiver.discard_within(DISPLAY_LIST_WAIT);
         return None;
     }
     let display_list_data = display_list_data_receiver

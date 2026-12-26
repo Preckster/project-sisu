@@ -1780,6 +1780,8 @@ fn check_24_a_claim_of_a_manager_that_did_not_start_is_revoked() {
 fn check_24_a_token_revoked_through_its_gate_while_handed_over_goes_one_way_only() {
     const ROUNDS: usize = 2_000;
     let (page, manager) = (holding_one_site(), holding_one_site());
+    // Each round is refused once, more times than end a process, and all of them are to run.
+    page.never_end_for_testing();
     let blob = Uuid::new_v4();
     let address = url(&format!(
         "blob:{}/{blob}",
