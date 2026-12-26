@@ -802,6 +802,33 @@ fn a_value_of_the_language_is_cloned() {
     });
 }
 
+/// A window proxy is a `DataCloneError`, whichever window it is for: the page's own, one of a frame in another
+/// script thread, and that one after its browsing context has navigated to a page of this thread (issue #916).
+#[test]
+fn a_window_proxy_is_not_cloned() {
+    in_a_window(|page| {
+        const REFUSED: &str = "
+            const refused = copy => {
+                try { copy(); return false; } catch (error) { return error.name === 'DataCloneError'; }
+            };
+            const wrong = [window, other].flatMap((proxy, number) => [
+                () => structuredClone(proxy),
+                () => structuredClone({ deep: [new Map([[1, proxy]])] }),
+                () => postMessage(proxy, '*'),
+                () => new MessageChannel().port1.postMessage(proxy),
+                () => history.pushState(proxy, ''),
+                () => structuredClone(null, { transfer: [proxy] }),
+            ].map((copy, way) => refused(copy) ? '' : number + ':' + way)).join('');
+            if (wrong || other === window) throw new Error('copied: ' + wrong);
+            return true;
+        ";
+        let remote = page.add_remote_window("other");
+        page.check(REFUSED);
+        page.navigate_here(&remote);
+        page.check(REFUSED);
+    });
+}
+
 /// A transferred buffer and port arrive, and the sender's are detached (issue #916).
 #[test]
 fn an_object_is_transferred() {
@@ -847,8 +874,8 @@ fn an_object_is_transferred() {
     });
 }
 
-/// A transferred `ImageBitmap` is detached. A task resolves the promise that makes one, so this test has a script
-/// thread.
+/// A copied `ImageBitmap` leaves the first one as it is, and a transferred one is detached. A task resolves the
+/// promise that makes one, so this test has a script thread.
 #[test]
 fn an_image_bitmap_is_transferred() {
     in_a_thread(|thread| {
@@ -864,6 +891,9 @@ fn an_image_bitmap_is_transferred() {
         thread.with_window(page, |window| {
             window.check(
                 "
+                const second = structuredClone(bitmap);
+                if (!(second instanceof ImageBitmap && second !== bitmap && second.width === 3 && bitmap.width === 3))
+                    return false;
                 const copy = structuredClone(bitmap, { transfer: [bitmap] });
                 return copy instanceof ImageBitmap && copy !== bitmap && copy.width === 3 && copy.height === 2 &&
                     bitmap.width === 0;
@@ -964,7 +994,8 @@ fn a_message_holds_transferred_and_copied_objects() {
 }
 
 /// `structuredClone` of the platform objects that a script can make at once: each copy is another object of the same
-/// interface with the same value. `FileList`, `ImageBitmap` and `CryptoKey` are left to the web platform tests.
+/// interface with the same value. `ImageBitmap` is in `an_image_bitmap_is_transferred`; `CryptoKey` needs a secure
+/// context and the feature `subtlecrypto`, and is left to the web platform tests.
 #[test]
 fn platform_objects_are_copied() {
     in_a_window(|page| {
@@ -983,6 +1014,7 @@ fn platform_objects_are_copied() {
                 [new DOMException('m', 'AbortError'), o => o.name + o.message],
                 [new QuotaExceededError('m', { quota: 5, requested: 6 }), o => o.quota + ',' + o.requested],
                 [new ImageData(new Uint8ClampedArray([9, 8, 7, 6]), 1), o => o.data.join()],
+                [Object.assign(document.createElement('input'), { type: 'file' }).files, o => o.length],
             ];
             const wrong = made.filter(([object, value]) => {
                 const copy = structuredClone(object);
@@ -1054,9 +1086,9 @@ fn an_import_of_a_page_rejects() {
     });
 }
 
-/// A module script does not run, and its error is reported to the window (issue #631).
+/// An inline module script runs as a module, and what it throws after a top-level `await` is reported (issue #1820).
 #[test]
-fn a_module_script_is_reported() {
+fn an_inline_module_script_runs() {
     in_a_window(|page| {
         page.check(
             "
@@ -1065,11 +1097,40 @@ fn a_module_script_is_reported() {
             return true;
             ",
         );
-        page.run_module_script("globalThis.ran = true;");
+        page.run_module_script(
+            "var local = 1; globalThis.ran = this === undefined && local === 1;",
+        );
+        page.check("return ran && !('local' in globalThis) && seen.length === 0;");
+        page.run_module_script("await null; globalThis.waited = true; throw 'late';");
+        page.check("return waited && seen.join() === 'late';");
+    });
+}
+
+/// A module script that is not parsed, asks for what cannot be resolved, is of a type that nobody knows or throws
+/// is reported to the window, and nothing of a module whose graph fails runs (issue #1820).
+#[test]
+fn the_errors_of_a_module_script_reach_the_window() {
+    in_a_window(|page| {
         page.check(
             "
-            return seen.length === 1 && seen[0] instanceof DOMException && seen[0].name === 'NotSupportedError' &&
-                seen[0].message.endsWith('(milestone 6c)') && !('ran' in globalThis);
+            globalThis.seen = [];
+            addEventListener('error', event => seen.push(event.error));
+            return true;
+            ",
+        );
+        for code in [
+            "var = 1;",
+            "globalThis.ran = true; import 'bare';",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { type: 'nothing' };",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { kind: 'json' };",
+            "throw new RangeError('thrown');",
+        ] {
+            page.run_module_script(code);
+        }
+        page.check(
+            "
+            return seen.map(error => error.constructor.name).join() ===
+                'SyntaxError,TypeError,TypeError,SyntaxError,RangeError' && !('ran' in globalThis);
             ",
         );
     });
