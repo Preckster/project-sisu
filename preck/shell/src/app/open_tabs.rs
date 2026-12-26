@@ -15,6 +15,8 @@ struct Row {
     tabs: SavedTabs,
     /// The engine draws this window no more (issue #1032).
     stopped: bool,
+    /// The window is closed and its tabs stay, because no other window here was open (rule WN8).
+    closed: bool,
 }
 
 /// One row for each window, in the order the windows were opened.
@@ -27,11 +29,14 @@ pub(super) struct OpenTabs {
 impl OpenTabs {
     /// A window has been opened. Answers the id that it is known by here.
     pub(super) fn add(&mut self) -> u64 {
+        // The tabs that the last one left give way to those of the new one.
+        self.rows.retain(|row| !row.closed);
         self.next += 1;
         self.rows.push(Row {
             id: self.next,
             tabs: SavedTabs::default(),
             stopped: false,
+            closed: false,
         });
         self.next
     }
@@ -50,10 +55,14 @@ impl OpenTabs {
     }
 
     /// The person put the window `id` away (rule WN7). Answers whether the engine had stopped
-    /// drawing it.
+    /// drawing it. The only ordinary window keeps its tabs here, also while private windows
+    /// stay open (rule WN8).
     pub(super) fn remove(&mut self, id: u64) -> bool {
         let stopped = self.rows.iter().any(|row| row.id == id && row.stopped);
-        self.rows.retain(|row| row.id != id);
+        match self.rows.as_mut_slice() {
+            [only] if only.id == id => only.closed = true,
+            _ => self.rows.retain(|row| row.id != id),
+        }
         stopped
     }
 

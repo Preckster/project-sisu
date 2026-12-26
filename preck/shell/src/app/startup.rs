@@ -28,6 +28,12 @@ fn first_page_size((width, height): (u32, u32), text_scale: f32) -> PhysicalSize
 
 impl App {
     pub(super) fn boot(options: Options) -> (App, Task<Message>) {
+        App::boot_as(options, WindowKind::Ordinary)
+    }
+
+    /// [`App::boot`] with a window of this kind. A private window is offered to nobody yet
+    /// (rule PV9 of `docs/design/ux/windows.md`): the tests make one.
+    pub(super) fn boot_as(options: Options, kind: WindowKind) -> (App, Task<Message>) {
         let (sender, receiver) = mpsc::unbounded();
         let _ = WAKE_SENDER.set(sender);
         if let Ok(mut slot) = WAKE_RECEIVER.lock() {
@@ -40,7 +46,7 @@ impl App {
             dark: false,
             contrast: appearance::contrast(),
         };
-        let (mut app, hook) = App::without_engine(options, system);
+        let (mut app, hook) = App::without_engine_as(options, system, kind);
 
         let start = app.choose_start_page();
         let size = first_page_size(app.options.size, app.text_scale);
@@ -62,7 +68,14 @@ impl App {
         {
             forget_websites(folder);
         }
-        match Engine::with_storage(
+        // The blocker as private pages have it, with the choices of private windows (rule SW6).
+        let private_hook = hook.clone().map(|hook| {
+            let shared = app.site.shared();
+            hook.with_exception(Arc::new(move |page| shared.is_off_for_private(page)))
+        });
+        match Engine::with_storage_of(
+            kind,
+            private_hook,
             wake,
             size,
             app.text_scale,
@@ -169,7 +182,13 @@ impl App {
             self.window_width.round().max(1.0) as u32,
             self.window_height.round().max(1.0) as u32,
         );
-        let mut app = App::window(self.program.clone(), options, self.system);
+        // "New window" opens an ordinary one, from a private window too (rule WN1).
+        let mut app = App::window_as(
+            self.program.clone(),
+            options,
+            self.system,
+            WindowKind::Ordinary,
+        );
         app.less_motion = self.less_motion;
         app.keyboard_cues = self.keyboard_cues;
         app.kept_said = None;
@@ -198,18 +217,44 @@ impl App {
 
     /// The window as it is before its engine starts, and what the engine is to be given of the
     /// content blocker. The tests of the window's wiring start here.
+    #[cfg(test)]
     pub(super) fn without_engine(options: Options, system: look::System) -> (App, Option<Hook>) {
+        App::without_engine_as(options, system, WindowKind::Ordinary)
+    }
+
+    pub(super) fn without_engine_as(
+        options: Options,
+        system: look::System,
+        kind: WindowKind,
+    ) -> (App, Option<Hook>) {
         limit::step("reading the profile");
         let (program, hook) = Program::open(&options);
-        (App::window(program, options, system), hook)
+        (App::window_as(program, options, system, kind), hook)
     }
 
     /// One more window over what the program holds: its own tabs, focus, panels and pages.
-    pub(super) fn window(program: Program, mut options: Options, system: look::System) -> App {
+    #[cfg(test)]
+    pub(super) fn window(program: Program, options: Options, system: look::System) -> App {
+        App::window_as(program, options, system, WindowKind::Ordinary)
+    }
+
+    /// One more window of this kind over what the program holds.
+    pub(super) fn window_as(
+        program: Program,
+        mut options: Options,
+        system: look::System,
+        kind: WindowKind,
+    ) -> App {
         // Every window is of the profile that the program holds.
         options.profile.clone_from(&program.folder);
-        let number = program.open_window();
-        let row = program.open_tabs.borrow_mut().add();
+        let number = program.open_window(kind);
+        // A private window has no tabs for the files of the tabs (rules WN8 and PV2): no row,
+        // and 0 is no row's id.
+        let row = if kind.is_private() {
+            0
+        } else {
+            program.open_tabs.borrow_mut().add()
+        };
         let context = program.context.clone();
         let loaded = program.loaded.clone();
         let text_scale = settings_window::text_scale(&loaded.borrow().profile, &context);
@@ -225,6 +270,8 @@ impl App {
         let settings_seen = loaded.borrow().changes;
         let applied = loaded.borrow().profile.clone();
         let mut app = App {
+            kind,
+            close_question: None,
             number,
             focused: true,
             shown: false,
@@ -331,6 +378,11 @@ impl App {
             options,
             program,
         };
+        // Everything that keeps something apart for private windows is told which this is.
+        app.permissions.set_window(kind);
+        app.site.set_window(kind);
+        app.zoom.set_window(kind);
+        app.notice.set_window(kind);
         app.show_rings();
         app.apply_permission_settings();
         app.apply_proxy();
@@ -509,6 +561,7 @@ impl App {
         // GR11). Not after a restart that the window asked for: then the tabs that were open are
         // opened beside the first tab, unloaded (`restore_tabs`).
         if self.options.address.is_none() &&
+            !self.kind.is_private() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
             !self.loaded.borrow().restarts_with_tabs() &&

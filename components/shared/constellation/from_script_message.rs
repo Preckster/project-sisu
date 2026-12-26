@@ -1085,6 +1085,29 @@ pub enum ScriptToConstellationMessage {
     AddTupleToUpgradeInsecureNavigationsSet(UpgradeInsecureNavigations),
 }
 
+impl ScriptToConstellationMessage {
+    /// Call `visit` with the number of each message port that the message carries to whoever is
+    /// given it, also of those in the messages that wait inside the ports. A message only names a
+    /// port that it sends on (`MessagePortShipped`) or takes (`CompleteMessagePortTransfer`):
+    /// those are not carried.
+    pub fn for_each_carried_port(&self, visit: &mut dyn FnMut(MessagePortId)) {
+        match self {
+            Self::MessagePortTransferResult(_, _, failed) => {
+                for info in failed.values() {
+                    for task in &info.port_message_queue {
+                        task.data.for_each_port(visit);
+                    }
+                }
+            },
+            Self::RerouteMessagePort(_, task) => task.data.for_each_port(visit),
+            Self::PostMessage { data, .. } => data.for_each_port(visit),
+            Self::ForwardDOMMessage(message, _) => message.data.for_each_port(visit),
+            Self::ConnectSharedWorker(request) => request.port.for_each_port(visit),
+            _ => {},
+        }
+    }
+}
+
 impl fmt::Debug for ScriptToConstellationMessage {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         let variant_string: &'static str = self.into();

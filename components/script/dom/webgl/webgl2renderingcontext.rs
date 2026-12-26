@@ -647,7 +647,9 @@ impl WebGL2RenderingContext {
         self.base.send_command(WebGLCommand::ReadPixels(
             src_rect, format, pixel_type, sender,
         ));
-        let (src, _) = receiver.recv().unwrap();
+        let Some((src, _)) = self.base.answer(receiver) else {
+            return;
+        };
 
         for i in 0..src_rect.size.height as usize {
             let src_start = i * src_row_bytes as usize;
@@ -830,7 +832,7 @@ impl WebGL2RenderingContext {
                 target, attachment, pname, sender,
             ));
 
-        let retval = receiver.recv().unwrap();
+        let retval = self.base.answer(receiver).unwrap_or_default();
         rval.set(Int32Value(retval));
         Ok(())
     }
@@ -1141,6 +1143,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn GetParameter(&self, cx: &mut JSContext, parameter: u32, mut rval: MutableHandleValue) {
+        if self.base.is_lost() {
+            return rval.set(NullValue());
+        }
+
         match parameter {
             constants::VERSION => {
                 "WebGL 2.0".to_jsval(cx, rval);
@@ -1845,7 +1851,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             copy_bytes,
             sender,
         ));
-        let data = receiver.recv().unwrap();
+        let Some(data) = self.base.answer(receiver) else {
+            return;
+        };
         let dst_end = dst_byte_offset + copy_bytes;
         let dst_buffer = dst_buffer.as_mut_slice_safe(cx.no_gc()).unwrap_or(&mut []);
         dst_buffer[dst_byte_offset..dst_end].copy_from_slice(&data);
@@ -3987,7 +3995,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         let Some(bits) = BlitFrameBufferFlags::from_bits(mask) else {
             return self.base.webgl_error(InvalidValue);
         };
-        let attributes = self.base.GetContextAttributes().unwrap();
+        // None if the context is lost, which this call may be the first to find.
+        let Some(attributes) = self.base.GetContextAttributes() else {
+            return;
+        };
 
         if bits.intersects(BlitFrameBufferFlags::DEPTH_STENCIL) {
             match filter {
@@ -4267,7 +4278,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
     fn CreateQuery(&self, cx: &mut JSContext) -> Option<DomRoot<WebGLQuery>> {
-        Some(WebGLQuery::new(cx, &self.base))
+        WebGLQuery::new(cx, &self.base)
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
@@ -4299,14 +4310,18 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
     fn IsQuery(&self, query: Option<&WebGLQuery>) -> bool {
         match query {
-            Some(query) => self.base.validate_ownership(query).is_ok() && query.is_valid(),
+            Some(query) => {
+                !self.base.is_lost() &&
+                    self.base.validate_ownership(query).is_ok() &&
+                    query.is_valid()
+            },
             None => false,
         }
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
     fn CreateSampler(&self, cx: &mut JSContext) -> Option<DomRoot<WebGLSampler>> {
-        Some(WebGLSampler::new(cx, &self.base))
+        WebGLSampler::new(cx, &self.base)
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
@@ -4327,7 +4342,11 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
     fn IsSampler(&self, sampler: Option<&WebGLSampler>) -> bool {
         match sampler {
-            Some(sampler) => self.base.validate_ownership(sampler).is_ok() && sampler.is_valid(),
+            Some(sampler) => {
+                !self.base.is_lost() &&
+                    self.base.validate_ownership(sampler).is_ok() &&
+                    sampler.is_valid()
+            },
             None => false,
         }
     }
@@ -4447,7 +4466,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             return None;
         }
 
-        Some(WebGLSync::new(cx, &self.base))
+        WebGLSync::new(cx, &self.base)
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
@@ -4473,7 +4492,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.base
                     .send_command(WebGLCommand::IsSync(sync.id(), sender));
-                receiver.recv().unwrap()
+                self.base.answer(receiver).unwrap_or_default()
             },
             None => false,
         }
@@ -4481,6 +4500,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
     fn ClientWaitSync(&self, sync: &WebGLSync, flags: u32, timeout: u64) -> u32 {
+        // Also without an answer: a page that polls would otherwise go on for ever.
+        if self.base.IsContextLost() {
+            return constants::WAIT_FAILED;
+        }
         if !sync.is_valid() {
             self.base.webgl_error(InvalidOperation);
             return constants::WAIT_FAILED;
@@ -4547,7 +4570,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.base
                     .send_command(WebGLCommand::GetSyncParameter(sync.id(), pname, sender));
-                retval.set(UInt32Value(receiver.recv().unwrap()))
+                retval.set(UInt32Value(self.base.answer(receiver).unwrap_or_default()))
             },
             constants::SYNC_STATUS => match sync.get_sync_status(pname, &self.base) {
                 Some(status) => retval.set(UInt32Value(status)),
@@ -4648,7 +4671,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         &self,
         cx: &mut JSContext,
     ) -> Option<DomRoot<WebGLTransformFeedback>> {
-        Some(WebGLTransformFeedback::new(cx, &self.base))
+        WebGLTransformFeedback::new(cx, &self.base)
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
@@ -4695,7 +4718,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.base
                     .send_command(WebGLCommand::IsTransformFeedback(tf.id(), sender));
-                receiver.recv().unwrap()
+                self.base.answer(receiver).unwrap_or_default()
             },
             // Returns false if `transformFeedback` is null.
             None => false,
@@ -4877,7 +4900,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 index,
                 sender,
             ));
-        let (size, ty, name) = receiver.recv().unwrap();
+        let (size, ty, name) = self.base.answer(receiver)?;
         Some(WebGLActiveInfo::new(
             cx,
             &self.base.global(),
@@ -5096,6 +5119,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 return retval.set(NullValue());
             },
         };
+        // No answer, as the context is lost. Each of these has a value or more.
+        if values.is_empty() {
+            return retval.set(NullValue());
+        }
         match pname {
             constants::UNIFORM_BLOCK_BINDING |
             constants::UNIFORM_BLOCK_DATA_SIZE |
@@ -5356,8 +5383,12 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                     ));
 
                 rooted!(&in(cx) let mut rval = ptr::null_mut::<JSObject>());
-                create_buffer_source::<Int32>(cx, &receiver.recv().unwrap(), rval.handle_mut())
-                    .unwrap();
+                create_buffer_source::<Int32>(
+                    cx,
+                    &self.base.answer(receiver).unwrap_or_default(),
+                    rval.handle_mut(),
+                )
+                .unwrap();
                 retval.set(ObjectValue(rval.get()))
             },
         }

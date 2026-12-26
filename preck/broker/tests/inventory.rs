@@ -95,8 +95,8 @@ inventory! {
     Checked("13, 14") => [ServiceWorkerStateUpdateDone, TitleChanged],
     Checked("13, 14, 44") => [MediaSessionEvent],
     Partly("13, 62", "F20") => [ServiceWorkerAlgorithm],
-    Partly("13, 64, 65", "F20") => [CompleteMessagePortTransfer],
-    Partly("13, 64", "F20") => [NewMessagePort, NewMessagePortRouter, RemoveMessagePortRouter],
+    Partly("13, 64, 65", "F20") => [CompleteMessagePortTransfer, NewMessagePort],
+    Partly("13, 64", "F20") => [NewMessagePortRouter, RemoveMessagePortRouter],
     Partly("13, 64, 65, the router that was sent the port", "F20") => [MessagePortTransferResult],
     Partly("13, 65", "F20") => [RerouteMessagePort, MessagePortShipped],
     Partly("13", "F20") => [EntanglePorts, DisentanglePorts, RegisterWorkerAnimationFrameProvider, UnregisterWorkerAnimationFrameProvider, ChangeWorkerAnimationFrameProviderState],
@@ -153,7 +153,7 @@ inventory! {
     Checked("9") => [NetworkMediator],
     Checked("the file manager, below") => [ToFileManager],
     Checked("24") => [RevokeTokenForFile, RefreshTokenForFile],
-    Refused("6") => [ForgetPreloadsOfPage, EndPrivateSession, RetirePrivateSession, EmbedderGetCookiesForUrl, EmbedderSetCookieForUrl, EmbedderClearCookies, EmbedderClearSessionCookies, DeleteCookiesForSites, DeleteCookies, DeleteSessionCookies, DeleteCookie, ListCookies, GetCacheEntries, ClearCache, Exit, CollectMemoryReport, StoreCacheToDisk],
+    Refused("6") => [ForgetPreloadsOfPage, EndPrivateSession, RetirePrivateSession, EmbedderGetCookiesForUrl, EmbedderSetCookieForUrl, EmbedderClearCookies, EmbedderClearSessionCookies, DeleteCookiesForSites, DeleteCookies, DeleteSessionCookies, DeleteCookie, ListCookies, GetCacheEntries, ClearCache, Exit, CollectMemoryReport, StoreCacheToDisk, FileManagerForProcess, ProcessFilesEnded],
 }
 
 inventory! {

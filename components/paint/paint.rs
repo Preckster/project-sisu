@@ -324,8 +324,9 @@ impl Paint {
     /// Puts the connection and adapter of a renewed context in place of the old ones, or
     /// WebGL would open the old adapter again. Says whether there are any.
     ///
-    /// Only the device for contexts that are made from now on is dropped: each WebGL context
-    /// that there is keeps its own, and goes on where that device is not lost.
+    /// The device for contexts that are made from now on is dropped. Where WebGL outlives the
+    /// renewal, each context that there is keeps its own and goes on. Elsewhere they are on the
+    /// device that is lost, and go: their pages are told.
     pub(crate) fn replace_surfman_details(
         &self,
         painter_id: PainterId,
@@ -334,12 +335,21 @@ impl Paint {
         self.painter_surfman_details_map.remove(painter_id);
         // The WebGL thread keeps a device for each painter.
         #[cfg(feature = "webgl")]
-        if !self
+        match self
             .webgl_paint
             .webgl_threads
-            .clear_painter_resources(painter_id)
+            .clear_painter_resources(painter_id, !rendering_context.webgl_outlives_renewal())
         {
-            warn!("Could not clear {painter_id:?} resources in WebGLThread");
+            Some(lost) if !lost.is_empty() => {
+                if let Err(error) = self
+                    .embedder_to_constellation_sender
+                    .send(EmbedderToConstellationMessage::WebGLContextsLost(lost))
+                {
+                    warn!("Could not tell of lost WebGL contexts: {error:?}");
+                }
+            },
+            Some(_) => {},
+            None => warn!("Could not clear {painter_id:?} resources in WebGLThread"),
         }
         let (Some(connection), Some(adapter)) =
             (rendering_context.connection(), rendering_context.adapter())
@@ -372,10 +382,11 @@ impl Paint {
         self.painter_surfman_details_map.remove(painter_id);
 
         #[cfg(feature = "webgl")]
-        if !self
+        if self
             .webgl_paint
             .webgl_threads
-            .clear_painter_resources(painter_id)
+            .clear_painter_resources(painter_id, false)
+            .is_none()
         {
             warn!("Could not clear {painter_id:?} resources in WebGLThread");
         }

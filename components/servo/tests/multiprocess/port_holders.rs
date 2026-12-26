@@ -24,8 +24,9 @@ tests![test_ports_that_are_passed_on_are_the_receivers_to_take];
 
 /// The frame is of another site, so of another process. Its port comes with a `postMessage`
 /// between windows. The second port waits inside the first while that is on its way, and the
-/// third is sent when the frame has it. The last goes to a shared worker. Each port is sent into
-/// after its receiver has spoken through it: only a receiver that was let take it hears that.
+/// third is sent when the frame has it. One goes to a shared worker. The last goes to the frame,
+/// which gives it back to the page that made it. Each port is sent into after its receiver has
+/// spoken through it: only a receiver that was let take it hears that.
 const PAGE: &str = r#"<!doctype html><title>starting</title>
     <iframe></iframe>
     <script>
@@ -35,7 +36,7 @@ const PAGE: &str = r#"<!doctype html><title>starting</title>
         made.port1.onmessage = event => {
             if (event.data == "here") return made.port1.postMessage(name);
             got.push(name + "-" + event.data);
-            if (got.length == 3) document.title = got.sort().join(" ");
+            if (got.length == 4) document.title = got.sort().join(" ");
         };
         return made.port2;
     }
@@ -48,6 +49,12 @@ const PAGE: &str = r#"<!doctype html><title>starting</title>
         first.port1.postMessage("waited", [channel("waited")]);
         const shared = new SharedWorker("shared.js");
         shared.port.postMessage("shared", [channel("shared")]);
+        frame.contentWindow.postMessage("back", "*", [channel("back")]);
+    };
+    onmessage = event => {
+        const passed = event.ports[0];
+        passed.onmessage = reply => passed.postMessage(reply.data);
+        passed.postMessage("here");
     };
     frame.src = other + "/frame.html";
     </script>"#;
@@ -55,6 +62,7 @@ const PAGE: &str = r#"<!doctype html><title>starting</title>
 const FRAME: &str = r#"<!doctype html><script>
     onmessage = event => {
         const first = event.ports[0];
+        if (event.data == "back") return parent.postMessage(null, "*", [first]);
         first.onmessage = message => {
             const passed = message.ports[0];
             passed.onmessage = reply => passed.postMessage(reply.data);
@@ -105,7 +113,7 @@ fn test_ports_that_are_passed_on_are_the_receivers_to_take() {
         wait_for_title(
             &servo_test,
             &webview,
-            "live-live shared-shared waited-waited"
+            "back-back live-live shared-shared waited-waited"
         ),
         "got {:?}",
         webview.page_title()

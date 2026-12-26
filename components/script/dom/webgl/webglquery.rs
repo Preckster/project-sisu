@@ -69,16 +69,19 @@ impl WebGLQuery {
         }
     }
 
-    pub(crate) fn new(cx: &mut JSContext, context: &WebGLRenderingContext) -> DomRoot<Self> {
+    pub(crate) fn new(
+        cx: &mut JSContext,
+        context: &WebGLRenderingContext,
+    ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::GenerateQuery(sender));
-        let id = receiver.recv().unwrap();
+        let id = context.answer(receiver)?;
 
-        reflect_dom_object(
+        Some(reflect_dom_object(
             cx,
             Box::new(Self::new_inherited(context, id)),
             &*context.global(),
-        )
+        ))
     }
 
     pub(crate) fn begin(
@@ -148,7 +151,9 @@ impl WebGLQuery {
             self.droppable.gl_id,
             constants::QUERY_RESULT_AVAILABLE,
         ));
-        let is_available = receiver.recv().unwrap();
+        let Some(is_available) = context.answer(receiver) else {
+            return;
+        };
         if is_available == 0 {
             self.query_result_available.set(None);
             return;
@@ -161,7 +166,10 @@ impl WebGLQuery {
             constants::QUERY_RESULT,
         ));
 
-        self.query_result.set(receiver.recv().unwrap());
+        let Some(result) = context.answer(receiver) else {
+            return;
+        };
+        self.query_result.set(result);
         self.query_result_available.set(Some(is_available));
     }
 

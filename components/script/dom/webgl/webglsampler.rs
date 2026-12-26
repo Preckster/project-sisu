@@ -114,16 +114,19 @@ impl WebGLSampler {
         }
     }
 
-    pub(crate) fn new(cx: &mut JSContext, context: &WebGLRenderingContext) -> DomRoot<Self> {
+    pub(crate) fn new(
+        cx: &mut JSContext,
+        context: &WebGLRenderingContext,
+    ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::GenerateSampler(sender));
-        let id = receiver.recv().unwrap();
+        let id = context.answer(receiver)?;
 
-        reflect_dom_object(
+        Some(reflect_dom_object(
             cx,
             Box::new(Self::new_inherited(context, id)),
             &*context.global(),
-        )
+        ))
     }
 
     fn id(&self) -> WebGLSamplerId {
@@ -196,7 +199,9 @@ impl WebGLSampler {
                     pname,
                     sender,
                 ));
-                Ok(WebGLSamplerValue::GLenum(receiver.recv().unwrap() as u32))
+                Ok(WebGLSamplerValue::GLenum(
+                    context.answer(receiver).unwrap_or_default() as u32,
+                ))
             },
             constants::TEXTURE_MIN_LOD | constants::TEXTURE_MAX_LOD => {
                 let (sender, receiver) = webgl_channel().unwrap();
@@ -205,7 +210,9 @@ impl WebGLSampler {
                     pname,
                     sender,
                 ));
-                Ok(WebGLSamplerValue::Float(receiver.recv().unwrap()))
+                Ok(WebGLSamplerValue::Float(
+                    context.answer(receiver).unwrap_or_default(),
+                ))
             },
             _ => Err(InvalidEnum),
         }

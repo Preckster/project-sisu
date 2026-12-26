@@ -13,6 +13,10 @@
 //! what it is to try from the environment, which is set here before the window starts. A value
 //! that a person has set there already is left as it is.
 
+#[cfg(feature = "window")]
+use crate::card_list::Asked;
+use crate::card_list::{Driver, Way};
+
 /// What the system's graphics settings say about this program on a computer with two cards.
 /// Only Windows is asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,35 +125,37 @@ pub fn card_or_processor<T, E: std::fmt::Debug>(
     processor().map(|made| (made, false))
 }
 
-/// Whether the pages are drawn on the card, decided before any display is initialised. Where
-/// they are not, because it was not asked for (`card_asked`) or cannot start, the software
-/// renderer is asked for, which on Linux can be done only then.
-pub fn pages_on_the_card(
-    card_asked: bool,
-    card_starts: impl FnOnce() -> bool,
-    ask_for_software: impl FnOnce(),
-) -> bool {
-    if card_asked && card_starts() {
-        return true;
+/// Has the pages drawn as `decide` says, which is asked before any display is initialised:
+/// where that is not on the card, the software renderer is asked for, which on Linux can be
+/// done only then.
+pub fn pages_on_the_card(decide: impl FnOnce() -> Way, ask_for_software: impl FnOnce()) -> Way {
+    let way = decide();
+    if !way.card {
+        ask_for_software();
     }
-    ask_for_software();
-    false
+    way
 }
 
 /// The argument of the process that only tries the card.
 #[cfg(feature = "window")]
 const PROBE_ARGUMENT: &str = "--probe-card";
 
-/// Tries the card and ends, if this program was started to do that ([`card_starts`]). Call it
-/// first in `main`.
+/// Tries the card, says which driver answered and ends, if this program was started to do that
+/// ([`ask_driver`]). Call it first in `main`.
 #[cfg(feature = "window")]
 pub fn run_probe_if_asked() -> Option<std::process::ExitCode> {
     if std::env::args_os().nth(1)? != PROBE_ARGUMENT {
         return None;
     }
     Some(
-        match servo::SoftwareRenderingContext::try_system_adapter() {
-            Ok(()) => std::process::ExitCode::SUCCESS,
+        match servo::SoftwareRenderingContext::system_adapter_driver(false) {
+            Ok(driver) => {
+                println!(
+                    "{}",
+                    probe_answer(&driver.vendor, &driver.renderer, &driver.version)
+                );
+                std::process::ExitCode::SUCCESS
+            },
             Err(error) => {
                 eprintln!("preck-shell: no context on the card: {error:?}");
                 std::process::ExitCode::FAILURE
@@ -158,40 +164,77 @@ pub fn run_probe_if_asked() -> Option<std::process::ExitCode> {
     )
 }
 
-/// Whether the engine can draw on the card. On Linux a display that was initialised for the
-/// card stays so, and the software renderer could not be had afterwards: the card is tried in a
-/// process of its own. A driver that fails or hangs there takes only that process with it.
-/// Elsewhere the adapter is chosen when the context is made, and there is nothing to try first.
+/// What the process that tries the card writes, and [`driver_of_answer`] reads.
+#[cfg(any(feature = "window", test))]
+fn probe_answer(vendor: &str, renderer: &str, version: &str) -> String {
+    format!("{PROBE_MARK}{vendor}\t{renderer}\t{version}")
+}
+
+/// Before the line of the answer, as a driver may write lines of its own.
+const PROBE_MARK: &str = "preck-card\t";
+
+/// The driver in what the process that tried the card wrote.
+pub fn driver_of_answer(output: &str) -> Option<Driver> {
+    let line = output
+        .lines()
+        .find_map(|line| line.strip_prefix(PROBE_MARK))?;
+    let mut parts = line.split('\t');
+    Some(Driver::of_gl(parts.next()?, parts.next()?, parts.next()?))
+}
+
+/// Whether the card can be tried only in a process of its own, before this one draws. On Linux
+/// a display that was initialised for the card stays so, and the software renderer could not
+/// be had afterwards. Elsewhere the adapter is chosen when the context is made.
+pub const PROBE_FIRST: bool = cfg!(all(unix, not(target_os = "macos")));
+
+/// Which driver the engine would draw with, on the card that saves power or with `fast` the
+/// fast one. A driver that fails or hangs in the process of its own takes only that with it.
 #[cfg(feature = "window")]
-pub fn card_starts() -> bool {
-    if !cfg!(all(unix, not(target_os = "macos"))) {
-        return true;
-    }
-    let started = std::env::current_exe()
+pub fn ask_driver(fast: bool) -> Asked {
+    let driver = if PROBE_FIRST {
+        probe()
+    } else {
+        std::panic::catch_unwind(|| {
+            let found = servo::SoftwareRenderingContext::system_adapter_driver(fast).ok()?;
+            Some(match found.adapter {
+                Some((vendor_id, version)) => {
+                    Driver::of_windows(vendor_id, version, &found.renderer)
+                },
+                None => Driver::of_gl(&found.vendor, &found.renderer, &found.version),
+            })
+        })
+        .ok()
+        .flatten()
+    };
+    driver.map_or(Asked::Failed, Asked::Driver)
+}
+
+#[cfg(feature = "window")]
+fn probe() -> Option<Driver> {
+    let mut probe = std::env::current_exe()
         .and_then(|program| {
             std::process::Command::new(program)
                 .arg(PROBE_ARGUMENT)
                 .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .spawn()
         })
-        .and_then(|mut probe| {
-            // No thread may be started here, so the time limit is a loop.
-            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while std::time::Instant::now() < limit {
-                if let Some(status) = probe.try_wait()? {
-                    return Ok(status.success());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            probe.kill()?;
-            probe.wait()?;
-            Ok(false)
-        });
-    let starts = matches!(started, Ok(true));
-    if !starts {
-        eprintln!("preck-shell: the card cannot draw the pages; the processor draws them");
+        .ok()?;
+    // No thread may be started here, so the time limit is a loop.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < limit {
+        if let Some(status) = probe.try_wait().ok()? {
+            // The answer is a few lines, which the pipe holds until here.
+            let mut output = Vec::new();
+            std::io::Read::read_to_end(&mut probe.stdout.take()?, &mut output).ok()?;
+            return driver_of_answer(&String::from_utf8_lossy(&output))
+                .filter(|_| status.success());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    starts
+    let _ = probe.kill();
+    let _ = probe.wait();
+    None
 }
 
 /// Whether the system's graphics settings give this program the fast card.
@@ -490,24 +533,38 @@ mod tests {
     }
 
     #[test]
-    fn the_software_renderer_is_asked_for_before_the_pages_are_drawn_unless_the_card_starts() {
-        let order = |card_asked, starts| {
+    fn the_software_renderer_is_asked_for_after_the_decision_unless_it_is_the_card() {
+        let order = |card| {
             let steps = std::cell::RefCell::new(Vec::new());
-            let card = pages_on_the_card(
-                card_asked,
+            let way = pages_on_the_card(
                 || {
-                    steps.borrow_mut().push("try the card");
-                    starts
+                    steps.borrow_mut().push("decide");
+                    Way {
+                        card,
+                        by_the_list: false,
+                        why: String::new(),
+                    }
                 },
                 || steps.borrow_mut().push("ask for software"),
             );
-            (card, steps.into_inner())
+            (way.card, steps.into_inner())
         };
-        assert_eq!(order(false, true), (false, vec!["ask for software"]));
-        assert_eq!(order(true, true), (true, vec!["try the card"]));
+        assert_eq!(order(false), (false, vec!["decide", "ask for software"]));
+        assert_eq!(order(true), (true, vec!["decide"]));
+    }
+
+    #[test]
+    fn the_answer_of_the_process_that_tries_the_card_is_read() {
+        let answer = probe_answer("Intel", "Mesa Intel(R) UHD", "4.6 Mesa 24.0.9");
+        let output = format!("a line of the driver's own\n{answer}\n");
         assert_eq!(
-            order(true, false),
-            (false, vec!["try the card", "ask for software"])
+            driver_of_answer(&output),
+            Some(Driver::of_gl(
+                "Intel",
+                "Mesa Intel(R) UHD",
+                "4.6 Mesa 24.0.9"
+            ))
         );
+        assert_eq!(driver_of_answer("nothing"), None);
     }
 }

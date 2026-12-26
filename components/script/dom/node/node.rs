@@ -2773,8 +2773,7 @@ impl Node {
             }
         }
 
-        old_doc.remove_script_and_layout_blocker(cx);
-        document.remove_script_and_layout_blocker(cx);
+        Document::remove_script_and_layout_blockers(cx, &old_doc, document);
     }
 
     /// <https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity>
@@ -3227,8 +3226,7 @@ impl Node {
             );
         }
 
-        parent_document.remove_script_and_layout_blocker(cx);
-        from_document.remove_script_and_layout_blocker(cx);
+        Document::remove_script_and_layout_blockers(cx, &parent_document, &from_document);
     }
 
     /// If insertion of any of the given nodes happened within an existing visible
@@ -3259,6 +3257,9 @@ impl Node {
     pub(crate) fn replace_all(cx: &mut JSContext, node: Option<&Node>, parent: &Node) {
         let document = parent.owner_document();
         document.add_script_and_layout_blocker();
+        // `node` can come from another document, which is then changed too.
+        let from_document = node.map_or_else(|| document.clone(), |node| node.owner_document());
+        from_document.add_script_and_layout_blocker();
 
         // Step 1. Let removedNodes be parent’s children.
         rooted_vec!(let removed_nodes <- parent.children_unrooted(cx.no_gc()).map(|node| Dom::from_ref(&**node)));
@@ -3304,7 +3305,7 @@ impl Node {
             });
             MutationObserver::queue_a_mutation_record(cx, parent, mutation);
         }
-        document.remove_script_and_layout_blocker(cx);
+        Document::remove_script_and_layout_blockers(cx, &document, &from_document);
     }
 
     /// <https://dom.spec.whatwg.org/multipage/#string-replace-all>

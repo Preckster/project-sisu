@@ -1066,6 +1066,13 @@ pub enum CoreResourceMsg {
     NetworkMediator(GenericSender<CustomResponseMediator>, ImmutableOrigin),
     /// Message forwarded to file manager's handler
     ToFileManager(FileManagerThreadMsg),
+    /// [`ToFileManager`](Self::ToFileManager) of a content process, with the number that the
+    /// first process gave it, so that what it makes is counted as its own. The first process's
+    /// gate writes this; a content process may not send it.
+    FileManagerForProcess(u64, FileManagerThreadMsg),
+    /// The content process of this number has ended: the file manager lets go of what only it
+    /// held. The first process's gate sends this; a content process may not.
+    ProcessFilesEnded(u64),
     TotalSizeOfInFlightKeepAliveRecords(PipelineId, GenericSender<u64>),
     /// Break the load handler loop, send a reply when done cleaning up local resources
     /// and exit
