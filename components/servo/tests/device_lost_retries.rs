@@ -24,7 +24,8 @@ use url::Url;
 use webrender_api::units::DeviceIntRect;
 
 use crate::common::{
-    ServoTest, WebViewDelegateImpl, show_webview_and_wait_for_rendering_to_be_ready,
+    ServoTest, WebViewDelegateImpl, evaluate_javascript,
+    show_webview_and_wait_for_rendering_to_be_ready,
 };
 
 const WITHIN: Duration = Duration::from_secs(30);
@@ -229,6 +230,9 @@ fn test_a_context_of_two_painters_is_renewed_once() {
             .url(Url::parse(&page).unwrap())
             .build();
         show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+        // The helper above paints every page green: the two must differ.
+        let script = format!("document.body.style.background = '{colour}'");
+        evaluate_javascript(&servo_test, webview.clone(), script).expect("the script");
         webview
     };
     let own = open(context.clone(), "teal");
