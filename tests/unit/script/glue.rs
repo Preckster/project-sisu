@@ -1038,9 +1038,9 @@ fn platform_objects_are_copied() {
 }
 
 /// A stub that script can reach throws a `NotSupportedError` that names the milestone, and the page goes on (issue
-/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): the start of a shared or module worker. A
-/// dedicated classic worker starts (issue #1827): `tests/boa/worker/run.py`, the test window has no event loop for
-/// one.
+/// #631, decision D6 of `docs/design/boa-swap/milestone-5.md`): the start of a module worker, dedicated or shared.
+/// Classic workers start (issues #1827 and #1887): `tests/boa/worker/run.py` and `tests/boa/shared-worker/run.py`,
+/// the test window has no event loop for one.
 #[test]
 fn a_stub_that_script_can_reach_throws() {
     in_a_window(|page| {
@@ -1056,7 +1056,9 @@ fn a_stub_that_script_can_reach_throws() {
             return true;
             ",
         );
-        page.check("return stops('7', () => new SharedWorker('https://example.org/worker.js'));");
+        page.check(
+            "return stops('7', () => new SharedWorker('https://example.org/worker.js', { type: 'module' }));",
+        );
         page.check(
             "return stops('7', () => new Worker('https://example.org/worker.js', { type: 'module' }));",
         );
@@ -1068,26 +1070,26 @@ fn a_stub_that_script_can_reach_throws() {
     });
 }
 
-/// `import()` rejects with the same error, in the realm of the page (issue #631).
+/// An `import()` that cannot be resolved rejects in the realm of the page, and `import.meta` of an inline module
+/// script is the document's (issue #1820).
 #[test]
 fn an_import_of_a_page_rejects() {
     in_a_window(|page| {
         page.evaluate_on_global(
-            "import('./a.js').then(() => { globalThis.refused = 'loaded'; }, error => { globalThis.refused = error; });",
+            "import('a').then(() => { globalThis.refused = 'loaded'; }, error => { globalThis.refused = error; });",
         )
         .expect("the script runs");
-        page.check(
-            "
-            return refused instanceof DOMException && refused.name === 'NotSupportedError' &&
-                refused.message === 'importing a module is not written for Boa yet (milestone 6c)';
-            ",
+        page.check("return refused instanceof TypeError;");
+        page.run_module_script(
+            "globalThis.meta = [import.meta.url, import.meta.resolve('https://a.test/x')];",
         );
+        page.check("return meta.join() === 'about:blank,https://a.test/x';");
     });
 }
 
-/// A module script does not run, and its error is reported to the window (issue #631).
+/// An inline module script runs as a module, and what it throws after a top-level `await` is reported (issue #1820).
 #[test]
-fn a_module_script_is_reported() {
+fn an_inline_module_script_runs() {
     in_a_window(|page| {
         page.check(
             "
@@ -1096,11 +1098,40 @@ fn a_module_script_is_reported() {
             return true;
             ",
         );
-        page.run_module_script("globalThis.ran = true;");
+        page.run_module_script(
+            "var local = 1; globalThis.ran = this === undefined && local === 1;",
+        );
+        page.check("return ran && !('local' in globalThis) && seen.length === 0;");
+        page.run_module_script("await null; globalThis.waited = true; throw 'late';");
+        page.check("return waited && seen.join() === 'late';");
+    });
+}
+
+/// A module script that is not parsed, asks for what cannot be resolved, is of a type that nobody knows or throws
+/// is reported to the window, and nothing of a module whose graph fails runs (issue #1820).
+#[test]
+fn the_errors_of_a_module_script_reach_the_window() {
+    in_a_window(|page| {
         page.check(
             "
-            return seen.length === 1 && seen[0] instanceof DOMException && seen[0].name === 'NotSupportedError' &&
-                seen[0].message.endsWith('(milestone 6c)') && !('ran' in globalThis);
+            globalThis.seen = [];
+            addEventListener('error', event => seen.push(event.error));
+            return true;
+            ",
+        );
+        for code in [
+            "var = 1;",
+            "globalThis.ran = true; import 'bare';",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { type: 'nothing' };",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { kind: 'json' };",
+            "throw new RangeError('thrown');",
+        ] {
+            page.run_module_script(code);
+        }
+        page.check(
+            "
+            return seen.map(error => error.constructor.name).join() ===
+                'SyntaxError,TypeError,TypeError,SyntaxError,RangeError' && !('ran' in globalThis);
             ",
         );
     });

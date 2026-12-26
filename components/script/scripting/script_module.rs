@@ -91,14 +91,14 @@ use crate::dom::window::Window;
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::IntroductionType;
-#[cfg(feature = "spidermonkey")]
-use crate::scripting::fetching_options::BaseScript;
-use crate::scripting::fetching_options::ScriptFetchOptions;
+use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::import_map::{ImportMap, ReferringScript};
+use crate::scripting::module_loading::LoadState;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::module_loading::host_load_imported_module;
-use crate::scripting::module_loading::{LoadState, load_requested_modules};
+#[cfg(feature = "spidermonkey")]
+use crate::scripting::module_loading::load_requested_modules;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_execution::{ScriptOptions, fill_compile_options};
 use crate::tasks::task::NonSendTaskBox;
@@ -165,8 +165,17 @@ pub(crate) enum ModuleStatus {
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_in_rc)]
 pub(crate) struct ModuleTree {
+    #[cfg(feature = "spidermonkey")]
     #[ignore_malloc_size_of = "mozjs"]
     record: DomRefCell<Option<Heap<*mut JSObject>>>,
+    #[cfg(not(feature = "spidermonkey"))]
+    #[ignore_malloc_size_of = "Boa"]
+    record: DomRefCell<Option<js::modules::CompiledModule>>,
+    /// The base URL and fetch options of a JavaScript module script. SpiderMonkey keeps them with its record.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[ignore_malloc_size_of = "Boa"]
+    #[no_trace]
+    base_script: DomRefCell<Option<Rc<BaseScript>>>,
     #[ignore_malloc_size_of = "mozjs"]
     parse_error: DomRefCell<Option<Heap<JSVal>>>,
     #[ignore_malloc_size_of = "mozjs"]
@@ -174,15 +183,27 @@ pub(crate) struct ModuleTree {
 }
 
 impl ModuleTree {
+    #[cfg(feature = "spidermonkey")]
     fn set_record(&self, no_gc: &NoGC, record: HandleObject) {
         *self.record.safe_borrow_mut(no_gc) = Some(Heap::default());
         self.record.borrow().as_ref().unwrap().set(record.get());
     }
 
+    #[cfg(feature = "spidermonkey")]
     pub(crate) fn record(&self) -> Option<RootedTraceableBox<Heap<*mut JSObject>>> {
         (*self.record.borrow())
             .as_ref()
             .map(|record| RootedTraceableBox::from_box(Heap::boxed(record.get())))
+    }
+
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn record(&self) -> Option<js::modules::CompiledModule> {
+        self.record.borrow().clone()
+    }
+
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn base_script(&self) -> Option<Rc<BaseScript>> {
+        self.base_script.borrow().clone()
     }
 
     fn set_parse_error(&self, no_gc: &NoGC, error: HandleValue) {
@@ -405,10 +426,10 @@ impl ModuleTree {
     }
 }
 
-/// On Boa the module scripts are stubs: making one means parsing and instantiating a module (and a CSS or a text
-/// module a synthetic one) of the engine, which is milestone 6c's. A page can ask for one, so what is made is a script
-/// that was not parsed, whose error is a `NotSupportedError` (decision D6 of `docs/design/boa-swap/milestone-5.md`).
-/// It has no record, so nothing after it loads, links or runs a module.
+/// On Boa the JSON, CSS and text module scripts are stubs: making one means a synthetic module of the engine, which
+/// is milestone 6c's. A page can ask for one, so what is made is a script that was not parsed, whose error is a
+/// `NotSupportedError` (decision D6 of `docs/design/boa-swap/milestone-5.md`). It has no record, so nothing after it
+/// loads, links or runs it.
 #[cfg(not(feature = "spidermonkey"))]
 impl ModuleTree {
     fn not_supported(cx: &mut CurrentRealm, message: &str) -> Rc<ModuleTree> {
@@ -420,21 +441,34 @@ impl ModuleTree {
         module
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#creating-a-javascript-module-script>
     #[allow(clippy::too_many_arguments)]
     fn create_a_javascript_module_script(
         cx: &mut CurrentRealm,
-        _source: Cow<'_, str>,
+        source: Cow<'_, str>,
         _global: &GlobalScope,
-        _url: &ServoUrl,
-        _options: ScriptFetchOptions,
+        url: &ServoUrl,
+        options: ScriptFetchOptions,
         _external: bool,
-        _line_number: u32,
+        line_number: u32,
         _introduction_type: Option<&'static CStr>,
     ) -> Rc<ModuleTree> {
-        Self::not_supported(
-            cx,
-            js::boa_stub_message!("creating a JavaScript module script", "6c"),
-        )
+        let module = Rc::new(ModuleTree::default());
+
+        // Steps 7 and 8. A list of errors is the script's parse error.
+        let Ok(record) = js::modules::compile_module(cx, &source, url.as_str(), line_number) else {
+            warn!("fail to compile module script of {}", url);
+            let exception = RethrowError::from_pending_exception(cx);
+            module.set_parse_error(cx.no_gc(), exception.handle());
+            return module;
+        };
+
+        // Steps 4, 5 and 9.
+        let base = Rc::new(BaseScript::new(url.clone(), options));
+        record.set_host_data(base.clone());
+        *module.base_script.safe_borrow_mut(cx.no_gc()) = Some(base);
+        *module.record.safe_borrow_mut(cx.no_gc()) = Some(record);
+        module
     }
 
     fn create_a_json_module_script(
@@ -1147,7 +1181,7 @@ pub(crate) fn fetch_inline_module_script(
 }
 
 /// <https://html.spec.whatwg.org/multipage/#fetch-the-descendants-of-and-link-a-module-script>
-fn fetch_the_descendants_and_link_module_script(
+pub(crate) fn fetch_the_descendants_and_link_module_script(
     cx: &mut JSContext,
     global: &GlobalScope,
     module_script: Rc<ModuleTree>,
@@ -1187,7 +1221,14 @@ fn fetch_the_descendants_and_link_module_script(
     global.add_pending_module_load(&state);
 
     // Step 5. Let loadingPromise be record.LoadRequestedModules(state).
+    #[cfg(feature = "spidermonkey")]
     load_requested_modules(cx, record.handle(), state);
+    // On Boa the walk asks each module script for its record.
+    #[cfg(not(feature = "spidermonkey"))]
+    {
+        drop(record);
+        crate::boa::scripting::modules::load_requested_modules(cx, state);
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/#fetch-a-single-module-script>
