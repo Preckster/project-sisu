@@ -62,12 +62,12 @@ use script_bindings::reflector::DomObject;
 use script_traits::{InitialScriptState, NewPipelineInfo, ScriptThreadMessage, WebViewState};
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::{
-    BrowsingContextId, MessagePortId, PainterId, PipelineId, PipelineNamespace,
+    BrowsingContextId, MessagePortId, OffscreenCanvasId, PainterId, PipelineId, PipelineNamespace,
     PipelineNamespaceId, PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{
     BlobImpl, LoadData, MessagePortImpl, ScriptToConstellationMessage, StructuredSerializedData,
-    TargetSnapshotParams,
+    TargetSnapshotParams, TransferableOffscreenCanvas,
 };
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
@@ -345,8 +345,8 @@ impl RealWindow<'_> {
     }
 
     /// Whether `structuredclone::read` reads a message of `true` into this window when the message also has the
-    /// table `side_object`: `"ports"` or `"blobs"` with one entry, `"empty"` for those two with none, or no
-    /// table. Boa's bytes cannot refer to what such a table holds.
+    /// table `side_object`: `"ports"`, `"offscreen_canvases"` or `"blobs"` with one entry, `"empty"` for ports and
+    /// blobs with none, or no table. A transferred object that the bytes do not name is refused.
     ///
     /// # Panics
     /// If the message is not written, is read as another value, or fails with another error than `DataCloneError`.
@@ -364,6 +364,14 @@ impl RealWindow<'_> {
             Some("blobs") => {
                 let blob = BlobImpl::new_from_bytes(Default::default(), String::new());
                 data.blobs = Some([(blob.blob_id(), blob)].into_iter().collect());
+            },
+            Some("offscreen_canvases") => {
+                let canvas = TransferableOffscreenCanvas {
+                    width: 1,
+                    height: 1,
+                };
+                data.offscreen_canvases =
+                    Some([(OffscreenCanvasId::new(), canvas)].into_iter().collect());
             },
             Some("empty") => {
                 data.ports = Some(Default::default());

@@ -1402,10 +1402,10 @@ jobs:
       # The pages of docs/design/boa-swap/pictures/, as the Linux part renders them: the build-check
       # page with its script, a page of classic scripts, and a page with slots. Each is loaded in
       # one process and in a content process (`--multiprocess --sandbox`: on Windows that is the
-      # pieces of the lockdown, which write no line to the log, so `ban`, the Linux check of the
-      # ban on new machine code, is not run here). check-page.sh says what each run must show; a
-      # picture of a page with a script must be the one of the page that shows the expected text
-      # without one.
+      # pieces of the lockdown, with the ban on new machine code). check-page.sh says what each run
+      # must show; `ban` also wants the line that a content process writes when Windows has refused
+      # it new machine code (issue #1870). A picture of a page with a script must be the one of the
+      # page that shows the expected text without one.
       - name: The build-check pages on the Boa build (check-page.sh)
         if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
         shell: bash
@@ -1419,7 +1419,7 @@ jobs:
           started=$SECONDS
           bash "$check" plain "$program" "$pictures/expected.png" build-check-expected.html
           bash "$check" plain "$program" "$pictures/scripts-expected.png" build-check-scripts-expected.html
-          for mode in plain processes; do
+          for mode in plain ban; do
             bash "$check" "$mode" "$program" "$pictures/boa-$mode.png"
             bash "$check" same "$pictures/expected.png" "$pictures/boa-$mode.png"
             bash "$check" "$mode" "$program" "$pictures/scripts-$mode.png" build-check-scripts.html
@@ -1430,7 +1430,7 @@ jobs:
 
       # The browser window on Boa (issue #1829), as on Linux, and a build of it that a person can try:
       # it holds the licence page of its own build (etc/ci/licence_pages.py boa), which is written over
-      # the checked-in one before the program is built. The page tests are not run on Boa. servoshell.exe
+      # the checked-in one before the program is built. servoshell.exe
       # is there from the step above, which `mach build` looks for after any build.
       - name: Build the browser window on Boa, with its licence page (.\mach build -p preck-shell)
         id: build-boa-shell
@@ -1619,6 +1619,27 @@ jobs:
         run: |
           cargo test --locked -p preck-shell --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
+
+      # Issue #1870: the page tests of the window on Boa (the part "servoshell on Boa", after its
+      # build of the window), with the pages in content processes under the lockdown, and so under
+      # the ban on new machine code (`ProhibitDynamicCode`). Each content process tries to make new
+      # machine code when it has locked itself down, does not start unless Windows refuses it, and
+      # writes the line that the step asks for, so that a run without the ban cannot pass. A test
+      # that does not run on Boa yet says why where it is marked as ignored.
+      - name: The page tests of preck-shell on Boa under the ban on new machine code (cargo test)
+        if: ${{ !cancelled() && steps.build-boa-shell.conclusion == 'success' && github.job == 'boa' }}
+        env:
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+          PRECK_SHELL_TEST_SANDBOX: '1'
+        timeout-minutes: 40
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'preck-shell-boa-page-tests.log'
+          & {
+            cargo test --locked -p preck-shell --no-default-features --features window,boa --test '*' --no-fail-fast
+          } 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'the page tests of preck-shell failed on Boa' }
+          $said = '^\[content (\d+)\] preck-lockdown: content process \1: new machine code is banned'
+          if (-not (Select-String -Path $log -Pattern $said -Quiet)) { throw 'no content process said that new machine code is banned' }
 
       # Issue #934: every page test of the window with the pages in content processes
       # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
