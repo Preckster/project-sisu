@@ -120,6 +120,36 @@ pub fn broker_refusals_in(log: &str) -> Vec<String> {
         .collect()
 }
 
+/// What `RUST_LOG` is in the runs of the smoke test's pages: warnings, and who closes a web view
+/// (#1882). Without it servoshell logs errors only, and a page that fails says nothing about a
+/// content process that ended.
+pub const PAGE_LOG: &str = "warn,preck::window=info";
+
+/// How many lines of [`trouble_in`] a report has at most: the last ones.
+const TROUBLE_LINES: usize = 60;
+
+/// The lines of a servoshell log that can say why a page was lost: warnings and errors, who closed
+/// a web view, panics and signals, of the engine and of its content processes.
+pub fn trouble_in(log: &str) -> Vec<String> {
+    let mut lines: Vec<String> = log
+        .lines()
+        .filter(|line| {
+            [
+                " WARN ",
+                " ERROR ",
+                " preck::window]",
+                "panicked at",
+                "Caught signal",
+            ]
+            .iter()
+            .any(|sign| line.contains(sign))
+        })
+        .map(str::to_owned)
+        .collect();
+    lines.drain(..lines.len().saturating_sub(TROUBLE_LINES));
+    lines
+}
+
 /// The variable that makes the engine say where its WebDriver server listens, and how the line
 /// that says it starts (`components/webdriver_server`).
 const ANNOUNCE_WEBDRIVER_VARIABLE: &str = "PRECK_WEBDRIVER_ANNOUNCE";
@@ -390,6 +420,11 @@ impl Shell {
             .copied()
             .filter(|pid| !written.contains(pid))
             .collect()
+    }
+
+    /// The lines of the log so far that can say why a page was lost; see [`trouble_in`].
+    pub fn trouble(&self) -> Vec<String> {
+        trouble_in(&fs::read_to_string(&self.log_path).unwrap_or_default())
     }
 
     /// What servoshell has written to its output so far (the last 4000 characters).
@@ -1200,6 +1235,30 @@ fn check_program(path: PathBuf) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lines_that_can_say_why_a_page_was_lost() {
+        let kept = [
+            "[2026-01-01T00:00:00Z WARN  servo_constellation::constellation] lost",
+            "[2026-01-01T00:00:00Z ERROR webdriver_server] broken",
+            "[2026-01-01T00:00:00Z INFO  preck::window] (1,1): the page closes itself",
+            "[content 42] thread 'Script' panicked at lib.rs:1:1:",
+            "Caught signal 11",
+        ];
+        let others = "preck-broker: content process 1: released page Pipeline(1,1)\n\
+                      [2026-01-01T00:00:00Z INFO  servo_constellation] WARN\n";
+        assert_eq!(
+            trouble_in(&format!("{others}{}\n{others}", kept.join("\n"))),
+            kept
+        );
+
+        let many: String = (0..TROUBLE_LINES + 5)
+            .map(|number| format!("x WARN {number}\n"))
+            .collect();
+        let lines = trouble_in(&many);
+        assert_eq!(lines.len(), TROUBLE_LINES);
+        assert_eq!(lines[0], "x WARN 5");
+    }
 
     #[test]
     fn the_port_is_read_from_a_whole_line_of_the_engine() {
