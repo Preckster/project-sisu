@@ -206,23 +206,29 @@ pub fn set_module_hooks(cx: &mut JSContext, hooks: ModuleHooks) {
 /// An `import()` that waits for the host. A holder that is on the collector's heap traces it. One that is dropped
 /// leaves its promise pending.
 #[derive(Finalize, Trace)]
-pub struct DynamicImport(boa_engine::module::DynamicImport);
+pub struct DynamicImport(
+    /// `None` once it has ended. An `Option`, because a type that traces has a `Drop` of its own: nothing can be
+    /// moved out of it.
+    Option<boa_engine::module::DynamicImport>,
+);
 
 impl DynamicImport {
     /// Links and evaluates `module`, whose graph the host has loaded, and fulfils the promise with its namespace;
     /// what linking or evaluating throws rejects it.
-    pub fn finish(self, cx: &mut JSContext, module: &CompiledModule) {
-        // An error here is the engine's own, and there is nobody to give it to.
-        let _ = self.0.finish(Ok(module.0.clone()), &mut cx.state().ctx);
+    pub fn finish(mut self, cx: &mut JSContext, module: &CompiledModule) {
+        if let Some(import) = self.0.take() {
+            // An error here is the engine's own, and there is nobody to give it to.
+            let _ = import.finish(Ok(module.0.clone()), &mut cx.state().ctx);
+        }
     }
 
     /// Rejects the promise with `reason`.
-    pub fn reject(self, cx: &mut JSContext, reason: HandleValue) {
+    pub fn reject(mut self, cx: &mut JSContext, reason: HandleValue) {
         // SAFETY: the handle holds a live value.
         let value = unsafe { super::value::from_jsval(reason.get()) };
-        let _ = self
-            .0
-            .finish(Err(JsError::from_opaque(value)), &mut cx.state().ctx);
+        if let Some(import) = self.0.take() {
+            let _ = import.finish(Err(JsError::from_opaque(value)), &mut cx.state().ctx);
+        }
     }
 }
 
@@ -244,7 +250,7 @@ pub(super) fn offer_import(
     // The host's function leaves no exception pending: it rejects the promise.
     let _ = in_native_function(context, |cx| {
         if let Some(import) = import.take() {
-            (hooks.import)(cx, data, request, DynamicImport(import));
+            (hooks.import)(cx, data, request, DynamicImport(Some(import)));
         }
     });
     import
