@@ -95,7 +95,7 @@ impl App {
         match button {
             WindowButton::Minimise => self.window_task(|id| window::minimize(id, true)),
             WindowButton::Maximise => self.window_task(window::toggle_maximize),
-            WindowButton::Close => self.window_task(window::close),
+            WindowButton::Close => self.request_close(),
         }
     }
 

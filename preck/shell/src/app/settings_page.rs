@@ -41,6 +41,8 @@ impl App {
                 .retain(|notice| notice != strings::settings::PROFILE_NONE);
             facts.notices.insert(0, said);
         }
+        // Settings say of themselves that they are the same in every window (rule EL8).
+        facts.private = self.kind.is_private();
         facts
     }
 

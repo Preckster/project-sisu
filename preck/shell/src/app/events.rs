@@ -26,6 +26,9 @@ pub(super) fn subscription(windows: &Windows) -> Subscription<Routed> {
             window_message(event).map(|message| Routed::One(window, message))
         }),
         window::close_events().map(Routed::Closed),
+        // Heard only for a window that does not close by itself (`exit_on_close_request`), as
+        // a private one must not: it may have to ask first (rule PV5).
+        window::close_requests().map(|window| Routed::One(window, Message::CloseRequested)),
     ];
     subscriptions.push(listen!(shortcut_of));
     subscriptions.push(listen!(chord_of));

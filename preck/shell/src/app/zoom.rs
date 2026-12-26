@@ -64,6 +64,11 @@ impl ZoomState {
         }
     }
 
+    /// Says what kind of window the zoom is in.
+    pub(super) fn set_window(&mut self, window: WindowKind) {
+        self.memory.set_window(window);
+    }
+
     /// Ctrl was pressed or let go.
     pub(super) fn hold_ctrl(&mut self, held: bool) {
         self.ctrl = held;

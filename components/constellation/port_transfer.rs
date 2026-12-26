@@ -10,11 +10,45 @@
 use log::warn;
 #[cfg(feature = "multiprocess")]
 use preck_broker::ProcessRecord;
-#[cfg(feature = "multiprocess")]
-use servo_base::id::MessagePortId;
-use servo_base::id::MessagePortRouterId;
+use servo_base::id::{MessagePortId, MessagePortRouterId, ScriptEventLoopId};
 
-use crate::port_backlog::PortBacklog;
+use crate::port_backlog::{PortBacklog, PortSender};
+
+#[derive(Debug)]
+/// Info related to a message-port tracked by the constellation.
+pub(crate) struct MessagePortInfo {
+    /// The current state of the messageport.
+    pub(crate) state: TransferState,
+
+    /// The id of the entangled port, if any.
+    pub(crate) entangled_with: Option<MessagePortId>,
+
+    /// The event loop that last sent the port off: a port that is never finished ends with it.
+    pub(crate) sent_off_by: Option<ScriptEventLoopId>,
+
+    /// While messages are kept for the port: the process that keeps it on its way, which they
+    /// are counted against. Held from the sending, since the event loop goes with its last
+    /// page and the port may stay on its way for longer.
+    pub(crate) keeper: Option<PortSender>,
+}
+
+impl MessagePortInfo {
+    /// A message of `sent_off_by`, whose process is `keeper`, carries the port. If messages are
+    /// kept for it from now on, notes both and says so. A port that already waits is left as its
+    /// sending noted it.
+    pub(crate) fn carried(
+        &mut self,
+        sent_off_by: Option<ScriptEventLoopId>,
+        keeper: &Option<PortSender>,
+    ) -> bool {
+        let starts_to_wait = self.state.carried();
+        if starts_to_wait {
+            self.sent_off_by = sent_off_by;
+            self.keeper = keeper.clone();
+        }
+        starts_to_wait
+    }
+}
 
 #[derive(Debug)]
 /// The state used by MessagePortInfo to represent the various states the port can be in.
@@ -105,6 +139,22 @@ impl TransferState {
         None
     }
 
+    /// A message carries the port: whoever sends it has given the port up, whether or not it
+    /// has said so ([`Self::shipped`]) and whatever it has asked since. An honest page has said
+    /// so, and then only a request of its own to take the port can be left to undo. Whether the
+    /// port starts to wait with this.
+    pub(crate) fn carried(&mut self) -> bool {
+        let starts_to_wait = matches!(
+            self,
+            TransferState::Managed(_) | TransferState::CompletionInProgress(_)
+        );
+        self.shipped();
+        if let TransferState::CompletionRequested(_, sent_to, buffer) = self {
+            *self = TransferState::CompletionFailed(*sent_to, std::mem::take(buffer));
+        }
+        starts_to_wait
+    }
+
     /// The port has been sent off.
     pub(crate) fn shipped(&mut self) {
         match self {
@@ -130,6 +180,9 @@ impl TransferState {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "multiprocess")]
+    use std::sync::Arc;
+
     use servo_base::id::{PipelineNamespace, PipelineNamespaceId};
 
     use super::*;
@@ -201,6 +254,71 @@ mod tests {
             TransferState::CompletionRequested(asker, sent_to, _)
                 if asker == first && sent_to == first
         ));
+    }
+
+    #[test]
+    fn a_port_that_is_carried_is_not_taken_by_who_carries_it() {
+        PipelineNamespace::install(PipelineNamespaceId(4));
+        let (first, second) = (MessagePortRouterId::new(), MessagePortRouterId::new());
+
+        // Carried without a word, or taken again after the word: it is on its way.
+        let mut state = TransferState::Managed(first);
+        state.carried();
+        assert!(matches!(state, TransferState::TransferInProgress(_)));
+        let mut state = TransferState::CompletionInProgress(first);
+        state.carried();
+        assert!(matches!(state, TransferState::CompletionFailed(sent_to, _) if sent_to == first));
+
+        // A request that waits for another's answer is given up.
+        let mut state = TransferState::CompletionRequested(second, first, PortBacklog::default());
+        state.carried();
+        assert!(matches!(state, TransferState::CompletionFailed(sent_to, _) if sent_to == first));
+
+        // A port that was sent off as it should be stays as it is.
+        for mut state in [
+            TransferState::TransferInProgress(PortBacklog::default()),
+            TransferState::CompletionFailed(first, PortBacklog::default()),
+        ] {
+            let before = format!("{state:?}");
+            state.carried();
+            assert_eq!(format!("{state:?}"), before);
+        }
+    }
+
+    #[cfg(feature = "multiprocess")]
+    #[test]
+    fn a_port_that_starts_to_wait_when_it_is_carried_counts_against_who_carries_it() {
+        PipelineNamespace::install(PipelineNamespaceId(5));
+        let router = MessagePortRouterId::new();
+        let (first, second) = (ScriptEventLoopId::new(), ScriptEventLoopId::new());
+        let process = |name: &str| ProcessRecord::new(name);
+        let (before, carrier) = (process("sent it before"), process("carries it"));
+        let is_of = |keeper: &Option<PortSender>, record: &Arc<ProcessRecord>| matches!(keeper, Some(PortSender::Process(kept)) if Arc::ptr_eq(kept, record));
+        let info = |state| MessagePortInfo {
+            state,
+            entangled_with: None,
+            sent_off_by: None,
+            keeper: None,
+        };
+        let keeper = Some(PortSender::Process(carrier.clone()));
+
+        for state in [
+            TransferState::Managed(router),
+            TransferState::CompletionInProgress(router),
+        ] {
+            let mut info = info(state);
+            assert!(info.carried(Some(first), &keeper), "{info:?}");
+            assert_eq!(info.sent_off_by, Some(first));
+            assert!(is_of(&info.keeper, &carrier));
+        }
+
+        // It waits already: it stays with who sent it off.
+        let mut info = info(TransferState::TransferInProgress(PortBacklog::default()));
+        info.sent_off_by = Some(second);
+        info.keeper = Some(PortSender::Process(before.clone()));
+        assert!(!info.carried(Some(first), &keeper));
+        assert_eq!(info.sent_off_by, Some(second));
+        assert!(is_of(&info.keeper, &before));
     }
 
     #[cfg(feature = "multiprocess")]
