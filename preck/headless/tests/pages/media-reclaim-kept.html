@@ -56,11 +56,12 @@
     place(document.createElement("span"));
     scrollTo(0, 1e6);
     var held = await fill(source, VIDEOS);
-    drop(held.splice(0, 1));
+    // Every player is in use: a seek to where the element is needs none, and is answered.
     step = "sought to the end again";
     ended.scrollIntoView();
     await seek(ended.duration);
     expect("its picture after the seek", picture(ended), "blue");
+    drop(held.splice(0, 1));
 
     // The test server gives this file whole only, so the new player starts at the beginning.
     step = "played again from its end";
