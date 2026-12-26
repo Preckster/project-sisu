@@ -27,7 +27,7 @@ use js::conversions::ToJSValConvertible;
 use js::jsapi::JSContext as RawJSContext;
 use js::jsapi::{Heap, Value};
 use js::realm::CurrentRealm;
-use js::rust::{HandleValue, MutableHandleValue, ParentRuntime};
+use js::rust::{HandleValue, MutableHandleValue};
 use mime::Mime;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
@@ -112,7 +112,7 @@ use crate::fetch::network_listener::{
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, UserMicrotask, job_queue_microtask_checkpoint};
-use crate::runtime::script_runtime::{IntroductionType, Runtime, get_reports};
+use crate::runtime::script_runtime::{IntroductionType, ParentOfWorker, Runtime, get_reports};
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
 use crate::scripting::script_module::{ModuleRequest, ModuleStatus};
@@ -321,6 +321,22 @@ impl FetchResponseListener for ScriptFetchContext {
 impl ResourceTimingListener for ScriptFetchContext {
     fn resource_timing_information(&self) -> (InitiatorType, ServoUrl) {
         (InitiatorType::Other, self.url.clone())
+    }
+}
+
+/// Tears the worker's global down and drops its runtime when the thread is done with it, also
+/// while it unwinds from a panic: nothing else drops the runtime, and the end of the process
+/// waits for it (issue #1883).
+pub(crate) struct ClearJsRuntimeOnDrop<'a>(pub(crate) &'a WorkerGlobalScope);
+
+impl Drop for ClearJsRuntimeOnDrop<'_> {
+    fn drop(&mut self) {
+        // Drop worker rAF state before destroying the JS runtime.
+        if let Some(dedicated) = self.0.downcast::<DedicatedWorkerGlobalScope>() {
+            dedicated.clear_animation_frame_callbacks_and_unregister();
+        }
+        self.0.upcast::<GlobalScope>().tear_down();
+        self.0.clear_js_runtime();
     }
 }
 
@@ -595,7 +611,7 @@ impl WorkerGlobalScope {
     }
 
     /// Clear various items when the worker event-loop shuts-down.
-    pub(crate) fn clear_js_runtime(&self) {
+    fn clear_js_runtime(&self) {
         self.shared_worker_control.borrow_mut().take();
         self.upcast::<GlobalScope>()
             .remove_web_messaging_and_dedicated_workers_infra();
@@ -642,7 +658,7 @@ impl WorkerGlobalScope {
         true
     }
 
-    pub(crate) fn runtime_handle(&self) -> ParentRuntime {
+    pub(crate) fn runtime_handle(&self) -> ParentOfWorker {
         self.runtime
             .borrow()
             .as_ref()
