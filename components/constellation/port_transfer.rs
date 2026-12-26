@@ -291,7 +291,7 @@ mod tests {
         PipelineNamespace::install(PipelineNamespaceId(5));
         let router = MessagePortRouterId::new();
         let (first, second) = (ScriptEventLoopId::new(), ScriptEventLoopId::new());
-        let process = |name| Arc::new(ProcessRecord::new(name));
+        let process = |name: &str| ProcessRecord::new(name);
         let (before, carrier) = (process("sent it before"), process("carries it"));
         let is_of = |keeper: &Option<PortSender>, record: &Arc<ProcessRecord>| matches!(keeper, Some(PortSender::Process(kept)) if Arc::ptr_eq(kept, record));
         let info = |state| MessagePortInfo {

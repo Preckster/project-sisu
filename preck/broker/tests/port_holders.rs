@@ -284,9 +284,11 @@ fn carriers(port: MessagePortId) -> impl Iterator<Item = M> {
 }
 
 /// A port that the process made and no message of [`messages`] names beside the one in question.
+/// Its number is not that of [`numbers_of`]'s port: routers and ports are counted together.
 fn made() -> MessagePortId {
     std::thread::spawn(|| {
         PipelineNamespace::install(PipelineNamespaceId(OWN));
+        let _ = MessagePortId::new();
         let _ = MessagePortId::new();
         MessagePortId::new()
     })
@@ -374,8 +376,24 @@ fn check_65_a_port_is_not_given_back_in_two_messages() {
         given_back_in_two(carrying(another), Default::default()),
         true,
     );
+    // Two messages with a port each, which share nothing.
+    let (_, second) = numbers_of(ANOTHERS + 1);
+    let plain = |port: MessagePortId| StructuredSerializedData {
+        ports: Some([(port, MessagePortImpl::new(port))].into_iter().collect()),
+        ..Default::default()
+    };
+    let record = process();
     record.hand_port(another);
-    let twice = given_back_in_two(carrying(another), streaming(another, true));
+    record.hand_port(second);
+    sends(
+        &record,
+        given_back_in_two(plain(another), plain(second)),
+        true,
+    );
+    // The same port in both, and nothing else that could be why it is refused.
+    let record = process();
+    record.hand_port(another);
+    let twice = given_back_in_two(plain(another), plain(another));
     sends(&record, twice, false);
     assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
     // Refused, it gave nothing up.
