@@ -86,6 +86,7 @@ pub fn admit_with(
     let storage_threads = admit_storage_threads(&record, storage_threads);
 
     let checked = Arc::clone(&record);
+    let kept_waiting = Arc::clone(&record);
     let script_to_embedder_sender = ScriptToEmbedderChan::new_checked(
         embedder_chan,
         waker,
@@ -97,6 +98,7 @@ pub fn admit_with(
             }
             embedder::rule(&checked, message)
         },
+        move |waited| kept_waiting.note_window_wait(waited),
     )
     .unwrap_or_else(|error| {
         record.fail_start(format!("no way to the embedder could be made: {error}"));
@@ -437,6 +439,9 @@ where
 /// The process's own sender in place of `target`, a sender of the first process that has no rules
 /// of its own here: what the process writes is passed on as it is, by a route in the process's
 /// group (see [`admit_callback`]). Only when the engine runs in several processes.
+///
+/// Only for a `target` whose reader never waits: the send runs on the router's thread, which all
+/// processes share (#719).
 pub fn admit_relay<T>(record: &Arc<ProcessRecord>, target: GenericSender<T>) -> GenericSender<T>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,

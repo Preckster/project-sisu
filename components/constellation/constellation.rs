@@ -113,6 +113,8 @@ use devtools_traits::{
     ScriptToDevtoolsControlMsg,
 };
 #[cfg(feature = "multiprocess")]
+use embedder_traits::queue_for_processes;
+#[cfg(feature = "multiprocess")]
 use embedder_traits::resources::ResourceBytes;
 use embedder_traits::resources::{self, Resource};
 use embedder_traits::user_contents::{UserContentManagerId, UserContents};
@@ -123,7 +125,7 @@ use embedder_traits::{
     MediaSessionActionType, MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction,
     MouseButtonEvent, NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme,
     ViewportDetails, WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverCookieCommand,
-    WebDriverLoadStatusMessage, WebDriverScriptCommand, files_of_send_keys,
+    WebDriverLoadStatusMessage, WebDriverScriptCommand, files_of_send_keys, route_for_processes,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -866,19 +868,20 @@ where
                 servo_base::threadboost::boost_thread(ThreadPriority::Elevated, BoostAffinity::Boost);
                 let (script_ipc_sender, script_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
-                let script_receiver = script_ipc_receiver.route_preserving_errors();
+                let script_receiver = route_for_processes(script_ipc_receiver, opts::get().multiprocess);
 
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
                 #[cfg(feature = "multiprocess")]
-                let (process_namespace_sender, process_namespace_receiver) = unbounded();
+                let (process_namespace_sender, process_namespace_receiver) =
+                    queue_for_processes();
 
                 #[cfg(feature = "multiprocess")]
                 let (media_ipc_sender, media_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 #[cfg(feature = "multiprocess")]
-                let media_receiver = media_ipc_receiver.route_preserving_errors();
+                let media_receiver = route_for_processes(media_ipc_receiver, opts::get().multiprocess);
 
                 #[cfg(feature = "multiprocess")]
                 let (redirect_sender, redirect_receiver) = unbounded();
@@ -886,7 +889,7 @@ where
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let background_hang_monitor_receiver =
-                    background_hang_monitor_ipc_receiver.route_preserving_errors();
+                    route_for_processes(background_hang_monitor_ipc_receiver, opts::get().multiprocess);
 
                 let (sw_manager_sender, sw_manager_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
@@ -4181,9 +4184,9 @@ where
                 };
                 // What a manager that is a process writes for painting is read in its own group of
                 // the router (#1450); no rules are applied to it (F21). Its requests for
-                // namespaces pass a gate with the rate of check 31, and what it is given is noted
-                // on its record, for its service workers' numbers (check 64). Its channel to the
-                // constellation is the gate above.
+                // namespaces pass a gate with a thread of its own, with the rate of check 31, and
+                // what it is given is noted on its record, for its service workers' numbers
+                // (check 64). Its channel to the constellation is the gate above.
                 #[cfg(feature = "multiprocess")]
                 let sw_senders = match &manager_record {
                     Some(record) if opts::get().multiprocess => SWManagerSenders {
