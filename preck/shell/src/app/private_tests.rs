@@ -13,6 +13,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command as Process;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -254,6 +255,9 @@ async function read() {
 }
 "#;
 
+/// Set when the server is to answer the requests for `/held`.
+static RELEASED: AtomicBool = AtomicBool::new(false);
+
 fn page(path: &str) -> String {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let body = if path.ends_with("/sign-in") {
@@ -334,6 +338,18 @@ fn answer(mut stream: TcpStream, asked: &Asked) {
         let _ = stream.write_all(&[7; 1000]);
         let _ = stream.flush();
         std::thread::sleep(Duration::from_secs(300));
+        return;
+    }
+    if path.ends_with("/held") {
+        // Held until the test says so, and then sent on to what the list stops.
+        while !RELEASED.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: tracker.js?late\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
         return;
     }
     if path.ends_with("/auth") && !signed_in {
@@ -603,6 +619,23 @@ fn one_run() {
         requests.iter().all(|(cookie, _)| cookie == "c=private"),
         "{requests:?}"
     );
+
+    // A request that arrives after its private tab is closed is judged with what private windows
+    // chose: blocking is off for the site there, and on in ordinary windows.
+    open(&mut app, WindowKind::Private, &private("leave"), "sent");
+    wait_for(&mut app, "the request to hold", |_| {
+        !times(&asked, "/held").is_empty()
+    });
+    let leaving = app
+        .tabs
+        .iter()
+        .position(|tab| tab.page.title.as_deref() == Some("sent"))
+        .expect("the tab");
+    let _ = app.close_tab(leaving);
+    RELEASED.store(true, Ordering::SeqCst);
+    wait_for(&mut app, "the late request", |_| {
+        !times(&asked, "/tracker.js?late").is_empty()
+    });
 
     // Sign-ins to a site: what one kind signed in with is not the other's, both ways. A page
     // that names nobody is refused.
