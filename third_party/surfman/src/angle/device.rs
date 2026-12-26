@@ -391,36 +391,39 @@ impl Device {
             (egl_context, *next_context_id_lock)
         };
 
-        let mut context = Context {
+        EGL_FUNCTIONS.with(|egl| unsafe {
+            let error = if test_failures::fails(DriverCall::MakeNewContextCurrent) {
+                WindowingApiError::Failed
+            } else if egl.MakeCurrent(
+                self.egl_display,
+                egl::NO_SURFACE,
+                egl::NO_SURFACE,
+                egl_context,
+            ) == egl::FALSE
+            {
+                egl.GetError().to_windowing_api_error()
+            } else {
+                return Ok(());
+            };
+            // The caller never gets the context, so it is destroyed here.
+            egl.MakeCurrent(
+                self.egl_display,
+                egl::NO_SURFACE,
+                egl::NO_SURFACE,
+                egl::NO_CONTEXT,
+            );
+            egl.DestroyContext(self.egl_display, egl_context);
+            Err(Error::MakeCurrentFailed(error))
+        })?;
+
+        // Loading the functions asks for `GL_VERSION`, so the context has to be current.
+        let context = Context {
             egl_context,
             id,
             framebuffer: Framebuffer::None,
             context_is_owned: true,
             gl: unsafe { Gl::from_loader_function(context::get_proc_address) },
         };
-
-        let made = EGL_FUNCTIONS.with(|egl| unsafe {
-            if test_failures::fails(DriverCall::MakeNewContextCurrent) {
-                return Err(Error::MakeCurrentFailed(WindowingApiError::Failed));
-            }
-            let result = egl.MakeCurrent(
-                self.egl_display,
-                egl::NO_SURFACE,
-                egl::NO_SURFACE,
-                context.egl_context,
-            );
-            if result == egl::FALSE {
-                return Err(Error::MakeCurrentFailed(
-                    egl.GetError().to_windowing_api_error(),
-                ));
-            }
-            Ok(())
-        });
-        if let Err(error) = made {
-            // The caller never gets the context, and its drop would panic.
-            self.destroy_context(&mut context)?;
-            return Err(error);
-        }
         Ok(context)
     }
 
