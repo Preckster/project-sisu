@@ -72,7 +72,7 @@ use crate::dom::worker::TrustedWorkerAddress;
 #[cfg(not(feature = "spidermonkey"))]
 use crate::dom::workerglobalscope::add_interrupt_callback;
 use crate::dom::workerglobalscope::{
-    WorkerDebuggerGlobalScope, WorkerDevtoolsControlMsg, WorkerGlobalScope,
+    ClearJsRuntimeOnDrop, WorkerDebuggerGlobalScope, WorkerDevtoolsControlMsg, WorkerGlobalScope,
 };
 use crate::fetch::fetch::{CspViolationsProcessor, load_whole_resource};
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
@@ -478,6 +478,7 @@ impl ServiceWorkerGlobalScope {
                 );
 
                 let worker_global_scope = service_worker_global_scope.upcast::<WorkerGlobalScope>();
+                let _clear_js_runtime = ClearJsRuntimeOnDrop(worker_global_scope);
                 let global_scope = service_worker_global_scope.upcast::<GlobalScope>();
 
                 #[cfg(feature = "devtools")]
@@ -519,7 +520,6 @@ impl ServiceWorkerGlobalScope {
                 ) {
                     Err(_) => {
                         error!("error loading script {}", serialized_worker_url);
-                        worker_global_scope.clear_js_runtime();
                         return;
                     },
                     Ok((metadata, bytes, _)) => (metadata.final_url, bytes),
@@ -571,9 +571,6 @@ impl ServiceWorkerGlobalScope {
                     script_event_loop_sender,
                     CommonScriptMsg::CollectReports,
                 );
-
-                global_scope.tear_down();
-                worker_global_scope.clear_js_runtime();
             })
             .expect("Thread spawning failed")
     }

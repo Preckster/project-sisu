@@ -47,6 +47,8 @@ use js::jobs::StringsToCompile;
 use js::jsapi::JSObject;
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::realm::CurrentRealm;
+/// Boa's runtimes are never left behind, so a worker's needs no more than the engine.
+pub(crate) use js::rust::ParentRuntime as ParentOfWorker;
 use js::rust::{ParentRuntime, Runtime as RustRuntime, ThreadSafeJSContext, heap, limits};
 use malloc_size_of::MallocSizeOfOps;
 use malloc_size_of_derive::MallocSizeOf;

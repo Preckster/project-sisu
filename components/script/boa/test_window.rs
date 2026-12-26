@@ -544,6 +544,8 @@ impl RealWindow<'_> {
             None,
             |_, _| {},
         );
+        // The graph is linked in a microtask.
+        global.perform_a_microtask_checkpoint(self.cx);
         global.run_a_module_script(self.cx, module, false);
     }
 

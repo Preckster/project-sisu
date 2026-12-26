@@ -1086,9 +1086,9 @@ fn an_import_of_a_page_rejects() {
     });
 }
 
-/// A module script does not run, and its error is reported to the window (issue #631).
+/// An inline module script runs as a module, and what it throws after a top-level `await` is reported (issue #1820).
 #[test]
-fn a_module_script_is_reported() {
+fn an_inline_module_script_runs() {
     in_a_window(|page| {
         page.check(
             "
@@ -1097,11 +1097,40 @@ fn a_module_script_is_reported() {
             return true;
             ",
         );
-        page.run_module_script("globalThis.ran = true;");
+        page.run_module_script(
+            "var local = 1; globalThis.ran = this === undefined && local === 1;",
+        );
+        page.check("return ran && !('local' in globalThis) && seen.length === 0;");
+        page.run_module_script("await null; globalThis.waited = true; throw 'late';");
+        page.check("return waited && seen.join() === 'late';");
+    });
+}
+
+/// A module script that is not parsed, asks for what cannot be resolved, is of a type that nobody knows or throws
+/// is reported to the window, and nothing of a module whose graph fails runs (issue #1820).
+#[test]
+fn the_errors_of_a_module_script_reach_the_window() {
+    in_a_window(|page| {
         page.check(
             "
-            return seen.length === 1 && seen[0] instanceof DOMException && seen[0].name === 'NotSupportedError' &&
-                seen[0].message.endsWith('(milestone 6c)') && !('ran' in globalThis);
+            globalThis.seen = [];
+            addEventListener('error', event => seen.push(event.error));
+            return true;
+            ",
+        );
+        for code in [
+            "var = 1;",
+            "globalThis.ran = true; import 'bare';",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { type: 'nothing' };",
+            "globalThis.ran = true; import 'https://example.org/a.js' with { kind: 'json' };",
+            "throw new RangeError('thrown');",
+        ] {
+            page.run_module_script(code);
+        }
+        page.check(
+            "
+            return seen.map(error => error.constructor.name).join() ===
+                'SyntaxError,TypeError,TypeError,SyntaxError,RangeError' && !('ran' in globalThis);
             ",
         );
     });

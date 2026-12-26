@@ -388,8 +388,10 @@ pub struct Preferences {
     pub js_mem_gc_zeal_level: u64,
     pub js_mem_max: i64,
     pub js_native_regex_enabled: bool,
-    /// How many script threads of a process that end by a panic leave their `JSContext` and all
-    /// that is in it, instead of destroying it (SpiderMonkey only). Later ones destroy it.
+    /// How many runtimes of a process are left, with their `JSContext` and all that is in it,
+    /// when a thread ends by a panic, instead of destroyed (SpiderMonkey only). Later ones are
+    /// destroyed. A dedicated worker that panics takes a place for itself and one for each
+    /// runtime above it (its page's, and the workers' between) that is not left already.
     pub js_panicked_runtimes_left_max: u64,
     pub js_offthread_compilation_enabled: bool,
     pub js_timers_minimum_duration: u64,

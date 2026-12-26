@@ -649,6 +649,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-windows failed' }
           if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-windows did not finish' }
 
+      # Nothing of a private session is in a file or in the output (PV7, issue #1874). Without
+      # `strace`: the files of the run and those of the account that changed, and the output.
+      - name: A private window leaves nothing behind (preck-shell --check-private)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
+        timeout-minutes: 15
+        run: |
+          foreach ($processes in @(), @('--multiprocess')) {
+            python etc\ci\check_private_session.py target\debug\preck-shell.exe @processes
+            if ($LASTEXITCODE -ne 0) { throw "check_private_session.py $processes failed" }
+          }
+
       # The mark, title and pictures of a private window (issue #608).
       - name: A private window is marked (preck-shell --check-private-look)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
@@ -1479,6 +1490,10 @@ jobs:
             Test-Shell @processes --check-tabs --profile $profile
             Test-Shell @processes --check-tabs-again --profile $profile
             Test-Shell @processes --check-downloads --profile "$profile-downloads" --downloads-folder "$profile-files"
+            # A private window (issue #1874): nothing of it is left, and it has its mark.
+            python etc\ci\check_private_session.py target\debug\preck-shell.exe @processes
+            if ($LASTEXITCODE -ne 0) { throw "check_private_session.py $processes failed" }
+            Test-Shell @processes --check-private-look --size 600x700 --screenshot "$profile-private.png"
           }
           Test-Shell --multiprocess --sandbox --check
 
