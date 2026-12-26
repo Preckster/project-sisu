@@ -306,9 +306,11 @@ pub mod limits {
     /// quota of native stack: a plain function gets about 7,700 deep in a release build, `apply` about 6,100. This
     /// is enough for those, also where a level counts twice.
     ///
-    /// The count does not protect a thread's stack. Calls from script to script do not use it, and for calls through
+    /// The count does not protect a thread's stack. Calls from script to script do not use it. For calls through
     /// native code Boa takes more stack from the heap when it runs low (`stack-depth` in the fork), up to a budget,
-    /// and then throws a `RangeError` too.
+    /// and then throws a `RangeError` too, but it looks only at what it needs itself: the browser's own work that
+    /// a script asks for deep in such a recursion, as layout, needs far more. What keeps room for it is the size
+    /// of the threads that run scripts (`SCRIPT_STACK_SIZE` of `script`), which has to grow with this number.
     pub const RECURSION_LIMIT: usize = 16_000;
 
     /// Applies the limits to the runtime of `cx`. Called by `Runtime::new` of `script`.
@@ -783,7 +785,7 @@ mod tests {
     }
 
     /// Endless recursion, in script and through native functions, ends in a `RangeError`, which script can catch,
-    /// and the runtime goes on. The thread of a test has 2 MiB, and the threads that run scripts have 8 MiB, so a
+    /// and the runtime goes on. The thread of a test has 2 MiB, and the threads that run scripts have more, so a
     /// run that passes here passes there.
     #[test]
     fn deep_recursion_stops_the_script_and_is_not_a_crash() {
