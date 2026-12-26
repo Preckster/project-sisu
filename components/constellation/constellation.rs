@@ -5263,6 +5263,18 @@ where
             return;
         };
 
+        // The person may ask for something before the crash page is there, so the page that is
+        // lost is kept, with what stands for it in the history.
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview.lost_page = Some(LostPage {
+                pipeline_id,
+                opener,
+                load_data: old_load_data.clone(),
+                entry: replace.clone(),
+                history_state: state.clone(),
+            });
+        }
+
         // The page shown and what the tab was loading end. The pages that only the history holds
         // stay as they are.
         let mut pipelines_to_close = vec![pipeline_id];
@@ -5277,18 +5289,6 @@ where
         }
         for pipeline_id in pipelines_to_close {
             self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
-        }
-
-        // The person may ask for something before the crash page is there, so the page that is
-        // lost is kept, with what stands for it in the history.
-        if let Some(webview) = self.webviews.get_mut(&webview_id) {
-            webview.lost_page = Some(LostPage {
-                pipeline_id,
-                opener,
-                load_data: old_load_data.clone(),
-                entry: replace.clone(),
-                history_state: state.clone(),
-            });
         }
 
         if old_load_data.crash.is_some() {
@@ -8941,11 +8941,14 @@ where
         let Some((id, origin)) = state else {
             return;
         };
+        let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) else {
+            return;
+        };
+        pipeline.history_state_id = Some(id);
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
-            webview.kept_history_states.stored(id, Some(origin));
-        }
-        if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
-            pipeline.history_state_id = Some(id);
+            webview
+                .kept_history_states
+                .stored(id, pipeline.browsing_context_id, Some(origin));
         }
     }
 
@@ -9257,9 +9260,16 @@ where
                     .iter()
                     .map(|change| change.new_pipeline_id),
             );
-        let shown: Vec<_> = pages
+        let mut shown: Vec<_> = pages
             .filter_map(|id| self.pipelines.get(&id)?.history_state_id)
             .collect();
+        // A page lost to a crash, on which the tab still is, has no pipeline to show it.
+        let lost = webview.lost_page.as_ref().filter(|lost| {
+            self.browsing_contexts
+                .get(&BrowsingContextId::from(webview_id))
+                .is_some_and(|context| context.pipeline_id == lost.pipeline_id)
+        });
+        shown.extend(lost.and_then(|lost| lost.history_state.as_ref().map(|(id, _)| *id)));
         let gone = webview
             .kept_history_states
             .retain(&webview.session_history, shown);

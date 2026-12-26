@@ -30,6 +30,7 @@ tests![
     test_a_reload_of_a_frame_of_another_site_keeps_the_history_state,
     test_a_reload_of_the_crash_page_keeps_the_history_state,
     test_a_reload_just_after_a_crash_keeps_the_history_state,
+    test_a_crash_keeps_the_only_state_of_a_page_with_a_frame,
 ];
 
 /// Every page notes the state that it has when its first script runs. A frame of `localhost` also
@@ -235,14 +236,28 @@ fn test_a_reload_of_a_frame_of_another_site_keeps_the_history_state() {
 }
 
 /// Only a tab in several processes can lose a page and go on.
-fn crash(reload_at_once: bool) {
+fn crash(reload_at_once: bool, with_frame: bool) {
     let tab = Tab::open();
-    tab.run("history.pushState('second', '', '/second'); null");
+    // With a frame, no entry names the state: only the page that shows it does.
+    let store = if with_frame {
+        "replaceState"
+    } else {
+        "pushState"
+    };
+    tab.run(&format!("history.{store}('second', '', '/second'); null"));
     tab.comes_true("history.state === 'second'");
     tab.delegate.reload_on_crash.set(reload_at_once);
     // The second round loses a page that was itself loaded after a crash.
     for round in 1..=2 {
         tab.run("window.old = true; null");
+        if with_frame {
+            tab.run(
+                "const frame = document.createElement('iframe'); \
+                 frame.onload = () => window.framed = true; frame.src = '/frame'; \
+                 document.body.append(frame); null",
+            );
+            tab.comes_true("window.framed === true");
+        }
         kill(
             *content_processes(&tab.list)
                 .last()
@@ -261,9 +276,14 @@ fn crash(reload_at_once: bool) {
 }
 
 fn test_a_reload_of_the_crash_page_keeps_the_history_state() {
-    crash(false);
+    crash(false, false);
 }
 
 fn test_a_reload_just_after_a_crash_keeps_the_history_state() {
-    crash(true);
+    crash(true, false);
+}
+
+/// Closing the frames of the lost page drops what nothing leads to, which the state is not.
+fn test_a_crash_keeps_the_only_state_of_a_page_with_a_frame() {
+    crash(false, true);
 }
