@@ -105,6 +105,16 @@ impl TransferState {
         None
     }
 
+    /// A message carries the port: whoever sends it has given the port up, whether or not it
+    /// has said so ([`Self::shipped`]) and whatever it has asked since. An honest page has said
+    /// so, and then only a request of its own to take the port can be left to undo.
+    pub(crate) fn carried(&mut self) {
+        self.shipped();
+        if let TransferState::CompletionRequested(_, sent_to, buffer) = self {
+            *self = TransferState::CompletionFailed(*sent_to, std::mem::take(buffer));
+        }
+    }
+
     /// The port has been sent off.
     pub(crate) fn shipped(&mut self) {
         match self {
@@ -201,6 +211,35 @@ mod tests {
             TransferState::CompletionRequested(asker, sent_to, _)
                 if asker == first && sent_to == first
         ));
+    }
+
+    #[test]
+    fn a_port_that_is_carried_is_not_taken_by_who_carries_it() {
+        PipelineNamespace::install(PipelineNamespaceId(4));
+        let (first, second) = (MessagePortRouterId::new(), MessagePortRouterId::new());
+
+        // Carried without a word, or taken again after the word: it is on its way.
+        let mut state = TransferState::Managed(first);
+        state.carried();
+        assert!(matches!(state, TransferState::TransferInProgress(_)));
+        let mut state = TransferState::CompletionInProgress(first);
+        state.carried();
+        assert!(matches!(state, TransferState::CompletionFailed(sent_to, _) if sent_to == first));
+
+        // A request that waits for another's answer is given up.
+        let mut state = TransferState::CompletionRequested(second, first, PortBacklog::default());
+        state.carried();
+        assert!(matches!(state, TransferState::CompletionFailed(sent_to, _) if sent_to == first));
+
+        // A port that was sent off as it should be stays as it is.
+        for mut state in [
+            TransferState::TransferInProgress(PortBacklog::default()),
+            TransferState::CompletionFailed(first, PortBacklog::default()),
+        ] {
+            let before = format!("{state:?}");
+            state.carried();
+            assert_eq!(format!("{state:?}"), before);
+        }
     }
 
     #[cfg(feature = "multiprocess")]

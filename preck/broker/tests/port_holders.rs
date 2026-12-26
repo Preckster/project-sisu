@@ -245,27 +245,104 @@ fn messages(port: MessagePortId) -> Vec<M> {
     ]
 }
 
+/// Whether the gate passes `message`, and counts it if not.
 #[track_caller]
-fn all(record: &Arc<ProcessRecord>, port: MessagePortId, pass: bool) {
+fn sends(record: &Arc<ProcessRecord>, message: M, pass: bool) {
     let (webview, pipeline) = page();
+    let before = record.refused();
+    let name = format!("{message:?}");
+    let passed = constellation::rule(record, (webview, pipeline, message)).is_some();
+    assert_eq!(passed, pass, "{name}");
+    assert_eq!(record.refused() - before, usize::from(!pass), "{name}");
+}
+
+/// Each message of [`messages`], from a process of its own that `handed` has set up: what
+/// passes a port on gives it up.
+#[track_caller]
+fn all(handed: impl Fn(&ProcessRecord), port: MessagePortId, pass: bool) {
     for message in messages(port) {
-        let before = record.refused();
-        let name = format!("{message:?}");
-        let passed = constellation::rule(record, (webview, pipeline, message)).is_some();
-        assert_eq!(passed, pass, "{name}");
-        assert_eq!(record.refused() - before, usize::from(!pass), "{name}");
+        let record = process();
+        handed(&record);
+        sends(&record, message, pass);
+        // Refused and counted, and not towards the end of the process.
+        assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
     }
+}
+
+/// The messages that name a port without carrying it.
+fn names(port: MessagePortId) -> [M; 2] {
+    let (router, _) = numbers_of(OWN);
+    [
+        M::MessagePortShipped(port),
+        M::CompleteMessagePortTransfer(router, vec![port]),
+    ]
+}
+
+/// The messages of [`messages`] that carry the port.
+fn carriers(port: MessagePortId) -> impl Iterator<Item = M> {
+    messages(port).into_iter().skip(names(port).len())
+}
+
+/// A port that the process made and no message of [`messages`] names beside the one in question.
+fn made() -> MessagePortId {
+    std::thread::spawn(|| {
+        PipelineNamespace::install(PipelineNamespaceId(OWN));
+        let _ = MessagePortId::new();
+        MessagePortId::new()
+    })
+    .join()
+    .expect("the port")
 }
 
 #[test]
 fn check_65_a_process_names_only_the_ports_that_it_made_or_was_handed() {
-    let record = process();
     let (_, own) = numbers_of(OWN);
     let (_, another) = numbers_of(ANOTHERS);
-    all(&record, own, true);
-    all(&record, another, false);
-    // Refused and counted, and not towards the end of the process.
-    assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
-    record.hand_port(another);
-    all(&record, another, true);
+    all(|_| {}, own, true);
+    all(|_| {}, another, false);
+    all(|record| record.hand_port(another), another, true);
+}
+
+#[test]
+fn check_65_a_port_that_was_passed_on_is_no_longer_the_senders() {
+    let (_, another) = numbers_of(ANOTHERS);
+    // One that the process made, and one that it was handed.
+    for (port, was_handed) in [(made(), false), (another, true)] {
+        for (first, carrier) in carriers(port).enumerate() {
+            let record = process();
+            if was_handed {
+                record.hand_port(port);
+            }
+            // A page says that it sends the port on, and then sends what carries it.
+            sends(&record, M::MessagePortShipped(port), true);
+            sends(&record, carrier, true);
+            for message in names(port) {
+                sends(&record, message, false);
+            }
+            // Nor in another message.
+            let again = carriers(port).nth(first).expect("the same message");
+            sends(&record, again, false);
+            // It comes back in a message to the process: the process's again.
+            record.hand_port(port);
+            for message in names(port) {
+                sends(&record, message, true);
+            }
+        }
+    }
+}
+
+#[test]
+fn check_65_a_message_that_is_refused_gives_no_port_up() {
+    let port = made();
+    let (_, another) = numbers_of(ANOTHERS);
+    let record = process();
+    let mut data = carrying(port);
+    data.ports
+        .as_mut()
+        .expect("the ports")
+        .insert(another, MessagePortImpl::new(another));
+    sends(&record, post(data), false);
+    for message in names(port) {
+        sends(&record, message, true);
+    }
 }

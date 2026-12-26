@@ -2375,6 +2375,13 @@ where
             return;
         }
 
+        // Who sends a port in a message has given it up (check 65).
+        content.for_each_carried_port(&mut |port| {
+            if let Some(info) = self.message_ports.get_mut(&port) {
+                info.state.carried();
+            }
+        });
+
         match content {
             ScriptToConstellationMessage::ConnectSharedWorker(request) => {
                 self.connect_shared_worker(webview_id, source_pipeline_id, request);
