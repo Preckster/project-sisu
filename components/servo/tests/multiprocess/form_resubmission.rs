@@ -142,12 +142,40 @@ fn spin_a_while(servo_test: &ServoTest) {
     servo_test.spin(move || start.elapsed() < Duration::from_secs(2));
 }
 
+/// Waits until the page with this title is the tab's page and has loaded. The title and the
+/// status are not enough: until the tab shows the new page, the status is still the old page's
+/// `Complete` (issue #1619). So the address is looked at too: it has the title as its path, and
+/// the notice stands at the address of the answer it replaces.
 fn wait_for_page(servo_test: &ServoTest, webview: &WebView, title: &str) {
     spin_for(servo_test, title, || {
         webview.page_title().as_deref() == Some(title) &&
-            webview.load_status() == LoadStatus::Complete
+            webview.load_status() == LoadStatus::Complete &&
+            webview.url().is_some_and(|url| {
+                let path = &url.path()[1..];
+                match title {
+                    NOTICE => path == "answer",
+                    _ => path == title,
+                }
+            })
     });
     first_page_seen();
+}
+
+/// Waits for the answer to the button of the notice, after `delegate.load_statuses` was cleared
+/// with the notice shown. [`wait_for_page`] alone is not enough: the answer has the notice's
+/// address, and its title may arrive while the status is still the notice's `Complete`.
+fn wait_for_the_buttons_answer(
+    servo_test: &ServoTest,
+    webview: &WebView,
+    delegate: &WebViewDelegateImpl,
+) {
+    spin_for(servo_test, "the start of the answer", || {
+        delegate
+            .load_statuses
+            .borrow()
+            .contains(&LoadStatus::Started)
+    });
+    wait_for_page(servo_test, webview, "answer");
 }
 
 /// The methods and bodies of the requests for `path`.
@@ -184,11 +212,12 @@ fn test_a_form_is_sent_again_only_with_the_button() {
 
     send_and_leave("answer");
     wait_for_page(&servo_test, &webview, NOTICE);
+    delegate.load_statuses.borrow_mut().clear();
     spin_a_while(&servo_test);
     assert_eq!(requests_for(&requests, "/answer"), [posted.clone()]);
 
     click_at_point(&webview, DevicePoint::new(100., 56.), MouseButton::Primary);
-    wait_for_page(&servo_test, &webview, "answer");
+    wait_for_the_buttons_answer(&servo_test, &webview, &delegate);
     assert_eq!(
         requests_for(&requests, "/answer"),
         [posted.clone(), posted.clone()]
@@ -204,10 +233,11 @@ fn test_a_form_is_sent_again_only_with_the_button() {
     });
     webview.reload();
     wait_for_page(&servo_test, &webview, NOTICE);
+    delegate.load_statuses.borrow_mut().clear();
     // The button does not take a press at once.
     spin_a_while(&servo_test);
     click_at_point(&webview, DevicePoint::new(100., 56.), MouseButton::Primary);
-    wait_for_page(&servo_test, &webview, "answer");
+    wait_for_the_buttons_answer(&servo_test, &webview, &delegate);
     let _ = run("window.mark = 'sent'");
     webview.go_back(1);
     spin_for(&servo_test, "the entry before", || webview.can_go_forward());

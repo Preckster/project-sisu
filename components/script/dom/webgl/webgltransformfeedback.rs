@@ -95,20 +95,31 @@ impl WebGLTransformFeedback {
         reflect_dom_object(cx, default, &*context.global())
     }
 
-    pub(crate) fn new(cx: &mut JSContext, context: &WebGLRenderingContext) -> DomRoot<Self> {
+    pub(crate) fn new(
+        cx: &mut JSContext,
+        context: &WebGLRenderingContext,
+    ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::CreateTransformFeedback(sender));
-        let id = receiver.recv().unwrap();
+        let id = context.answer(receiver)?;
 
-        reflect_dom_object(
+        Some(reflect_dom_object(
             cx,
             Box::new(WebGLTransformFeedback::new_inherited(context, id)),
             &*context.global(),
-        )
+        ))
     }
 }
 
 impl WebGLTransformFeedback {
+    /// For the default object of a context that is restored.
+    pub(crate) fn reset(&self) {
+        self.is_active.set(false);
+        self.is_paused.set(false);
+        self.program.set(None);
+        self.buffers.borrow_mut().clear();
+    }
+
     pub(crate) fn bind(&self, context: &WebGLRenderingContext, target: u32) {
         context.send_command(WebGLCommand::BindTransformFeedback(target, self.id()));
         self.has_been_bound.set(true);

@@ -37,6 +37,14 @@ With the media process (`media_process_enabled`) the ranges come from it at most
 
 A WebM that names no length is different here: the length is the end of what has arrived and grows, as in Firefox.
 
-A WebM without an index (`Cues`, as what a browser records) cannot be sought at all by the GStreamer demuxer: a seek in it ends playback with an error, whether its length is known or not.
-
 A paused element of unknown length gives its player up like any other when others need it.
+
+## A WebM without an index (issue #1745)
+
+A WebM without an index (`Cues`, as what a browser records) cannot be sought by the GStreamer demuxer as we feed it, whether its length is known or not. The demuxer answers that it can, and GstPlay makes a fatal error of the seek that fails. So the player reads the start of the file (`webm_index.rs`): if the first `Cluster` comes and no index was there or named, then
+
+- `seekable` is empty, and a seek leaves the video where it is, as the seek algorithm says;
+- the player is not told to seek, nor to change its rate, which is a seek too: `playbackRate` takes the new value and the video plays at the usual speed;
+- a player that stopped elsewhere than at the start or the end is not given up, as a new one could not go there;
+- playing it again after its end, by `play()` or `loop`, takes a new player, which fetches the file anew (an element that feeds an `AudioContext` cannot, and is left as before);
+- a fetch that was broken off because the player had enough goes on from the first byte that the player has not taken, not by a seek.

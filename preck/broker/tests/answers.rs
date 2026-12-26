@@ -676,7 +676,7 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
         let answered = Arc::clone(&answered);
         thread::spawn(move || {
             while let Ok(message) = from_process.recv() {
-                let message_is_marker = matches!(message, EmbedderMsg::TakenByTheWindow(_));
+                let message_is_marker = matches!(message, EmbedderMsg::TakenByTheWindow(..));
                 if let EmbedderMsg::GetSelectedBluetoothDevice(_, _, reply) = message {
                     let _ = reply.send(Some("x".repeat(ANSWER)));
                 }

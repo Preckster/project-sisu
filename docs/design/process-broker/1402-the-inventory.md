@@ -17,10 +17,8 @@ Part of [The first process checks what a content process asks for](../process-br
 | Row | State | What is missing | Issue |
 | --- | --- | --- | --- |
 | F20 | Open | An identifier that is not a page is not compared with what the sender made: message ports that are entangled, disentangled or sent into, workers, the jobs, clients and registrations of service workers. A router, and a new port, that a message gives as the sender's own are held (check 64) | #1600 |
-| F25 | Open | A blob is checked by its origin: a process may name any blob of an origin that it holds | #1601 |
 | F27 | Open | The namespaces of the threads of a worker's manager are on its record (check 64), but the numbers of its history states and cookie listeners are not held to them | #512 |
 | F28 | Open | An "allow" is noted for a window and not for the site that asked, and taking it back is not told to the first process | #513 |
 | F30 | Open | The nodes of an accepted accessibility update may graft any tree | #513 |
-| F49 | Open | The `referrer` of a request is the process's word ([the rest of the row is done](1035-what-a-request-is-judged-by.md)) | #1601 |
 
-F17 (a redirect to another site) is closed by #941 ([the page on redirects](941-redirects.md)). F43 (two ways to storage round the gates) is closed for now by refusing both.
+F25 (a process may name any blob of an origin that it holds) is accepted, and F49 is closed by check 67 ([the page on both](1601-referrers-and-blobs.md)). F17 (a redirect to another site) is closed by #941 ([the page on redirects](941-redirects.md)). F43 (two ways to storage round the gates) is closed for now by refusing both.

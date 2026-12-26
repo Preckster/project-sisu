@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::fmt::{Debug, Display, Error, Formatter};
 use std::hash::Hash;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use accesskit::TreeUpdate;
@@ -642,7 +642,7 @@ pub enum EmbedderMsg {
     /// send one.
     /// Keep this variant last.
     #[serde(skip)]
-    TakenByTheWindow(Sender<()>),
+    TakenByTheWindow(Sender<()>, Option<WindowShare>),
 }
 
 impl Debug for EmbedderMsg {
@@ -1439,6 +1439,14 @@ impl ScriptToEmbedderChan {
                 let bytes = measured
                     .bytes
                     .saturating_add(measured.regions.saturating_mul(REGION_WEIGHT_PER_GATE));
+                // A large one first takes its room among those of all processes, which the
+                // marker behind it gives back.
+                let share = (bytes >= UNTAKEN_BYTES_PER_GATE / 2).then(|| {
+                    let began = Instant::now();
+                    let share = WINDOW_ROOM.take(bytes);
+                    waited(began.elapsed());
+                    share
+                });
                 let _ = embedder_chan.send(msg);
                 since_marker += 1;
                 bytes_since_marker = bytes_since_marker.saturating_add(bytes);
@@ -1452,7 +1460,7 @@ impl ScriptToEmbedderChan {
                 bytes_since_marker = 0;
                 let (taken, until_taken) = crossbeam_channel::bounded(0);
                 let previous = marker.replace(until_taken);
-                let _ = embedder_chan.send(EmbedderMsg::TakenByTheWindow(taken));
+                let _ = embedder_chan.send(EmbedderMsg::TakenByTheWindow(taken, share));
                 waker.wake();
                 // Nothing is sent into it: this returns when the sender is dropped.
                 if let Some(previous) = previous {
@@ -1486,6 +1494,57 @@ pub const UNTAKEN_PER_GATE: usize = 512;
 /// half of this is followed by a marker of its own.
 pub const UNTAKEN_BYTES_PER_GATE: usize = 4 << 20;
 
+/// The most bytes that the large messages of **all** content processes together have waiting for
+/// the window (#719): those of at least half of [`UNTAKEN_BYTES_PER_GATE`]. One that is larger
+/// than this waits alone. Smaller ones are bounded for each process only.
+pub const UNTAKEN_BYTES_OF_ALL: usize = 64 << 20;
+
+/// The room that the large messages share, given out in the order in which it was asked for, so
+/// that a process that sends many does not keep a larger one of another waiting for ever.
+struct WindowRoom {
+    /// The bytes taken, the next turn to hand out, and the turn that is served.
+    state: Mutex<(usize, u64, u64)>,
+    changed: Condvar,
+}
+
+static WINDOW_ROOM: WindowRoom = WindowRoom {
+    state: Mutex::new((0, 0, 0)),
+    changed: Condvar::new(),
+};
+
+impl WindowRoom {
+    /// Wait until `bytes` fit, or nothing else is there.
+    fn take(&'static self, bytes: usize) -> WindowShare {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = state.1;
+        state.1 += 1;
+        let mut state = self
+            .changed
+            .wait_while(state, |(used, _, served)| {
+                *served != turn || (*used != 0 && used.saturating_add(bytes) > UNTAKEN_BYTES_OF_ALL)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        state.0 = state.0.saturating_add(bytes);
+        state.2 += 1;
+        self.changed.notify_all();
+        WindowShare(bytes)
+    }
+}
+
+/// The room of one large message, given back when this is dropped.
+pub struct WindowShare(usize);
+
+impl Drop for WindowShare {
+    fn drop(&mut self) {
+        let mut state = WINDOW_ROOM
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.0 = state.0.saturating_sub(self.0);
+        WINDOW_ROOM.changed.notify_all();
+    }
+}
+
 /// What each region of shared memory in such a message adds to its bytes. A region holds a
 /// descriptor of the first process until the window has taken it, which the budget of descriptors
 /// does not count (#532): this keeps them to about 32 for a process, however small they are.
@@ -1495,6 +1554,11 @@ pub const REGION_WEIGHT_PER_GATE: usize = 128 << 10;
 /// takes no more (#719). Not one, for the same reason as [`UNTAKEN_PER_GATE`]: a reader that
 /// holds one lags behind what a script says to the window, and a load then ends out of order.
 pub const WAITING_FOR_THE_CONSTELLATION: usize = 16;
+
+/// The most bytes of the messages that one of those readers holds, shared memory counted; one
+/// larger message waits alone (#719). The readers are one for all processes, so this is what all
+/// of them together can have waiting there.
+pub const WAITING_BYTES_FOR_THE_CONSTELLATION: usize = 16 << 20;
 
 /// The constellation's end of a channel that content processes send into (through their gates).
 /// With several processes, a sender waits while the constellation is behind, so that what a
@@ -1509,7 +1573,10 @@ where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
 {
     if several_processes {
-        receiver.route_bounded(WAITING_FOR_THE_CONSTELLATION)
+        receiver.route_bounded_bytes(
+            WAITING_FOR_THE_CONSTELLATION,
+            WAITING_BYTES_FOR_THE_CONSTELLATION,
+        )
     } else {
         receiver.route_preserving_errors()
     }

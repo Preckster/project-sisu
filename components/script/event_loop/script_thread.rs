@@ -137,7 +137,7 @@ use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
 use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::RTCPeerConnectionMethods;
-use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
@@ -2305,6 +2305,9 @@ impl ScriptThread {
                 history_handling,
                 frame_request,
             ),
+            ScriptThreadMessage::RestoreScrollPosition(pipeline_id, x, y) => {
+                self.handle_restore_scroll_position(cx, pipeline_id, x, y)
+            },
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
             },
@@ -2362,9 +2365,6 @@ impl ScriptThread {
             ),
             ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, sent) => {
                 self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url, sent)
-            },
-            ScriptThreadMessage::RemoveHistoryStates(pipeline_id, history_states) => {
-                self.handle_remove_history_states(cx, pipeline_id, history_states)
             },
             ScriptThreadMessage::FocusDocumentAsPartOfFocusingSteps(
                 pipeline_id,
@@ -2475,6 +2475,17 @@ impl ScriptThread {
             msg @ ScriptThreadMessage::ExitScriptThread => {
                 panic!("should have handled {:?} already", msg)
             },
+            #[cfg(feature = "webgl")]
+            ScriptThreadMessage::LoseWebGLContexts(ids) => {
+                for (_, document) in self.documents.borrow().iter() {
+                    document
+                        .window()
+                        .upcast::<GlobalScope>()
+                        .lose_webgl_contexts(&ids);
+                }
+            },
+            #[cfg(not(feature = "webgl"))]
+            ScriptThreadMessage::LoseWebGLContexts(..) => {},
             ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
                 self.handle_set_scroll_states(pipeline_id, scroll_states)
             },
@@ -3668,7 +3679,38 @@ impl ScriptThread {
     fn handle_unload_document(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
+            // Before the page's own handlers, which may scroll it.
+            let window = document.window();
+            if window.is_top_level() {
+                let offset = window.scroll_offset(cx);
+                // Also at the top: that replaces the place of an earlier leaving.
+                let _ = self.senders.pipeline_to_constellation_sender.send((
+                    window.webview_id(),
+                    pipeline_id,
+                    ScriptToConstellationMessage::LeftScrolledAt(offset.x, offset.y),
+                ));
+            }
             document.unload(cx, true);
+        }
+    }
+
+    fn handle_restore_scroll_position(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        x: f32,
+        y: f32,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            // A page that has been scrolled meanwhile stays where it is. Where the fragment of
+            // its address took it by itself does not count.
+            let offset = window.scroll_offset(cx);
+            if (offset.x == 0. && offset.y == 0.) ||
+                window.Document().scrolled_by_fragment() == Some((offset.x, offset.y))
+            {
+                window.scroll(cx, x, y, ScrollBehavior::Instant);
+            }
         }
     }
 
@@ -3744,18 +3786,6 @@ impl ScriptThread {
         window
             .History(cx)
             .activate_state(cx, history_state_id, url, sent);
-    }
-
-    fn handle_remove_history_states(
-        &self,
-        cx: &mut JSContext,
-        pipeline_id: PipelineId,
-        history_states: Vec<HistoryStateId>,
-    ) {
-        let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
-            return warn!("update history state after pipeline {pipeline_id} closed.",);
-        };
-        window.History(cx).remove_states(history_states);
     }
 
     /// The page that embeds `id`, which runs in another script thread, says what part of it

@@ -66,7 +66,7 @@ use crate::Paint;
 use crate::drawing::{DrawingWatch, catch_drawing_panic};
 use crate::embedded_pages::EmbeddedPages;
 use crate::font_resources::{KnownFonts, SHARED_FONT_NAMESPACE};
-use crate::paint::{RepaintReason, WebRenderDebugOption, note_loss};
+use crate::paint::{MOST_LOSSES_WITH_WEBGL, RepaintReason, WebRenderDebugOption, note_loss};
 use crate::refresh_driver::{
     AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
 };
@@ -575,9 +575,18 @@ impl Painter {
             .map(|painter| painter.borrow().device_since)
             .min()
             .unwrap_or(now);
-        let too_many = *renewal
-            .too_many_losses
-            .get_or_insert_with(|| note_loss(losses, device_since, now));
+        let too_many = *renewal.too_many_losses.get_or_insert_with(|| {
+            let too_many = note_loss(losses, device_since, now);
+            // Before the renewal, which tells the pages that their contexts are lost.
+            let webgl_is_lost = !painters[0]
+                .borrow()
+                .rendering_context
+                .webgl_outlives_renewal();
+            if webgl_is_lost && losses.len() > MOST_LOSSES_WITH_WEBGL {
+                paint.end_new_webgl_contexts();
+            }
+            too_many
+        });
         let by_processor = too_many || renewal.failed >= RENEWAL_ATTEMPTS;
         let Err(why) = Self::renew(painters, paint, by_processor) else {
             return by_processor;
@@ -642,12 +651,11 @@ impl Painter {
         }
     }
 
-    /// Whether the window shows a picture that a new device would not have.
-    fn would_leave_images_behind(&self, paint: &Paint) -> bool {
-        self.record.has_images_left_behind(
-            &paint.webrender_external_image_id_manager(),
-            self.rendering_context.webgl_outlives_renewal(),
-        )
+    /// Whether the window shows a picture that a new device would not have, and that may not be
+    /// done without.
+    fn would_leave_images_behind(&self, paint: &Paint, without_webgl: bool) -> bool {
+        self.record
+            .has_images_left_behind(&paint.webrender_external_image_id_manager(), without_webgl)
     }
 
     /// The window has gone to another graphics adapter: draws on that one from now on (#1763),
@@ -659,7 +667,11 @@ impl Painter {
             let painter = painter.borrow();
             !painter.drawing.has_ended() &&
                 painter.rendering_context.adapter_changed() &&
-                !painter.would_leave_images_behind(paint)
+                // The device is not lost: no page is to lose a context for the move.
+                !painter.would_leave_images_behind(
+                    paint,
+                    painter.rendering_context.webgl_outlives_renewal(),
+                )
         });
         if !can_follow {
             return;
@@ -676,8 +688,9 @@ impl Painter {
 
     /// Whether the device can be replaced without leaving anything of this painter behind.
     fn may_renew(&self, paint: &Paint) -> bool {
-        // WebGL contexts, and video that is drawn with GL, would be left on the old device.
-        if self.would_leave_images_behind(paint) {
+        // Video that is drawn with GL would be left on the old device. The pages of WebGL contexts
+        // that are on it are told that they are lost.
+        if self.would_leave_images_behind(paint, true) {
             warn!("{}: not renewed, a page draws with GL", self.painter_id);
             return false;
         }

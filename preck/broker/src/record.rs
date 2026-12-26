@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use http::{HeaderMap, Method};
-use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
     PreloadId, PreloadedResources, RequestBody, RequestId, UnreadableListener, UnreadableReport,
 };
 use net_traits::response::PendingRedirect;
+use net_traits::{BlobTokenRevocationRequest, CoreResourceMsg};
 use preck_media::Page;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
@@ -101,6 +101,10 @@ const MOST_REFUSALS_KEPT: usize = 200;
 /// that have not been fetched yet. A page is named when the constellation puts it into the
 /// process, and fetched at once, and the name is then used up; the oldest is forgotten first.
 const MOST_NAMED_PAGES: usize = 1024;
+
+/// How many origins a record keeps of each kind of referrer that is not of the process's own
+/// sites (check 67); the oldest is forgotten first, and a request then goes without a referrer.
+const MOST_REFERRER_ORIGINS: usize = 256;
 
 /// How many bodies a record keeps that it was sent for iframes and has not sent back. Each holds a
 /// stream, and so a descriptor of the first process. An honest page sends a body back at once.
@@ -272,6 +276,20 @@ pub const MOST_FILE_TOKENS: usize = 65_536;
 /// address again.
 pub const MOST_KEPT_ANSWERS: usize = 1024;
 
+/// Give the file manager back the tokens of `tokens`, over `network`, the network's own channel
+/// for revoking them.
+fn revoke_tokens(network: Option<GenericSender<CoreResourceMsg>>, tokens: Vec<(Uuid, Uuid)>) {
+    let Some(network) = network else {
+        return;
+    };
+    for (blob_id, token) in tokens {
+        // A network that is gone has no token left.
+        let _ = network.send(CoreResourceMsg::RevokeTokenForFile(
+            BlobTokenRevocationRequest { blob_id, token },
+        ));
+    }
+}
+
 /// The answers that the network keeps for a process: the number that the process made for each, and
 /// the one that the first process made in its place, which is the one that the network knows. The
 /// oldest is forgotten first.
@@ -310,7 +328,9 @@ struct FileTokens {
 }
 
 impl FileTokens {
-    fn insert(&mut self, blob: Uuid, token: Uuid) {
+    /// Returns those that were forgotten to make room.
+    fn insert(&mut self, blob: Uuid, token: Uuid) -> Vec<(Uuid, Uuid)> {
+        let mut forgotten = Vec::new();
         if self.by_blob.entry(blob).or_default().insert(token) {
             self.count += 1;
             self.order.push_back((blob, token));
@@ -326,9 +346,20 @@ impl FileTokens {
             let Some((blob, token)) = self.order.pop_front() else {
                 break;
             };
-            self.remove(blob, token);
+            if self.remove(blob, token) {
+                forgotten.push((blob, token));
+            }
             self.forgot = true;
         }
+        forgotten
+    }
+
+    /// Every token that is remembered.
+    fn all(&self) -> Vec<(Uuid, Uuid)> {
+        self.by_blob
+            .iter()
+            .flat_map(|(blob, tokens)| tokens.iter().map(|token| (*blob, *token)))
+            .collect()
     }
 
     /// Whether the token was there.
@@ -718,6 +749,15 @@ fn keep_newest<T>(list: &mut VecDeque<T>, most: usize, new: T) -> bool {
     full
 }
 
+/// Keep the origin of `url` once, forgetting the oldest if there are too many (check 67).
+fn keep_origin(list: &mut VecDeque<ImmutableOrigin>, url: &ServoUrl) {
+    let origin = url.origin();
+    // An opaque origin is equal to no other, and would only push out the others.
+    if matches!(origin, ImmutableOrigin::Tuple(..)) && !list.contains(&origin) {
+        keep_newest(list, MOST_REFERRER_ORIGINS, origin);
+    }
+}
+
 /// An address as navigations are compared: without its fragment, which the network does not
 /// fetch and which a redirect may carry over from the address that led to it.
 pub fn navigation_key(url: &ServoUrl) -> String {
@@ -862,6 +902,12 @@ struct Held {
     navigation_bodies: VecDeque<NavigationBody>,
     /// The bodies that the process was sent for its iframes and has not sent back yet.
     carried_bodies: VecDeque<CarriedBody>,
+    /// The origins of the referrers of the loads that the constellation sent to this process:
+    /// they are of the page that made the load, which may run in another one (check 67).
+    referrers_of_loads: VecDeque<ImmutableOrigin>,
+    /// The origins of the scripts that the network answered this process with: a module that
+    /// such a script imports is asked for with the script as its referrer (check 67).
+    origins_of_scripts: VecDeque<ImmutableOrigin>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
@@ -964,6 +1010,9 @@ struct Held {
     file_tokens: FileTokens,
     /// The gates for the tokens of this process, made when the first one is given.
     token_gates: Option<TokenGates>,
+    /// The network's own channel for revoking tokens, kept after the gates have been let go of,
+    /// so that the tokens of a process that has ended are given back.
+    token_revocation: Option<GenericSender<CoreResourceMsg>>,
     /// Whether the first process runs a test or WebDriver session, in which a page may ask the
     /// file manager to select the files at the paths that it names (check 25).
     file_selection_for_testing: bool,
@@ -1397,6 +1446,7 @@ impl ProcessRecord {
     /// What a page that is put into the process brings with its load: whether the person made it
     /// (check 8), the initiator and who wrote the body.
     fn note_initiator_and_body(&self, pipeline: PipelineId, load: &LoadData) {
+        self.note_referrer_of_load(load);
         {
             let mut held = self.held();
             held.user_navigations.retain(|page| *page != pipeline);
@@ -1449,6 +1499,7 @@ impl ProcessRecord {
         context: BrowsingContextId,
         load: &LoadData,
     ) -> bool {
+        self.note_referrer_of_load(load);
         let Some(body) = &load.data else {
             return true;
         };
@@ -3057,6 +3108,41 @@ impl ProcessRecord {
         self.held().file_page
     }
 
+    /// **Check 67, a referrer that the process may give of its own** (issue #1601): the address
+    /// of a page of a site that it holds, or of a `file:` page if it holds one. The network sends
+    /// nothing for an `about:` or `data:` address.
+    pub(crate) fn may_give_as_referrer(&self, referrer: &ServoUrl) -> bool {
+        match referrer.scheme() {
+            "http" | "https" | "ws" | "wss" | "blob" => {
+                self.holds_site_of_origin(&referrer.origin())
+            },
+            "file" => self.holds_file_page(),
+            "about" | "data" => true,
+            _ => false,
+        }
+    }
+
+    fn note_referrer_of_load(&self, load: &LoadData) {
+        if let Some(url) = load.referrer.to_url() {
+            keep_origin(&mut self.held().referrers_of_loads, url);
+        }
+    }
+
+    /// Whether the constellation sent this process a load with a referrer of this origin.
+    pub(crate) fn was_sent_referrer(&self, referrer: &ServoUrl) -> bool {
+        self.held().referrers_of_loads.contains(&referrer.origin())
+    }
+
+    /// The network answered a request of this process for a script at `url`.
+    pub(crate) fn script_answered(&self, url: &ServoUrl) {
+        keep_origin(&mut self.held().origins_of_scripts, url);
+    }
+
+    /// Whether the network answered this process with a script of this origin.
+    pub(crate) fn was_answered_script_of(&self, referrer: &ServoUrl) -> bool {
+        self.held().origins_of_scripts.contains(&referrer.origin())
+    }
+
     /// Whether a request for something at `url` may name it: an address with a site is the
     /// process's own only if the process holds that site. An address that has no site (a `data:`
     /// or `about:` address, a `file:` address) names no other site's data, so this says yes to it.
@@ -3693,14 +3779,25 @@ impl ProcessRecord {
         self.held().client_storage_gate.clone()
     }
 
+    /// The process's number, for what is counted as its own outside the record.
+    pub(crate) fn number(&self) -> u64 {
+        self.owner.number()
+    }
+
     /// The process is gone, or going: let go of what keeps its gates alive, of the cookie
-    /// listeners that it registered (they went with it), and of the numbers of its kept answers.
+    /// listeners that it registered (they went with it), and of the numbers of its kept answers,
+    /// and give back its file tokens. The record still knows them, so that a revocation that is
+    /// on its way (of the process, or of one that it sent a claim to) is not counted.
     pub fn close(&self) {
+        let mut tokens = Vec::new();
+        let mut revocation = None;
         {
             let mut held = self.held();
             // From here the process has its full time to end, however long its pages took.
             if !held.closed {
                 held.told_to_end = Some(Instant::now());
+                tokens = held.file_tokens.all();
+                revocation = held.token_revocation.clone();
             }
             // Before the listeners are given up below: a rule that finds one gone asks this
             // next.
@@ -3711,6 +3808,7 @@ impl ProcessRecord {
             held.carried_bodies.clear();
             held.kept_answers = KeptAnswers::default();
         }
+        revoke_tokens(revocation, tokens);
         self.process_id_known.notify_all();
         self.frames_changed.notify_all();
         self.answers.close();
@@ -3963,7 +4061,17 @@ impl ProcessRecord {
 
     /// The first process gave the process a token for the file or blob `blob`.
     pub fn grant_token(&self, blob: Uuid, token: Uuid) {
-        self.held().file_tokens.insert(blob, token);
+        let (mut given_back, revocation, closed) = {
+            let mut held = self.held();
+            let forgotten = held.file_tokens.insert(blob, token);
+            (forgotten, held.token_revocation.clone(), held.closed)
+        };
+        // A token that the record forgets is one that the process cannot revoke any more, and
+        // one that is given to a process that has ended has nobody to revoke it.
+        if closed {
+            given_back.push((blob, token));
+        }
+        revoke_tokens(revocation, given_back);
     }
 
     /// Whether the process was given `token` for `blob`, and has not revoked it.
@@ -4004,6 +4112,7 @@ impl ProcessRecord {
             return Ok(gates.clone());
         }
         let gates = make()?;
+        held.token_revocation = Some(gates.network_revoke.clone());
         held.token_gates = Some(gates.clone());
         Ok(gates)
     }
