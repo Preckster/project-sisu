@@ -42,7 +42,6 @@ use js::rust::JSAutoStructuredCloneBufferWrapper;
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::{JS_ReadStructuredClone, JS_WriteStructuredClone};
 use js::rust::{CustomAutoRooterGuard, HandleValue, MutableHandleValue};
-#[cfg(feature = "spidermonkey")]
 use rustc_hash::FxHashMap;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::conversions::IDLInterface;
