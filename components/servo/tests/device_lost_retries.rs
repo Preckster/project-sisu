@@ -42,12 +42,15 @@ struct Refusing {
     /// The next new device is lost while WebRender is made on it.
     lose_once: Cell<bool>,
     renewed: Cell<usize>,
+    /// When each [`RenderingContext::renew`] was asked for.
+    renewed_at: RefCell<Vec<Instant>>,
     in_software: Cell<usize>,
 }
 
 impl RenderingContext for Refusing {
     fn renew(&self) -> Result<(), Error> {
         self.renewed.set(self.renewed.get() + 1);
+        self.renewed_at.borrow_mut().push(Instant::now());
         if self.refuse.get() > 0 {
             self.refuse.set(self.refuse.get() - 1);
             return Err(Error::Failed);
@@ -128,6 +131,7 @@ fn refusing() -> Rc<Refusing> {
         made_before_panic: Cell::default(),
         lose_once: Cell::default(),
         renewed: Cell::default(),
+        renewed_at: RefCell::default(),
         in_software: Cell::default(),
     })
 }
@@ -277,6 +281,13 @@ fn test_a_context_of_two_painters_is_renewed_once() {
     lose();
     assert!(!context.panic_once.get(), "no panic");
     assert_eq!((context.renewed.get(), context.in_software.get()), (5, 0));
+    // A failed attempt is followed by a pause. Without one, the painter left over has only
+    // noticed the loss again.
+    let renewed_at = context.renewed_at.borrow().clone();
+    assert!(
+        renewed_at[4] - renewed_at[3] >= Duration::from_secs(1),
+        "the failure of the second WebRender was not counted"
+    );
     assert_eq!(told.by_processor.get(), 0);
 
     context.refuse.set(usize::MAX);
