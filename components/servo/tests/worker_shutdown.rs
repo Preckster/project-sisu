@@ -1038,6 +1038,13 @@ fn test_shutdown_after_the_teardown_of_a_worker_panicked() {
     a_worker_panics(8, &start("/teardown-panics.js"), "2,0");
 }
 
+/// No place to leave the runtime in, so it is destroyed, which its worker's must be gone for.
+#[cfg(feature = "spidermonkey")]
+#[test]
+fn test_shutdown_after_a_teardown_panicked_past_the_limit() {
+    a_worker_panics(1, &start("/teardown-panics.js"), "0,1");
+}
+
 /// The page's runtime is left with the first worker's, and is not counted again for the next.
 #[cfg(feature = "spidermonkey")]
 #[test]

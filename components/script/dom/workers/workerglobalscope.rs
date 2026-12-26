@@ -346,11 +346,13 @@ impl Drop for ClearJsRuntimeOnDrop<'_> {
 }
 
 /// The end of [`ClearJsRuntimeOnDrop`]. The workers of the worker are ended first: a runtime
-/// cannot be destroyed while one of theirs, which came from it, is there.
+/// cannot be destroyed while one of theirs, which came from it, is there. Before all of that the
+/// control of a shared worker lets go of the engine, so that nobody can reach one that has gone.
 struct DropRuntimeOnDrop<'a>(&'a WorkerGlobalScope);
 
 impl Drop for DropRuntimeOnDrop<'_> {
     fn drop(&mut self) {
+        self.0.shared_worker_control.borrow_mut().take();
         self.0.upcast::<GlobalScope>().end_dedicated_workers();
         let runtime = self.0.runtime.borrow_mut().take();
         drop(runtime);
