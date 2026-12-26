@@ -30,8 +30,11 @@ that another process has a token for (a request that it made of the blob URL).
 **File tokens** are given back when the process's record is closed: the record sends the network a
 revocation for each. It does not forget them, so that a revocation that is still on its way is
 passed on and not counted. A token that arrives after the close, and one that the record forgets to
-make room (`MOST_FILE_TOKENS`), is given back at once. A token that was handed to a shared worker's
-manager is the manager's, and is given back when its record is closed.
+make room (`MOST_FILE_TOKENS`), is given back at once: a process with more claims than that loses its
+oldest. A token that was handed to a shared worker's manager is the manager's, and is given back when
+its record is closed.
+
+**A read under way** ends at the first answer that cannot be sent, and lets go of the file.
 
 In one process nothing is counted: there is no gate, and a process that ends takes the file manager
 with it.

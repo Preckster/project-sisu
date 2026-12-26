@@ -30,6 +30,7 @@ use parking_lot::{Mutex, RwLock};
 use profile_traits::generic_callback::GenericCallback;
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_arc::Arc as ServoArc;
+use servo_base::generic_channel::SendResult;
 use servo_url::ImmutableOrigin;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc::UnboundedSender as TokioSender;
@@ -933,7 +934,8 @@ impl FileManagerStore {
 
                 if seeked_start == start {
                     let file = file.take(len as u64);
-                    read_file_in_chunks(sender, file, len, opt_filename, type_string).await;
+                    let send = |answer| sender.send(answer);
+                    read_file_in_chunks(send, file, len, opt_filename, type_string).await;
                     Ok(())
                 } else {
                     Err(BlobURLStoreError::InvalidEntry)
@@ -1087,8 +1089,10 @@ impl FileManagerStore {
     }
 }
 
+/// Sends the file in chunks, and stops reading it once an answer cannot be sent: nobody is left to
+/// take the rest, and the file is not to be held open for a process that has ended.
 async fn read_file_in_chunks(
-    sender: &GenericCallback<FileManagerResult<ReadFileProgress>>,
+    send: impl Fn(FileManagerResult<ReadFileProgress>) -> SendResult,
     mut file: impl AsyncRead + Unpin,
     size: usize,
     opt_filename: Option<String>,
@@ -1105,10 +1109,12 @@ async fn read_file_in_chunks(
                 size: size as u64,
                 bytes: buf.freeze(),
             };
-            let _ = sender.send(Ok(ReadFileProgress::Meta(blob_buf)));
+            if send(Ok(ReadFileProgress::Meta(blob_buf))).is_err() {
+                return;
+            }
         },
         Err(e) => {
-            let _ = sender.send(Err(FileManagerThreadError::FileSystemError(e.to_string())));
+            let _ = send(Err(FileManagerThreadError::FileSystemError(e.to_string())));
             return;
         },
     }
@@ -1118,15 +1124,17 @@ async fn read_file_in_chunks(
         let mut buf = vec![0; FILE_CHUNK_SIZE];
         match file.read(&mut buf).await {
             Ok(0) => {
-                let _ = sender.send(Ok(ReadFileProgress::EOF));
+                let _ = send(Ok(ReadFileProgress::EOF));
                 return;
             },
             Ok(n) => {
                 buf.truncate(n);
-                let _ = sender.send(Ok(ReadFileProgress::Partial(buf)));
+                if send(Ok(ReadFileProgress::Partial(buf))).is_err() {
+                    return;
+                }
             },
             Err(e) => {
-                let _ = sender.send(Err(FileManagerThreadError::FileSystemError(e.to_string())));
+                let _ = send(Err(FileManagerThreadError::FileSystemError(e.to_string())));
                 return;
             },
         }
@@ -1173,4 +1181,36 @@ fn walk_directory(root: &Path) -> Vec<(PathBuf, PathBuf)> {
         }
     }
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use servo_base::generic_channel::SendError;
+
+    use super::*;
+
+    /// Reads a file of ten chunks for a receiver that is gone from the answer with number
+    /// `first_lost` on, and returns how many answers were tried.
+    async fn answers_tried(first_lost: usize) -> usize {
+        let tried = Cell::new(0);
+        let file = tokio::io::repeat(0).take(10 * FILE_CHUNK_SIZE as u64);
+        let send = |_: FileManagerResult<ReadFileProgress>| {
+            tried.set(tried.get() + 1);
+            if tried.get() < first_lost {
+                Ok(())
+            } else {
+                Err(SendError::Disconnected)
+            }
+        };
+        read_file_in_chunks(send, file, 10 * FILE_CHUNK_SIZE, None, String::new()).await;
+        tried.get()
+    }
+
+    #[tokio::test]
+    async fn a_read_ends_when_its_answer_cannot_be_sent() {
+        assert_eq!(answers_tried(1).await, 1);
+        assert_eq!(answers_tried(3).await, 3);
+    }
 }
