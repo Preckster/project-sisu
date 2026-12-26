@@ -25,6 +25,8 @@ use js::conversions::ToJSValConvertible;
 use js::glue::{
     CopyJSStructuredCloneData, GetLengthOfJSStructuredCloneData, WriteBytesToJSStructuredCloneData,
 };
+#[cfg(feature = "boa")]
+use js::jsapi::Heap;
 use js::jsapi::JSObject;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{
@@ -45,13 +47,11 @@ use js::rust::{CustomAutoRooterGuard, HandleValue, MutableHandleValue};
 #[cfg(feature = "boa")]
 use js::structured_clone::{CloneError, HostObject};
 use rustc_hash::FxHashMap;
-#[cfg(feature = "spidermonkey")]
 use script_bindings::conversions::IDLInterface;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::js::JS_IsExceptionPending;
 #[cfg(feature = "boa")]
 use script_bindings::reflector::DomObject;
-#[cfg(feature = "spidermonkey")]
 use script_bindings::serializable::Serializable;
 use script_bindings::structuredclone::{
     StructuredData, StructuredDataReader, StructuredDataWriter,
@@ -66,34 +66,25 @@ use strum::IntoEnumIterator;
 use crate::dom::bindings::conversions::root_from_object;
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::root::DomRoot;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::serializable::StorageKey;
 use crate::dom::bindings::transferable::Transferable;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::blob::Blob;
-#[cfg(all(feature = "spidermonkey", feature = "subtlecrypto"))]
+#[cfg(feature = "subtlecrypto")]
 use crate::dom::cryptokey::CryptoKey;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::dompoint::DOMPoint;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::dompointreadonly::DOMPointReadOnly;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::file::File;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::filelist::FileList;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::imagebitmap::ImageBitmap;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::imagedata::ImageData;
 use crate::dom::messageport::MessagePort;
 use crate::dom::offscreencanvas::OffscreenCanvas;
 use crate::dom::stream::readablestream::ReadableStream;
 use crate::dom::stream::writablestream::WritableStream;
-use crate::dom::types::TransformStream;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::types::{
     DOMException, DOMMatrix, DOMMatrixReadOnly, DOMQuad, DOMRect, DOMRectReadOnly,
-    QuotaExceededError,
+    QuotaExceededError, TransformStream,
 };
 use crate::realms::enter_auto_realm;
 
@@ -101,8 +92,7 @@ use crate::realms::enter_auto_realm;
 // TODO: Determine for sure which value Min and Max should have.
 // NOTE: Current values found at https://dxr.mozilla.org/mozilla-central/
 // rev/ff04d410e74b69acfab17ef7e73e7397602d5a68/js/public/StructuredClone.h#323
-// On Boa only the tags of transferred objects are written so far, those of serialized ones wait for 6d-2 (and
-// `principals.rs`, which is issue 5's, stubs its use).
+// On Boa the tag of principals is not used yet (`principals.rs` stubs its use).
 #[cfg_attr(feature = "boa", allow(dead_code))]
 #[repr(u32)]
 pub(super) enum StructuredCloneTags {
@@ -889,10 +879,21 @@ struct BoaWriter {
 unsafe impl js::structured_clone::Host for BoaWriter {
     fn write(
         &mut self,
-        _cx: &mut JSContext,
-        _object: *mut JSObject,
+        cx: &mut JSContext,
+        object: *mut JSObject,
     ) -> Option<Result<HostObject, CloneError>> {
-        None
+        SerializableInterface::iter().find_map(|interface| {
+            let (serialize, _) = functions_for_type(interface);
+            let key = serialize(cx, object, &mut self.data)?;
+            Some(
+                key.map(|key| HostObject {
+                    interface: StructuredCloneTags::from(interface) as u32,
+                    name_space: key.name_space,
+                    index: key.index,
+                })
+                .ok_or(CloneError::DataClone("the object cannot be cloned")),
+            )
+        })
     }
 
     fn read(
@@ -928,7 +929,7 @@ unsafe impl js::structured_clone::Host for BoaWriter {
                 }
                 match object.transfer(cx) {
                     Ok((id, data)) => {
-                        T::serialized_storage(StructuredData::Writer(&mut self.data))
+                        <T as Transferable>::serialized_storage(StructuredData::Writer(&mut self.data))
                             .get_or_insert_default()
                             .insert(id, data);
                         HostObject {
@@ -959,8 +960,9 @@ struct BoaReader<'a, 'b> {
 }
 
 #[cfg(feature = "boa")]
-// SAFETY: `read` returns no pointer. What `receive` returns is the reflector of the object that it has just made
-// and rooted, and nothing after the drop of that root allocates on the script heap.
+// SAFETY: what `read` returns is the reflector of an object that `deserialize_as` has put into the reader's `roots`,
+// which live until after the read of the bytes. What `receive` returns is the reflector of the object that it has
+// just made and rooted, and nothing after the drop of that root allocates on the script heap.
 unsafe impl js::structured_clone::Host for BoaReader<'_, '_> {
     fn write(
         &mut self,
@@ -972,10 +974,20 @@ unsafe impl js::structured_clone::Host for BoaReader<'_, '_> {
 
     fn read(
         &mut self,
-        _cx: &mut JSContext,
-        _object: HostObject,
+        cx: &mut JSContext,
+        object: HostObject,
     ) -> Result<*mut JSObject, CloneError> {
-        Err(CloneError::DataClone("the data cannot be read"))
+        SerializableInterface::iter()
+            .find(|interface| StructuredCloneTags::from(*interface) as u32 == object.interface)
+            .and_then(|interface| {
+                let (_, deserialize) = functions_for_type(interface);
+                let key = StorageKey {
+                    name_space: object.name_space,
+                    index: object.index,
+                };
+                deserialize(cx, self.global, key, self.data)
+            })
+            .ok_or(CloneError::DataClone("the data cannot be read"))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#structureddeserializewithtransfer>
@@ -992,7 +1004,7 @@ unsafe impl js::structured_clone::Host for BoaReader<'_, '_> {
         let received = with_transferable!(interface, T => {
             let id: NamespaceIndex<<T as Transferable>::Index> =
                 NamespaceIndex { namespace_id, index: Index::new(object.index).map_err(|_| WRONG)? };
-            let data = T::serialized_storage(StructuredData::Reader(&mut *self.data))
+            let data = <T as Transferable>::serialized_storage(StructuredData::Reader(&mut *self.data))
                 .as_mut()
                 .and_then(|storage| storage.remove(&id))
                 .ok_or(WRONG)?;
@@ -1010,8 +1022,8 @@ unsafe impl js::structured_clone::Host for BoaReader<'_, '_> {
 
 /// Writes a structured clone. Returns a `DataClone` error if that fails.
 ///
-/// On Boa the bytes are those of `js::structured_clone` (4.4 of the plan). Serializable platform objects (6d-2) are
-/// refused with a `DataClone` error.
+/// On Boa the bytes are those of `js::structured_clone` (4.4 of the plan), with the platform objects in the same
+/// tables as on SpiderMonkey.
 #[cfg(feature = "boa")]
 pub(crate) fn write(
     cx: &mut JSContext,
@@ -1028,12 +1040,25 @@ pub(crate) fn write(
             Ok(serialized) => serialized,
             Err(error) => return Err(host.data.error.take().unwrap_or_else(|| boa_error(error))),
         };
+    let written = host.data;
     Ok(StructuredSerializedData {
         serialized,
-        ports: host.data.ports.take(),
-        transform_streams: host.data.transform_streams_port.take(),
-        transferred_image_bitmaps: host.data.transferred_image_bitmaps.take(),
-        offscreen_canvases: host.data.offscreen_canvases.take(),
+        ports: written.ports,
+        transform_streams: written.transform_streams_port,
+        transferred_image_bitmaps: written.transferred_image_bitmaps,
+        offscreen_canvases: written.offscreen_canvases,
+        points: written.points,
+        rects: written.rects,
+        quads: written.quads,
+        matrices: written.matrices,
+        exceptions: written.exceptions,
+        quota_exceeded_errors: written.quota_exceeded_errors,
+        blobs: written.blobs,
+        files: written.files,
+        file_lists: written.file_lists,
+        image_bitmaps: written.image_bitmaps,
+        image_data: written.image_data,
+        crypto_keys: written.crypto_keys,
         ..Default::default()
     })
 }
@@ -1041,8 +1066,7 @@ pub(crate) fn write(
 /// Read structured serialized data, possibly containing transferred objects.
 /// Returns a vec of rooted transfer-received ports, or an error.
 ///
-/// On Boa a message that carries a serialized object beside its bytes (6d-2), or a transferred one that the bytes do
-/// not name, is refused.
+/// On Boa a message that carries a transferred object that the bytes do not name is refused.
 #[cfg(feature = "boa")]
 pub(crate) fn read(
     cx: &mut JSContext,
@@ -1073,26 +1097,6 @@ pub(crate) fn read(
     fn carries<K, V>(table: &Option<FxHashMap<K, V>>) -> bool {
         table.as_ref().is_some_and(|table| !table.is_empty())
     }
-    let refused = || {
-        Error::DataClone(Some(
-            "the message carries an object that cannot be read".to_owned(),
-        ))
-    };
-    if carries(&blobs) ||
-        carries(&files) ||
-        carries(&file_lists) ||
-        carries(&points) ||
-        carries(&rects) ||
-        carries(&quads) ||
-        carries(&matrices) ||
-        carries(&exceptions) ||
-        carries(&quota_exceeded_errors) ||
-        carries(&image_bitmaps) ||
-        carries(&image_data) ||
-        carries(&crypto_keys)
-    {
-        return Err(refused());
-    }
     let mut realm = enter_auto_realm(cx, global);
     let cx = &mut realm.current_realm();
 
@@ -1102,20 +1106,20 @@ pub(crate) fn read(
         roots,
         port_impls: ports,
         transform_streams_port_impls: transform_streams,
-        blob_impls: None,
-        files: None,
-        file_lists: None,
-        points: None,
-        rects: None,
-        quads: None,
-        matrices: None,
-        exceptions: None,
-        quota_exceeded_errors: None,
-        image_bitmaps: None,
+        blob_impls: blobs,
+        files,
+        file_lists,
+        points,
+        rects,
+        quads,
+        matrices,
+        exceptions,
+        quota_exceeded_errors,
+        image_bitmaps,
         transferred_image_bitmaps,
         offscreen_canvases,
-        image_data: None,
-        crypto_keys: None,
+        image_data,
+        crypto_keys,
     };
     let mut host = BoaReader {
         global,
@@ -1130,9 +1134,95 @@ pub(crate) fn read(
         carries(&sc_reader.transferred_image_bitmaps) ||
         carries(&sc_reader.offscreen_canvases)
     {
-        return Err(refused());
+        return Err(Error::DataClone(Some(
+            "the message carries an object that cannot be read".to_owned(),
+        )));
     }
     Ok(received)
+}
+
+/// `None` if the object is not of the interface; `Some(None)` if it is and cannot be serialized.
+#[cfg(feature = "boa")]
+type SerializeFunction =
+    fn(&mut JSContext, *mut JSObject, &mut StructuredDataWriter) -> Option<Option<StorageKey>>;
+
+#[cfg(feature = "boa")]
+type DeserializeFunction = fn(
+    &mut JSContext,
+    &GlobalScope,
+    StorageKey,
+    &mut StructuredDataReader<'_>,
+) -> Option<*mut JSObject>;
+
+#[cfg(feature = "boa")]
+fn functions_for_type(val: SerializableInterface) -> (SerializeFunction, DeserializeFunction) {
+    fn of<T>() -> (SerializeFunction, DeserializeFunction)
+    where
+        T: Serializable<crate::DomTypeHolder> + IDLInterface + js::dom::DomObject,
+    {
+        (serialize_as::<T>, deserialize_as::<T>)
+    }
+    match val {
+        SerializableInterface::File => of::<File>(),
+        SerializableInterface::FileList => of::<FileList>(),
+        SerializableInterface::Blob => of::<Blob>(),
+        SerializableInterface::DomPoint => of::<DOMPoint>(),
+        SerializableInterface::DomPointReadOnly => of::<DOMPointReadOnly>(),
+        SerializableInterface::DomRect => of::<DOMRect>(),
+        SerializableInterface::DomRectReadOnly => of::<DOMRectReadOnly>(),
+        SerializableInterface::DomQuad => of::<DOMQuad>(),
+        SerializableInterface::DomMatrix => of::<DOMMatrix>(),
+        SerializableInterface::DomMatrixReadOnly => of::<DOMMatrixReadOnly>(),
+        SerializableInterface::DomException => of::<DOMException>(),
+        SerializableInterface::ImageBitmap => of::<ImageBitmap>(),
+        SerializableInterface::QuotaExceededError => of::<QuotaExceededError>(),
+        SerializableInterface::ImageData => of::<ImageData>(),
+        #[cfg(feature = "subtlecrypto")]
+        SerializableInterface::CryptoKey => of::<CryptoKey>(),
+    }
+}
+
+#[cfg(feature = "boa")]
+#[expect(unsafe_code)]
+fn serialize_as<T>(
+    cx: &mut JSContext,
+    object: *mut JSObject,
+    writer: &mut StructuredDataWriter,
+) -> Option<Option<StorageKey>>
+where
+    T: Serializable<crate::DomTypeHolder> + IDLInterface + js::dom::DomObject,
+{
+    // SAFETY: the serialiser keeps the object alive while it asks.
+    let object = unsafe { root_from_object::<T>(cx, object) }.ok()?;
+    let Ok((id, serialized)) = object.serialize(cx.no_gc()) else {
+        return Some(None);
+    };
+    T::serialized_storage(StructuredData::Writer(writer))
+        .get_or_insert_default()
+        .insert(id, serialized);
+    Some(Some(StorageKey::new(id)))
+}
+
+#[cfg(feature = "boa")]
+fn deserialize_as<T>(
+    cx: &mut JSContext,
+    owner: &GlobalScope,
+    key: StorageKey,
+    reader: &mut StructuredDataReader<'_>,
+) -> Option<*mut JSObject>
+where
+    T: Serializable<crate::DomTypeHolder> + IDLInterface + js::dom::DomObject,
+{
+    let id = key.index::<T::Index>()?;
+    let serialized = T::serialized_storage(StructuredData::Reader(reader))
+        .as_mut()?
+        .remove(&id)?;
+    let object = T::deserialize(cx, owner, serialized).ok()?;
+    let reflector = script_bindings::reflector::DomObject::reflector(&*object)
+        .get_jsobject()
+        .get();
+    reader.roots.push(Heap::boxed(reflector));
+    Some(reflector)
 }
 
 #[cfg(feature = "boa")]
