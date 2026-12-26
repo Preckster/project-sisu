@@ -21,25 +21,47 @@ use js::realm::CurrentRealm;
 use js::rust::HandleValue;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Destination, Referrer};
+use script_bindings::cell::DomRefCell;
 
 use crate::dom::bindings::error::{Error, ErrorToJsval, throw_dom_exception};
+use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
+use crate::dom::workletglobalscope::WorkletGlobalScope;
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
 use crate::scripting::import_map::{ImportMap, ReferringScript};
 use crate::scripting::module_loading::{LoadState, module_type_allowed};
-use crate::scripting::script_module::{
-    ModuleTree, RethrowError, fetch_a_single_module_script,
-    fetch_the_descendants_and_link_module_script,
-};
+use crate::scripting::script_module::{ModuleTree, RethrowError, fetch_a_single_module_script};
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
+
+/// Where the loading of an `import()` leaves its error. A `<script>` element keeps it on the module script, as the
+/// error to rethrow, where it stays: an `import()` neither reads nor writes that, so that it can succeed after a
+/// new import map, and so that its failure does not reach a later element.
+#[derive(Clone, Default)]
+struct ImportError(Rc<RefCell<Option<RethrowError>>>);
+
+/// Puts the error of a load where its caller looks for it.
+fn keep_error(
+    cx: &mut CurrentRealm,
+    import_error: Option<&ImportError>,
+    module_script: &ModuleTree,
+    error: RethrowError,
+) {
+    match import_error {
+        Some(import_error) => *import_error.0.borrow_mut() = Some(error),
+        None => module_script.set_rethrow_error(cx.no_gc(), error.handle()),
+    }
+}
 
 /// The loading of one graph.
 struct GraphLoad {
     state: Rc<LoadState>,
+    /// `None` for the graph of a `<script>` element.
+    import_error: Option<ImportError>,
     /// The records whose requests were asked for: a cycle of imports ends at them.
     visited: RefCell<HashSet<*const ModuleTree>>,
     /// The fetches that have not answered, and one while the walk from the top goes on.
@@ -56,11 +78,16 @@ struct GraphLoad {
 /// <https://tc39.es/ecma262/#sec-LoadRequestedModules> of the module script of `state`, then steps 6 and 7 of
 /// <https://html.spec.whatwg.org/multipage/#fetch-the-descendants-of-and-link-a-module-script>.
 pub(crate) fn load_requested_modules(cx: &mut CurrentRealm, state: Rc<LoadState>) {
+    load_graph(cx, state, None);
+}
+
+fn load_graph(cx: &mut CurrentRealm, state: Rc<LoadState>, import_error: Option<ImportError>) {
     let Some(top) = state.module_script.borrow().clone() else {
         return;
     };
     let graph = Rc::new(GraphLoad {
         state,
+        import_error,
         visited: RefCell::default(),
         pending: Cell::new(1),
         settled: Cell::new(false),
@@ -92,7 +119,7 @@ fn fail(cx: &mut CurrentRealm, graph: &GraphLoad, error: Option<RethrowError>) {
     let outcome = match error {
         Some(error) => {
             if let Some(module_script) = graph.state.module_script.borrow().as_ref() {
-                module_script.set_rethrow_error(cx.no_gc(), error.handle());
+                keep_error(cx, graph.import_error.as_ref(), module_script, error);
             }
             Outcome::Failed
         },
@@ -121,6 +148,7 @@ fn settle(cx: &mut CurrentRealm, graph: &GraphLoad, outcome: Outcome) {
     let finish = Finish {
         state: graph.state.clone(),
         global: Dom::from_ref(&*global),
+        import_error: graph.import_error.clone(),
         outcome,
     };
     global.enqueue_microtask(cx, Box::new(finish));
@@ -133,6 +161,10 @@ struct Finish {
     #[conditional_malloc_size_of]
     state: Rc<LoadState>,
     global: Dom<GlobalScope>,
+    /// The error is rooted.
+    #[no_trace]
+    #[ignore_malloc_size_of = "a JavaScript value"]
+    import_error: Option<ImportError>,
     #[no_trace]
     outcome: Outcome,
 }
@@ -152,7 +184,7 @@ impl MicrotaskRunnable for Finish {
                 let record = module_script.record().unwrap();
                 if js::modules::link(cx, &record).is_err() {
                     let exception = RethrowError::from_pending_exception(cx);
-                    module_script.set_rethrow_error(cx.no_gc(), exception.handle());
+                    keep_error(cx, self.import_error.as_ref(), &module_script, exception);
                 }
                 // Step 6.2. Run onComplete given moduleScript.
                 on_complete(cx, Some(module_script));
@@ -394,6 +426,11 @@ fn import_module(
     let cx = &mut realm;
     let global = GlobalScope::from_current_realm(cx);
     let waiting: Waiting = Rc::new(Cell::new(Some(import)));
+    // Step 2.
+    if global.is::<WorkletGlobalScope>() || global.is::<ServiceWorkerGlobalScope>() {
+        let error = Error::Type(c"Dynamic import is not supported in this scope".to_owned());
+        return reject_with(cx, &waiting, error);
+    }
     let base = base_of(data);
     let imported = match resolve_request(&global, base.as_deref(), &request) {
         Ok(imported) => imported,
@@ -409,28 +446,34 @@ fn import_module(
         let Some(module) = module else {
             return reject_with(cx, &waiting, fetching_failed());
         };
-        let global = GlobalScope::from_current_realm(cx);
+        // A module that did not parse has no record.
+        if module.record().is_none() {
+            let error = module.parse_error().unwrap();
+            return reject(cx, &waiting, error.handle());
+        }
+        let import_error = ImportError::default();
+        let error = import_error.clone();
         let on_linked = move |cx: &mut JSContext, module: Option<Rc<ModuleTree>>| {
             let mut realm = CurrentRealm::assert(cx);
             let cx = &mut realm;
             let Some(module) = module else {
                 return reject_with(cx, &waiting, fetching_failed());
             };
-            if let Some(error) = module.rethrow_error() {
+            if let Some(error) = error.0.borrow_mut().take() {
                 return reject(cx, &waiting, error.handle());
             }
             if let (Some(import), Some(record)) = (waiting.take(), module.record()) {
                 import.finish(cx, &record);
             }
         };
-        fetch_the_descendants_and_link_module_script(
-            cx,
-            &global,
-            module,
-            graph_client,
-            Destination::Script,
-            on_linked,
-        );
+        let state = Rc::new(LoadState {
+            destination: Destination::Script,
+            fetch_client: graph_client,
+            module_script: DomRefCell::new(Some(module)),
+            on_complete: DomRefCell::new(Some(Box::new(on_linked))),
+        });
+        GlobalScope::from_current_realm(cx).add_pending_module_load(&state);
+        load_graph(cx, state, Some(import_error));
     };
     fetch_a_single_module_script(
         cx,
