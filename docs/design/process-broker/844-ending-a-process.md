@@ -55,6 +55,12 @@ Why not fewer than 1,000: an honest process can be refused without its page aski
 
 The number of refusals is looked at by the same thread, so the process is gone within about 5 seconds of the thousandth.
 
+**From the thousandth on the process is not listened to** ([#1334](https://github.com/preck-dev/project-sisu/issues/1334)). It may run for some seconds more, and what it has sent is still queued after it is killed. Every gate reads that and drops it: nothing is passed on, asked of the window or answered, and no further refusal is counted or logged. A channel for an answer closes with its message. This is done by the loop of the gates (`gate.rs`), painting, the namespace gate (also for the requests that it holds for the rate), the embedder's channel, the routes that apply no rules (the developer tools', and a service worker manager's to painting), and `constellation::rule_named` for a message that passed the gate just before. A process that is only told to end is not touched: its last messages arrive.
+
+**What gives something back may still pass.** If the decision falls while the rule of a message runs, and the rule has already taken something off the record, the message still goes on; otherwise the first process would keep that thing after the process has ended. These are the destruction of a canvas (with the batch it is in) and of a WebGL context, the unregistration of a memory reporter, the revocation of a file token, the removal of a cookie listener, of history states and of a page's WebXR `devicechange` callbacks, the report of a lost media process, and the deletion of fonts and images in painting (only the deletions of a message go on).
+
+What this does not reach: what a gate had passed on before the decision, and what the network reads from the process past the gates (the chunks of a request body, the actions of a WebSocket), which ends when the process does.
+
 The tab of a process that was ended shows the page for a crashed tab and can be loaded again, as after any lost process (#88). A shared worker's and a service worker's manager are watched the same way and are ended for refusals too. Their records are not closed while they run, so they are not told to end; they end by themselves.
 
 ## Measured (24 December 2026)
@@ -78,6 +84,7 @@ The process is collected, so its memory and its descriptors or handles go. The f
 | One that is about to end is left to | `a_process_that_is_told_to_end_has_the_time_to_do_it` |
 | One that asks for ever for what it may not is ended; 999 refusals do not end one | `a_process_that_keeps_asking_for_what_it_may_not_is_ended`, `a_process_that_is_refused_less_often_is_left_to_go_on` |
 | Threads, descriptors and handles of the first process do not grow with ended processes | `what_an_ended_process_held_is_given_back` |
+| What it sends or has sent after the thousandth refusal is dropped by each gate and not counted | `preck/broker/tests/rule_breaker.rs`; `a_display_list_that_breaks_the_rules_for_the_last_time_is_not_painted` (`tests/display_list.rs`) |
 | The count and its window; which pages make a process told to end | the unit tests `check_50_…` of `preck/broker/src/record.rs` |
 | A page that is being closed makes no new page; a manager is not ended for a page that has gone | `check_50_…` of `preck/broker/tests/pages.rs` and `workers.rs`. The constellation's second drop has no test: it needs a message that is between the gate and the constellation |
 | What a page's script can ask for too often is refused and does not end the process, one test for each kind | `check_50_a_page_…` and the tests of the limits (`preck/broker/tests/`), with 2,000 refusals each |

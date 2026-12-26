@@ -75,7 +75,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
 use net_traits::pub_domains::is_same_site;
-use net_traits::request::{RequestId, UpgradeInsecureNavigations};
+use net_traits::request::{InsecureRequestsPolicy, RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
@@ -3661,7 +3661,7 @@ impl ScriptThread {
     fn handle_unload_document(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
-            document.unload(cx);
+            document.unload(cx, true);
         }
     }
 
@@ -4322,6 +4322,19 @@ impl ScriptThread {
 
         self.post_create_realm(cx, incomplete.pipeline_id, &window);
 
+        // A `blob:` page upgrades what its maker upgrades, in a tab too: the maker's page may
+        // have it from the page around it, so its CSP list does not always say so.
+        let blob_policy = metadata.blob_url_policy.as_deref();
+        if let Some(blob_policy) = blob_policy {
+            window
+                .as_global_scope()
+                .upgrade_insecure_navigations_set_mut()
+                .extend(blob_policy.upgrade_insecure_navigations_set.iter().cloned());
+        }
+        let blob_insecure_requests_policy = blob_policy
+            .map(|blob_policy| blob_policy.insecure_requests_policy)
+            .filter(|policy| *policy == InsecureRequestsPolicy::Upgrade);
+
         let mut realm = enter_auto_realm(cx, &*window);
         let cx = &mut realm;
 
@@ -4406,10 +4419,12 @@ impl ScriptThread {
             // Only a nested document takes the policy over. A tab's page decides for itself,
             // whatever the page that led to it upgrades.
             // <https://w3c.github.io/webappsec-upgrade-insecure-requests/#nesting>
-            incomplete
-                .load_data
-                .inherited_insecure_requests_policy
-                .filter(|_| incomplete.parent_info.is_some()),
+            blob_insecure_requests_policy.or_else(|| {
+                incomplete
+                    .load_data
+                    .inherited_insecure_requests_policy
+                    .filter(|_| incomplete.parent_info.is_some())
+            }),
             incomplete.load_data.has_trustworthy_ancestor_origin,
             self.custom_element_reaction_stack.clone(),
             incomplete.load_data.creation_sandboxing_flag_set,
@@ -4510,6 +4525,25 @@ impl ScriptThread {
                 ScriptToConstellationMessage::ActivateDocument,
             ))
             .unwrap();
+
+        // Where a tab or frame goes is upgraded by the hosts that the constellation keeps for
+        // it, so it needs the maker's too. After the activation: before it, a new tab or frame
+        // has nothing to keep them in.
+        for tuple in blob_policy
+            .iter()
+            .flat_map(|blob_policy| &blob_policy.upgrade_insecure_navigations_set)
+        {
+            self.senders
+                .pipeline_to_constellation_sender
+                .send((
+                    webview_id,
+                    incomplete.pipeline_id,
+                    ScriptToConstellationMessage::AddTupleToUpgradeInsecureNavigationsSet(
+                        tuple.clone(),
+                    ),
+                ))
+                .unwrap();
+        }
 
         // Notify devtools that a new script global exists.
         #[cfg(feature = "devtools")]

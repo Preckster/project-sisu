@@ -133,6 +133,7 @@ use layout_api::{LayoutFactory, ScriptThreadFactory};
 use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
+use net_traits::blob_url_store::BlobUrlTransferGuard;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{Referrer, UpgradeInsecureNavigations};
 use net_traits::response::PendingRedirect;
@@ -2009,7 +2010,8 @@ where
                     cuts_ties,
                 );
                 if dropped {
-                    self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+                    // Should the load have started nothing, the page shown keeps its status.
+                    self.finish_webview_traversal_if_idle(webview_id);
                 }
             },
             // Create a new top level browsing context. Will use response_chan to return
@@ -2490,8 +2492,8 @@ where
             ScriptToConstellationMessage::PipelineExited => {
                 self.handle_pipeline_exited(source_pipeline_id, PipelineExitSource::Constellation);
             },
-            ScriptToConstellationMessage::DiscardDocument => {
-                self.handle_discard_document(webview_id, source_pipeline_id);
+            ScriptToConstellationMessage::DiscardDocument { left } => {
+                self.handle_discard_document(webview_id, source_pipeline_id, left);
             },
             ScriptToConstellationMessage::DiscardLeftPage => {
                 self.handle_discard_left_page(webview_id, source_pipeline_id);
@@ -3148,6 +3150,10 @@ where
                 Ok(manager) => manager,
                 Err(error) => {
                     warn!("Failed to start SharedWorker manager: {error}");
+                    self.take_back_shared_worker_claim(
+                        &key,
+                        &request.creation.url.transfer_guard(),
+                    );
                     self.forget_shared_worker_channels();
                     self.reject_shared_worker_connection(*request);
                     return;
@@ -3185,6 +3191,9 @@ where
             Err(error) => {
                 warn!("Failed to send SharedWorker connection: {error}");
                 self.shared_worker_managers.remove(&key);
+                // Before the manager's record is closed: the request is gone, and its claim
+                // with a blob URL is revoked when `blob_transfer` is dropped.
+                self.take_back_shared_worker_claim(&key, &blob_transfer);
                 self.forget_shared_worker_channels();
                 let _ = failure_reply.send(SharedWorkerClientMessage::Error);
                 if let Some(port) = self.message_ports.get(&port_id) {
@@ -3334,6 +3343,21 @@ where
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = pipeline_id;
+    }
+
+    /// The manager of `key` did not start, or cannot be sent to: a claim on a blob URL that was
+    /// handed to its process is taken back, so that dropping it revokes the token (#1143).
+    fn take_back_shared_worker_claim(
+        &self,
+        key: &(ImmutableOrigin, bool),
+        claim: &BlobUrlTransferGuard,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(channels) = self.shared_worker_channels.get(key) {
+            preck_broker::files::take_back_claim(&channels.admitted.record, claim);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, claim);
     }
 
     /// Let go of the channels of the shared worker managers that are gone, so that their gates end.
@@ -4143,21 +4167,10 @@ where
                 #[cfg(feature = "multiprocess")]
                 let sw_senders = match &manager_record {
                     Some(record) if opts::get().multiprocess => SWManagerSenders {
-                        paint_api: paint_api::CrossProcessPaintApi::new_checked(
+                        paint_api: preck_broker::admit_paint_relay(
+                            record,
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
-                            record.router_group(),
-                            {
-                                let writer = record.unreadable_report();
-                                move || writer.end_at_panic()
-                            },
-                            |message| match message {
-                                Ok(message) => Some(message),
-                                Err(error) => {
-                                    warn!("A message of a content process cannot be read: {error}");
-                                    None
-                                },
-                            },
                         )
                         .expect("a channel for the content process"),
                         namespace_request_sender: {
@@ -6130,9 +6143,10 @@ where
         }
 
         // The number of a frame's page is made by its parent's event loop, as for any load of a
-        // frame. A load that the frame has asked for since wins.
+        // frame. A load that the frame has asked for since wins, and the redirected page goes
+        // at once: nothing else would end it if that load is dropped too (#1409).
         if self.asked_frame_loads.contains_key(&browsing_context_id) {
-            return;
+            return self.give_up_redirected_page(webview_id, browsing_context_id, pipeline_id);
         }
         let Some(parent_pipeline_id) = self
             .browsing_contexts
@@ -6180,6 +6194,24 @@ where
         if let Err(error) = parent_loop.send(msg) {
             self.handle_send_error(parent_pipeline_id, error);
         }
+    }
+
+    /// The pending page `pipeline_id` of a frame was redirected to another site, and will not
+    /// follow the redirect: the frame has asked for another load. The frame keeps the page that
+    /// it shows.
+    #[cfg(feature = "multiprocess")]
+    fn give_up_redirected_page(
+        &mut self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+        pipeline_id: PipelineId,
+    ) {
+        // A page that history was loading again takes its traversal with it, which would
+        // otherwise wait for this page.
+        let ended_pipelines = self.end_replaced_traversal(webview_id, browsing_context_id);
+        self.close_ended_pipelines(webview_id, ended_pipelines);
+        // Does nothing if the traversal has ended the page.
+        self.handle_abort_load_url_msg(webview_id, pipeline_id);
     }
 
     /// Start the pending page `old_pipeline_id` again as `new_pipeline_id`, to follow
@@ -7391,7 +7423,7 @@ where
                     self.last_frame_request += 1;
                     let request = self.last_frame_request;
                     parent_loop.expect_frame_load(browsing_context_id, request);
-                    self.asked_frame_loads.insert(
+                    let _replaced = self.asked_frame_loads.insert(
                         browsing_context_id,
                         AskedFrameLoad {
                             request,
@@ -7402,6 +7434,16 @@ where
                             redirected: None,
                         },
                     );
+                    // The parent was still being asked for the number of the page that is to
+                    // follow a redirect, and that answer is no longer taken (#1409).
+                    #[cfg(feature = "multiprocess")]
+                    if let Some((redirected_id, _)) = _replaced.and_then(|asked| asked.redirected) {
+                        self.give_up_redirected_page(
+                            webview_id,
+                            browsing_context_id,
+                            redirected_id,
+                        );
+                    }
                     // The parent's process sends this back in its answer, so it is a load that
                     // a content process may state (#1138).
                     let nothing = LoadData::new_for_no_page(
@@ -10751,7 +10793,13 @@ where
 
     // Discard the pipeline for a given document, udpdate the joint session history.
     #[servo_tracing::instrument(skip_all)]
-    fn handle_discard_document(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+    fn handle_discard_document(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        // The page says so because it was told to unload, not because it is destroyed.
+        left: bool,
+    ) {
         let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("{}: Discarding closed pipeline", pipeline_id);
         };
@@ -10767,10 +10815,59 @@ where
             },
         };
         self.keep_state_of_let_go(webview_id, pipeline_id);
+        // A page that was left and says so only now may be shown again: the history went back
+        // to it in the meantime. It is loaded again (issue #1619). It is not closed here, so
+        // that the tab does not stand on a closed page until the answer comes: the page that
+        // takes its place has it told to unload again, and it is closed then.
+        if left && let Some(browsing_context_id) = self.shown_in(pipeline_id) {
+            self.load_again_unless_on_its_way(webview_id, browsing_context_id, pipeline_id);
+            return;
+        }
         // A page that closes itself asks for this before it asks for its tab to be closed.
         // Frames that were told before are not told again.
         self.hide_frames(pipeline_id);
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+    }
+
+    /// The browsing context that shows the page `pipeline_id`, if one does.
+    fn shown_in(&self, pipeline_id: PipelineId) -> Option<BrowsingContextId> {
+        let browsing_context_id = self.pipelines.get(&pipeline_id)?.browsing_context_id;
+        (self
+            .browsing_contexts
+            .get(&browsing_context_id)?
+            .pipeline_id ==
+            pipeline_id)
+            .then_some(browsing_context_id)
+    }
+
+    /// Loads the shown page `pipeline_id` again, as if it were gone back to now. Not where
+    /// another page is already on its way there: that one takes its place.
+    fn load_again_unless_on_its_way(
+        &mut self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+        pipeline_id: PipelineId,
+    ) {
+        let another_on_its_way = self.webviews.get(&webview_id).is_none_or(|webview| {
+            webview
+                .pending_changes
+                .iter()
+                .any(|change| change.browsing_context_id == browsing_context_id)
+        });
+        if another_on_its_way {
+            return;
+        }
+        if let Some(load_data) = self.load_data_to_load_again(pipeline_id) {
+            let history_state_id = self
+                .pipelines
+                .get(&pipeline_id)
+                .and_then(|pipeline| pipeline.history_state_id);
+            self.activate_history_entry_in_browsing_context(
+                browsing_context_id,
+                NeedsToReload::Yes(pipeline_id, load_data),
+                history_state_id,
+            );
+        }
     }
 
     /// Discards the top-level page above the frame `pipeline_id`, as `handle_discard_document`
@@ -10802,7 +10899,8 @@ where
             },
         );
         if let Some(top) = top {
-            self.handle_discard_document(webview_id, top);
+            // The page is away, so it is not shown again.
+            self.handle_discard_document(webview_id, top, false);
         }
     }
 

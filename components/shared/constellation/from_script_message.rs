@@ -1017,7 +1017,11 @@ pub enum ScriptToConstellationMessage {
     /// A log entry, with the top-level browsing context id and thread name
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
     /// Discard the document.
-    DiscardDocument,
+    DiscardDocument {
+        /// It was told to unload because another page took its place. `false` when it is
+        /// destroyed or its window closes.
+        left: bool,
+    },
     /// A document of this pipeline's page gave up what it kept for a page that was left (issue
     /// #736), or has more tasks waiting than are kept (issue #795): discard the top-level page of
     /// the sender, if that page is still away, so that it is loaded again when it is shown, with

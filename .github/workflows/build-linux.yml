@@ -401,6 +401,9 @@ jobs:
           # The device is taken away under the window, which must go on with a new one.
           ICED_BACKEND=wgpu check --lose-card
           grep -q 'a new one draws the window' "$log"
+          # With the engine on the card, its device is taken away too.
+          ICED_BACKEND=wgpu check --lose-card --card-for-pages
+          grep -q 'a new graphics device draws the pages' "$log"
           # The engine on the system's adapter: Mesa's software renderer stands in.
           check --card-for-pages
           grep -q "pages are drawn on the system's graphics adapter" "$log"
@@ -445,6 +448,25 @@ jobs:
           test -s "$profile/websites/cookie_jar.json"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-restarted --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-restarted.png"
+          # Two windows (issue #601). The first run waits with both open and is killed; the
+          # next must have both, and closes one; the last must have the other alone.
+          windows="$RUNNER_TEMP/preck-tabs-windows-profile"
+          log="$RUNNER_TEMP/preck-shell-tabs-windows.log"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-windows --profile "$windows" > "$log" 2>&1 &
+          run="$!"
+          for _ in $(seq 1000); do
+            if grep -q 'preck-shell: the check passed' "$log" || ! kill -0 "$run" 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          cat "$log"
+          grep -q 'preck-shell: the check passed' "$log"
+          pkill -KILL -f '^target/debug/preck-shell --check-tabs-windows '
+          wait "$run" || true
+          for part in windows-again windows-restarted; do
+            log="$RUNNER_TEMP/preck-shell-tabs-$part.log"
+            xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell "--check-tabs-$part" --profile "$windows" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-$part.png" 2>&1 | tee "$log"
+            grep -q 'preck-shell: the check passed' "$log"
+          done
           # The same folder as the account's: the tabs come back without --profile (issue #1126).
           export XDG_DATA_HOME="$RUNNER_TEMP/preck-account"
           mkdir -p "$XDG_DATA_HOME"

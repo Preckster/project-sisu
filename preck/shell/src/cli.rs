@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use crate::check_tabs;
 use crate::data_folder::Nothing;
 use crate::look::{Choice, Scheme};
 use crate::settings::tree::Mode;
@@ -57,6 +58,18 @@ Options:
                        The third part, run after --check-tabs-again with the same --profile:
                        the three tabs must be there, none loaded until it is gone to. Cannot
                        be combined with an address or another check.
+  --check-tabs-windows Run the page test of the tabs with two windows: open page one in one
+                       window and pages two and three in another, wait until the tabs of both
+                       are written, say that the check passed, and wait to be killed. It
+                       turns on \"the tabs from last time\" in the profile folder, which
+                       --profile must name. Cannot be combined with an address or another check.
+  --check-tabs-windows-again
+                       The second half of that test, run after it with the same --profile: both
+                       windows must come back; the second is closed, then the first. With
+                       --screenshot FILE it saves a picture of each window beside FILE.
+  --check-tabs-windows-restarted
+                       The third part, run after --check-tabs-windows-again with the same
+                       --profile: only the window that was closed last must come back.
   --check-downloads    Run the page test of downloads: a small server on the loopback address
                        sends a file, the window takes it, the button appears, the panel and
                        the page `about:downloads` show it, and \"Clear the list\" empties the
@@ -126,12 +139,12 @@ Options:
   --software           Draw the window on the processor. Without it the graphics card draws it,
                        and the processor where there is no card that can.
   --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
-                       them. A card that is lost is not yet survived by the pages.
+                       them. A page with WebGL does not survive the loss of the card.
   --share-picture      With --card-for-pages, on Windows: hand the page's picture to the window
                        on the graphics card, without a copy through memory. Where that cannot
                        be done, it is copied.
   --lose-card          With --check: take the graphics device away under the window, which must
-                       go on with a new one.
+                       go on with a new one; with --card-for-pages the pages' device too.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are locked down only with --sandbox.
   --sandbox            Lock the content processes down, as far as the lockdown is built for this
@@ -199,6 +212,9 @@ pub struct Options {
     pub check_tabs: bool,
     pub check_tabs_again: bool,
     pub check_tabs_restarted: bool,
+    /// Run one of the three parts of the page test of the tabs with two windows
+    /// (`app/windows/tabs_check.rs`).
+    pub check_tabs_windows: Option<check_tabs::Run>,
     /// Run the page test of typing in the address field (`check_typing.rs`), and, as its
     /// control, send this text with Enter at the end.
     pub check_typing: bool,
@@ -280,6 +296,7 @@ impl Default for Options {
             check_tabs: false,
             check_tabs_again: false,
             check_tabs_restarted: false,
+            check_tabs_windows: None,
             check_typing: false,
             check_typing_enter: None,
             screenshot: None,
@@ -325,7 +342,10 @@ impl Options {
     /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
     /// ends by itself once it has saved a picture.
     pub fn has_time_limit(&self) -> bool {
-        self.screenshot.is_some() || self.check_windows || self.has_another_check()
+        self.screenshot.is_some() ||
+            self.check_windows ||
+            self.check_tabs_windows.is_some() ||
+            self.has_another_check()
     }
 
     /// Whether a check other than that of a second window was asked for.
@@ -368,6 +388,7 @@ impl Options {
             check_tabs: false,
             check_tabs_again: false,
             check_tabs_restarted: false,
+            check_tabs_windows: None,
             check_typing: false,
             check_typing_enter: None,
             screenshot: None,
@@ -398,6 +419,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
             "--check-tabs-restarted" => options.check_tabs_restarted = true,
+            "--check-tabs-windows" |
+            "--check-tabs-windows-again" |
+            "--check-tabs-windows-restarted" => {
+                let which = match arg.as_str() {
+                    "--check-tabs-windows" => check_tabs::Run::First,
+                    "--check-tabs-windows-again" => check_tabs::Run::Again,
+                    _ => check_tabs::Run::Restarted,
+                };
+                if options.check_tabs_windows.replace(which).is_some() {
+                    return Err("the parts of --check-tabs-windows are run one by one".to_string());
+                }
+            },
             "--check-typing" => options.check_typing = true,
             "--check-typing-enter" => {
                 let text = args.next().ok_or("--check-typing-enter needs a text")?;
@@ -578,9 +611,26 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
     }
     if options.check_windows &&
-        (options.address.is_some() || options.welcome || options.has_another_check())
+        (options.address.is_some() ||
+            options.welcome ||
+            options.check_tabs_windows.is_some() ||
+            options.has_another_check())
     {
         return Err("--check-windows runs alone, with no address".to_string());
+    }
+    if options.check_tabs_windows.is_some() {
+        if options.address.is_some() || options.welcome || options.has_another_check() {
+            return Err(
+                "--check-tabs-windows opens its own pages, and runs alone: leave the address and \
+                 the other checks out"
+                    .to_string(),
+            );
+        }
+        if options.profile.is_none() {
+            return Err(
+                "--check-tabs-windows keeps the tabs in a profile: give --profile DIR".to_string(),
+            );
+        }
     }
     if options.check_typing_enter.is_some() && !options.check_typing {
         return Err("--check-typing-enter is a part of --check-typing".to_string());
@@ -972,6 +1022,36 @@ mod tests {
                 parse_all(&["--check-system-location", other]).is_err(),
                 "{other}"
             );
+        }
+    }
+
+    #[test]
+    fn the_page_test_of_the_tabs_with_two_windows_needs_a_profile_and_runs_alone() {
+        for (part, which) in [
+            ("--check-tabs-windows", check_tabs::Run::First),
+            ("--check-tabs-windows-again", check_tabs::Run::Again),
+            ("--check-tabs-windows-restarted", check_tabs::Run::Restarted),
+        ] {
+            let Ok(Command::Run(options)) = parse_all(&[part, "--profile", "folder"]) else {
+                panic!("{part} with a profile is a run");
+            };
+            assert_eq!(options.check_tabs_windows, Some(which));
+            assert!(options.has_time_limit() && options.stays_here());
+            assert_eq!(options.for_another_window().check_tabs_windows, None);
+            assert!(parse_all(&[part]).is_err(), "no profile");
+            for other in [
+                "--check",
+                "--check-tabs",
+                "--check-windows",
+                "--check-tabs-windows-again",
+                "--welcome",
+                "a.org",
+            ] {
+                assert!(
+                    parse_all(&[part, "--profile", "folder", other]).is_err(),
+                    "{part} {other}"
+                );
+            }
         }
     }
 

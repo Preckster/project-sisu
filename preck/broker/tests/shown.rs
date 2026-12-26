@@ -467,7 +467,7 @@ fn all_that_show(
                 webview_id: tab,
                 display_list_descriptor: Default::default(),
                 display_list_info_receiver: info.1,
-                display_list_data_receiver: data.1,
+                display_list_data_receiver: data.1.into(),
             }),
         ),
         (
