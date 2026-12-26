@@ -288,7 +288,7 @@ fn test_a_lost_webgl_context_is_restored_if_the_page_asks() {
          var sources = ['void main() { gl_Position = vec4(0); }', \
            'precision mediump float; uniform vec4 u; void main() { gl_FragColor = u; }']; \
          var program = make(shown, sources); \
-         var location = shown.getUniformLocation(program, 'u'); \
+         var uniform = shown.getUniformLocation(program, 'u'); \
          var buffer = shown.createBuffer(); shown.bindBuffer(shown.ARRAY_BUFFER, buffer); \
          shown.enable(shown.SCISSOR_TEST); shown.getExtension('OES_element_index_uint'); \
          two.bindBuffer(two.UNIFORM_BUFFER, two.createBuffer()); \
@@ -329,7 +329,7 @@ fn test_a_lost_webgl_context_is_restored_if_the_page_asks() {
     );
     text(
         "[shown.isBuffer(buffer), shown.isProgram(program), shown.getError(), \
-          (shown.uniform4f(location, 1, 0, 0, 1), shown.getError()), \
+          (shown.uniform4f(uniform, 1, 0, 0, 1), shown.getError()), \
           (shown.bindBuffer(shown.ARRAY_BUFFER, buffer), shown.getError()), \
           (shown.deleteBuffer(buffer), shown.getError()), shown.isBuffer(buffer2)]",
         "false,false,0,1282,1282,1282,true",
