@@ -22,7 +22,8 @@
 //!
 //! **[`read`] trusts nothing:** another process or an old disk may have written the bytes. Every length is checked
 //! against the bytes that are left before memory is taken for it, a count only bounds a loop that reads at least one
-//! byte each time round, and every other wrong byte is an error too.
+//! byte each time round, and every other wrong byte is an error too. The one reservation beyond the input is a
+//! resizable buffer's `maxByteLength`, up to the engine's limit for a buffer, as the sender's own buffer had.
 
 use std::collections::HashMap;
 
