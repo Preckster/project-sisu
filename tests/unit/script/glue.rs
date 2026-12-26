@@ -1069,20 +1069,20 @@ fn a_stub_that_script_can_reach_throws() {
     });
 }
 
-/// `import()` rejects with the same error, in the realm of the page (issue #631).
+/// An `import()` that cannot be resolved rejects in the realm of the page, and `import.meta` of an inline module
+/// script is the document's (issue #1820).
 #[test]
 fn an_import_of_a_page_rejects() {
     in_a_window(|page| {
         page.evaluate_on_global(
-            "import('./a.js').then(() => { globalThis.refused = 'loaded'; }, error => { globalThis.refused = error; });",
+            "import('a').then(() => { globalThis.refused = 'loaded'; }, error => { globalThis.refused = error; });",
         )
         .expect("the script runs");
-        page.check(
-            "
-            return refused instanceof DOMException && refused.name === 'NotSupportedError' &&
-                refused.message === 'importing a module is not written for Boa yet (milestone 6c)';
-            ",
+        page.check("return refused instanceof TypeError;");
+        page.run_module_script(
+            "globalThis.meta = [import.meta.url, import.meta.resolve('https://a.test/x')];",
         );
+        page.check("return meta.join() === 'about:blank,https://a.test/x';");
     });
 }
 

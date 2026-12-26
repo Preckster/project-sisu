@@ -25,7 +25,8 @@ use js::realm::AutoRealm;
 use js::rooted;
 use js::rust::wrappers2::{JS_ClearPendingException, JS_GetPendingException, JS_NewGlobalObject};
 use js::rust::{
-    JSEngine, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, compile_script, execute_script,
+    JSEngine, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, ThreadSafeJSContext, compile_script,
+    execute_script,
 };
 
 /// Runs `test` in the realm of a new global.
@@ -123,6 +124,26 @@ fn a_text_that_is_not_json_is_a_syntax_error() {
             unsafe { JS_ClearPendingException(cx) };
             let holder = create_default_export_module(cx, error.handle());
             check_import(cx, &holder, "value instanceof SyntaxError");
+        }
+    });
+}
+
+/// A request to interrupt the thread, which another thread makes when a page or a worker ends, stops the parser
+/// at a text that is not JSON and after about a thousand values. The caller reads the exception all the same.
+#[test]
+fn a_stopped_json_parse_leaves_an_exception_that_can_be_read() {
+    in_a_realm(|cx| {
+        let long = format!("[{}1]", "1,".repeat(2000));
+        let thread = ThreadSafeJSContext::current();
+        for source in ["{", long.as_str()] {
+            thread.request_interrupt_callback();
+            assert!(compile_json_module(cx, source).is_err(), "not stopped");
+            rooted!(&in(cx) let mut error = UndefinedValue());
+            // SAFETY: the context is in a realm, and the handle is rooted.
+            assert!(unsafe { JS_GetPendingException(cx, error.handle_mut()) });
+            // SAFETY: the same.
+            unsafe { JS_ClearPendingException(cx) };
+            assert!(thread.take_interrupt_request());
         }
     });
 }
