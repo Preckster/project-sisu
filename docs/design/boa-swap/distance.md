@@ -19,15 +19,16 @@
 | Which are far away? | 6c (modules) passes 0.6 to 6.5 %, 6d (structured cloning) 0 to 46 %, 7 (`workers/`) 4 %, 8 (`wasm/`) 0.3 and 2.5 %. 6e (windows across origins) is between, at 18 to 73 %. |
 | Is it many faults or few? | **Few.** Of the 5,384 missing subtests, 4,663 (86 %) name one of five missing parts: WebAssembly, structured cloning, workers, modules, the window of another origin. |
 | What helps the most? | **Structured cloning (6d-1):** 1,465 subtests name it, about 255 of 6e's wait for it too, and no test in a worker can report without it. |
-| Does Boa's build crash more? | Not in these directories: no test ends as `CRASH` on it. |
+| And over all directories? | **53 of 96 meet the gate, 43 do not** ([the whole run](whole-run.md)). Of the 53, 47 have 95 % and 6 pass by the floor for small directories. Those 43 wait for the same missing parts; none needs an issue of its own. |
+| Does Boa's build crash more? | Not in total: 37 tests end as `CRASH` on it and 44 on SpiderMonkey's. But **5 do so on Boa only**, and the gate allows none. |
 | And speed? | **The kernels meet the gate:** 1.8 times SpiderMonkey without compilers, where 3 are allowed (section 3). Pages were not measured in the browser; the benchmark of scripts gives about 1.4 times, where 1.5 are allowed. |
 
 ## 1. The gate, line by line
 
 | The gate asks | Today | Met? | What closes it |
 | --- | --- | --- | --- |
-| In every directory at least 95 % of the subtests that SpiderMonkey's build passes | Measured for the directories of milestones 5 to 8 only (section 2) | **No** | Milestones 6 to 8, then the whole run (10-3) |
-| No test crashes that does not crash on the baseline | In the directories of section 2: none | **So far** | The whole run (10-3) |
+| In every directory at least 95 % of the subtests that SpiderMonkey's build passes | **47 of 96 directories, and 6 more by the floor** for those with fewer than 100 subtests; their 17 missing subtests are named in [the whole run](whole-run.md), section 2 (at `de77a2ec`). 43 are below | **No** | Milestones 6 to 8, then the whole run again |
+| No test crashes that does not crash on the baseline | **5 tests.** One is a panic ([#1866](https://github.com/preck-dev/project-sisu/issues/1866)); in 4 the browser no longer answers ([the whole run](whole-run.md), section 3) | **No** | #1866, and [#1893](https://github.com/preck-dev/project-sisu/issues/1893) for the 4 |
 | Real pages load, scroll and navigate; a first slice of the target sites on both builds | No target site was ever loaded on Boa's build, and the browser window cannot be built on it | **Not measured** | 10-1 ([#1829](https://github.com/preck-dev/project-sisu/issues/1829)) and 10-2 ([#1830](https://github.com/preck-dev/project-sisu/issues/1830)) |
 | The kernels take no more than 3 times SpiderMonkey without compilers | 1.8 times: 2,662 against 1,468 ms (section 3) | **Yes** | Nothing. It is measured again at the gate |
 | A first visit to the heavy sites takes no more than 1.5 times SpiderMonkey without compilers | About 1.4 times, **put together from two runs**: Boa's first baseline of 306.4 s, made 5.2 times faster since, against 42.3 s ([`boa-speed.md`](../boa-speed.md), section 2 and "The distance to 100 times"). That is the scripts alone, with an allocator that the published browser does not have | **Probably, on the benchmark** | One run of both engines side by side, then 10-5 in the browser |
@@ -113,7 +114,7 @@ The raw lines are in [`distance-kernels.txt`](distance-kernels.txt).
 
 ## 4. What this does not say
 
-1. **Nothing about the other directories.** The gate covers all that the baseline has. The whole run on both builds is issue 10-3 ([`measure/whole_run.sh`](measure/whole_run.sh)); how many tests elsewhere wait for the same causes is not known before it.
+1. **Section 2 has the directories of milestones 5 to 8 only.** All the others are in [the whole run](whole-run.md).
 2. **Nothing about pages.** A share of a test directory does not say whether a site works. Issue 10-2 looks at the sites.
 3. **Linux only.** What CI runs on Windows is in [milestone 5's check](milestone-5-check.md), section 6.
 4. **One run of each build.** How much two runs of the same build differ was not measured. Tests that time out can differ from run to run.
