@@ -80,6 +80,9 @@ pub struct WebGLPaint {
     /// up of all Surfman `Surface`s.
     pub(crate) busy_webgl_contexts_map: WebGLContextBusyMap,
 
+    /// Set once: the WebGL thread makes and restores no more contexts.
+    no_more_contexts: Arc<AtomicBool>,
+
     /// The [`WebGLThreads`] for this renderer.
     webgl_threads: WebGLThreads,
 
@@ -340,6 +343,7 @@ impl Paint {
     ) -> bool {
         // In place before the WebGL thread is asked: what it does from then on, a restore of a
         // lost context among it, is on the new adapter.
+        self.painter_surfman_details_map.remove(painter_id);
         let replaced = match (rendering_context.connection(), rendering_context.adapter()) {
             (Some(connection), Some(adapter)) => {
                 self.painter_surfman_details_map.insert(
@@ -351,10 +355,7 @@ impl Paint {
                 );
                 true
             },
-            _ => {
-                self.painter_surfman_details_map.remove(painter_id);
-                false
-            },
+            _ => false,
         };
         // The WebGL thread keeps a device for each painter.
         #[cfg(feature = "webgl")]
