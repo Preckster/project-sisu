@@ -653,13 +653,9 @@ mod tests {
         }
     }
 
-    /// The pixels of the row that have the colour of the shown tab's face, in a line of pixels
-    /// near its top, as their left edges.
-    fn face_of_the_shown_tab(held: &mut Held<'_>) -> Vec<u32> {
-        const WIDE: u32 = 600;
-        const HIGH: u32 = 60;
+    /// The row as the software renderer is given it: drawn anew, in layers.
+    fn draw<'a>(held: &'a mut Held<'_>, bounds: Rectangle) -> &'a mut iced_tiny_skia::Renderer {
         let node = held.layout();
-        let bounds = Rectangle::with_size(iced::Size::new(WIDE as f32, HIGH as f32));
         held.renderer.reset(bounds);
         held.element.as_widget().draw(
             &held.tree,
@@ -672,11 +668,21 @@ mod tests {
             mouse::Cursor::Unavailable,
             &bounds,
         );
-        let mut pixels = tiny_skia::Pixmap::new(WIDE, HIGH).unwrap();
-        let mut mask = tiny_skia::Mask::new(WIDE, HIGH).unwrap();
         let iced_renderer::fallback::Renderer::Secondary(software) = &mut held.renderer else {
             panic!("not the software renderer");
         };
+        software
+    }
+
+    /// The pixels of the row that have the colour of the shown tab's face, in a line of pixels
+    /// near its top, as their left edges.
+    fn face_of_the_shown_tab(held: &mut Held<'_>) -> Vec<u32> {
+        const WIDE: u32 = 600;
+        const HIGH: u32 = 60;
+        let bounds = Rectangle::with_size(iced::Size::new(WIDE as f32, HIGH as f32));
+        let software = draw(held, bounds);
+        let mut pixels = tiny_skia::Pixmap::new(WIDE, HIGH).unwrap();
+        let mut mask = tiny_skia::Mask::new(WIDE, HIGH).unwrap();
         software.draw(
             &mut pixels.as_mut(),
             &mut mask,
@@ -693,6 +699,26 @@ mod tests {
                 [pixel.blue(), pixel.green(), pixel.red()] == [red, green, blue]
             })
             .collect()
+    }
+
+    /// The software renderer paints the whole window again when a picture has one layer more
+    /// or fewer than the one before (issue #1746): a row that moves has the layers that it
+    /// has at rest, from the first picture of the movement on.
+    #[test]
+    fn a_tab_that_opens_or_closes_adds_no_layers_while_the_row_moves() {
+        let start = Instant::now();
+        let millis = Duration::from_millis;
+        let bounds = Rectangle::with_size(iced::Size::new(600.0, 60.0));
+        let mut held = Held::new(row_of(&[1, 2], 1, None, true));
+        held.picture(start, None);
+        for (ids, shown, from) in [(&[1, 2, 3][..], 2, 1000), (&[1, 3][..], 1, 2000)] {
+            held = held.view(row_of(ids, shown, None, true));
+            let layers = [1, 40, 500, 600].map(|after| {
+                held.picture(start + millis(from + after), None);
+                draw(&mut held, bounds).layers().len()
+            });
+            assert_eq!(layers, [layers[3]; 4], "{ids:?}");
+        }
     }
 
     /// The row as a whole, with the part that scrolls, which is as wide as the tabs that are
