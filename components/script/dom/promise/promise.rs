@@ -145,7 +145,6 @@ pub(crate) struct TracedPromise(#[conditional_malloc_size_of] Rc<Promise>);
 /// JavaScript object: an `Rc` with more than one owner reports nothing to Boa's collector, so the promise would
 /// count as held from outside, and with it the window (issue #1875; `bindings/shared.rs`).
 impl Clone for TracedPromise {
-    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     fn clone(&self) -> Self {
         #[cfg(feature = "spidermonkey")]
         {
