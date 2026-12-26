@@ -1401,6 +1401,19 @@ jobs:
         timeout-minutes: 10
         run: python3 tests/boa/tab-close/run.py target/debug/servoshell --multiprocess
 
+      # Dedicated workers (issue #1827): one starts and imports a script, an endless one ends at terminate() and when
+      # its page is closed, and a thousand leave no thread. The program that the step above built.
+      - name: Dedicated workers on the Boa build (tests/boa/worker)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: python3 tests/boa/worker/run.py target/debug/servoshell
+
+      # The same with the workers in content processes.
+      - name: Dedicated workers on the Boa build with content processes (tests/boa/worker)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: python3 tests/boa/worker/run.py target/debug/servoshell --multiprocess
+
       # The browser window on Boa (issue #1829, docs/building.md, "Building with Boa"): it brings no
       # SpiderMonkey, and passes its self-check in one process, with content processes and with the test
       # lockdown. The page tests of preck-shell are not run on Boa.

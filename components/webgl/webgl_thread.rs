@@ -395,6 +395,38 @@ impl Default for GLState {
     }
 }
 
+/// The steps of making a WebGL context that can fail once surfman has made its context.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SetUpStep {
+    CreateSurface,
+    BindSurface,
+    MakeCurrent,
+    CreateSwapChain,
+    GetSwapChain,
+    ResizeSwapChain,
+    MakeCurrentAgain,
+    SurfaceInfo,
+}
+
+/// Before a surface of `ctx` is destroyed: surfman deletes its GL objects by name in whatever
+/// context is current. On Linux `create_context` leaves the new one current, but not every
+/// backend of surfman does, so this does not rest on it. If `ctx` cannot be made current,
+/// none is.
+fn make_current_or_none(device: &Device, ctx: &Context) {
+    if device.make_context_current(ctx).is_err() {
+        let _ = device.make_no_context_current();
+    }
+}
+
+/// What [`WebGLThread::set_up_context`] found out about a new context.
+struct SetUpContext {
+    gl: Rc<Gl>,
+    gl_version: GLVersion,
+    limits: webgl::GLLimits,
+    size: Size2D<u32>,
+    framebuffer: Option<NativeFramebuffer>,
+}
+
 /// A WebGLThread manages the life cycle and message multiplexing of
 /// a set of WebGLContexts living in the same thread.
 pub(crate) struct WebGLThread {
@@ -430,6 +462,9 @@ pub(crate) struct WebGLThread {
     busy_webgl_context_map: WebGLContextBusyMap,
     /// The contexts that wait for the translation of a shader. The thread itself does not.
     waiting: Waiting,
+    /// For the tests: the step at which making a context fails.
+    #[cfg(test)]
+    failing_step: Option<SetUpStep>,
 
     #[cfg(feature = "webxr")]
     /// The bridge to WebXR
@@ -508,6 +543,8 @@ impl WebGLThread {
             painter_surfman_details_map,
             busy_webgl_context_map,
             waiting: Waiting::new(STACK_SIZE),
+            #[cfg(test)]
+            failing_step: None,
             #[cfg(feature = "webxr")]
             webxr_bridge: Some(WebXRBridge::new(webxr_init)),
         }
@@ -1037,25 +1074,10 @@ impl WebGLThread {
             requested_size.width.min(SAFE_VIEWPORT_DIMS[0]).max(1),
             requested_size.height.min(SAFE_VIEWPORT_DIMS[1]).max(1),
         );
-        let surface_type = SurfaceType::Generic {
-            size: safe_size.to_i32(),
-        };
-        let surface_access = self.surface_access();
 
         let mut ctx = device
             .create_context(&context_descriptor, None)
             .map_err(|err| format!("Failed to create the GL context: {:?}", err))?;
-        let surface = device
-            .create_surface(&ctx, surface_access, surface_type)
-            .map_err(|err| format!("Failed to create the initial surface: {:?}", err))?;
-        device
-            .bind_surface_to_context(&mut ctx, surface)
-            .map_err(|err| format!("Failed to bind initial surface: {:?}", err))?;
-        // https://github.com/pcwalton/surfman/issues/7
-        device
-            .make_context_current(&ctx)
-            .map_err(|err| format!("Failed to make new context current: {:?}", err))?;
-
         let context_id = restored.unwrap_or_else(|| {
             WebGLContextId(
                 self.external_image_id_manager
@@ -1064,65 +1086,32 @@ impl WebGLThread {
             )
         });
 
-        self.webrender_swap_chains
-            .create_attached_swap_chain(context_id, &*device, &mut ctx, surface_access)
-            .map_err(|err| format!("Failed to create swap chain: {:?}", err))?;
-
-        let Some(swap_chain) = self.webrender_swap_chains.get(context_id) else {
-            return Err("Failed to get the swap chain".into());
-        };
-
-        debug!(
-            "Created webgl context {:?}/{:?}",
+        // surfman panics on the drop of a context that was not destroyed, which would end
+        // this thread and with it the WebGL of every page: no `?` between here and the insert.
+        let set_up = self.set_up_context(
             context_id,
-            device.context_id(&ctx),
+            &device,
+            &mut ctx,
+            webgl_version,
+            api_type,
+            requested_size,
+            safe_size,
         );
-
-        let descriptor = device.context_descriptor(&ctx);
-        let descriptor_attributes = device.context_descriptor_attributes(&descriptor);
-        let gl_version = descriptor_attributes.version;
-
-        // On macOS, OpenGL.framework exports the core vertex array entry points even in
-        // a legacy (GL 2.1) context, where calling them fails with GL_INVALID_OPERATION.
-        // glow only falls back to the *APPLE entry points when the core ones fail to load,
-        // so hand it the APPLE ones under the core names.
-        // <https://github.com/servo/servo/issues/50104>
-        // <https://github.com/grovesNL/glow/issues/377>
-        let use_apple_vertex_array =
-            cfg!(target_os = "macos") && api_type == GlType::Gl && gl_version.major < 3;
-        let gl = unsafe {
-            Rc::new(glow::Context::from_loader_function(|symbol_name| {
-                let symbol_name = match symbol_name {
-                    "glGenVertexArrays" if use_apple_vertex_array => "glGenVertexArraysAPPLE",
-                    "glBindVertexArray" if use_apple_vertex_array => "glBindVertexArrayAPPLE",
-                    "glDeleteVertexArrays" if use_apple_vertex_array => "glDeleteVertexArraysAPPLE",
-                    "glIsVertexArray" if use_apple_vertex_array => "glIsVertexArrayAPPLE",
-                    symbol_name => symbol_name,
-                };
-                device.get_proc_address(&ctx, symbol_name)
-            }))
+        let SetUpContext {
+            gl,
+            gl_version,
+            limits,
+            size,
+            framebuffer,
+        } = match set_up {
+            Ok(set_up) => set_up,
+            Err(error) => {
+                self.discard_unfinished_context(context_id, &device, ctx);
+                return Err(error);
+            },
         };
-
-        let limits = GLLimits::detect(&gl, webgl_version);
-
-        let size = clamp_viewport(&gl, requested_size);
-        debug_assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR);
-
-        if safe_size != size {
-            debug!("Resizing swap chain from {:?} to {:?}", safe_size, size);
-            swap_chain
-                .resize(&device, &mut ctx, size.to_i32())
-                .map_err(|err| format!("Failed to resize swap chain: {:?}", err))?;
-        }
 
         let has_alpha = requested_flags.contains(ContextAttributeFlags::ALPHA);
-
-        device.make_context_current(&ctx).unwrap();
-        let framebuffer = device
-            .context_surface_info(&ctx)
-            .map_err(|err| format!("Failed to get context surface info: {:?}", err))?
-            .ok_or_else(|| "Failed to get context surface info".to_string())?
-            .framebuffer_object;
 
         unsafe {
             gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
@@ -1207,6 +1196,153 @@ impl WebGLThread {
         }
 
         Ok((context_id, limits, size))
+    }
+
+    /// The steps of making a context that can fail after surfman has made it. The caller
+    /// destroys the context if one does.
+    #[expect(clippy::too_many_arguments)]
+    fn set_up_context(
+        &self,
+        context_id: WebGLContextId,
+        device: &Device,
+        ctx: &mut Context,
+        webgl_version: WebGLVersion,
+        api_type: GlType,
+        requested_size: Size2D<u32>,
+        safe_size: Size2D<u32>,
+    ) -> Result<SetUpContext, String> {
+        let surface_access = self.surface_access();
+        let surface_type = SurfaceType::Generic {
+            size: safe_size.to_i32(),
+        };
+        let mut surface = device
+            .create_surface(ctx, surface_access, surface_type)
+            .map_err(|err| format!("Failed to create the initial surface: {:?}", err))?;
+        if let Err(error) = self.check_step(SetUpStep::CreateSurface) {
+            // Not bound yet, so the context does not take it with it.
+            make_current_or_none(device, ctx);
+            let _ = device.destroy_surface(ctx, &mut surface);
+            return Err(error);
+        }
+        let bound = match self.check_step(SetUpStep::BindSurface) {
+            Ok(()) => device.bind_surface_to_context(ctx, surface),
+            Err(_) => Err((surfman::Error::Failed, surface)),
+        };
+        if let Err((err, mut surface)) = bound {
+            make_current_or_none(device, ctx);
+            let _ = device.destroy_surface(ctx, &mut surface);
+            return Err(format!("Failed to bind initial surface: {:?}", err));
+        }
+        // https://github.com/pcwalton/surfman/issues/7
+        self.check_step(SetUpStep::MakeCurrent)?;
+        device
+            .make_context_current(ctx)
+            .map_err(|err| format!("Failed to make new context current: {:?}", err))?;
+
+        self.webrender_swap_chains
+            .create_attached_swap_chain(context_id, device, ctx, surface_access)
+            .map_err(|err| format!("Failed to create swap chain: {:?}", err))?;
+        self.check_step(SetUpStep::CreateSwapChain)?;
+
+        let Some(swap_chain) = self.webrender_swap_chains.get(context_id) else {
+            return Err("Failed to get the swap chain".into());
+        };
+        self.check_step(SetUpStep::GetSwapChain)?;
+
+        debug!(
+            "Created webgl context {:?}/{:?}",
+            context_id,
+            device.context_id(ctx),
+        );
+
+        let descriptor = device.context_descriptor(ctx);
+        let descriptor_attributes = device.context_descriptor_attributes(&descriptor);
+        let gl_version = descriptor_attributes.version;
+
+        // On macOS, OpenGL.framework exports the core vertex array entry points even in
+        // a legacy (GL 2.1) context, where calling them fails with GL_INVALID_OPERATION.
+        // glow only falls back to the *APPLE entry points when the core ones fail to load,
+        // so hand it the APPLE ones under the core names.
+        // <https://github.com/servo/servo/issues/50104>
+        // <https://github.com/grovesNL/glow/issues/377>
+        let use_apple_vertex_array =
+            cfg!(target_os = "macos") && api_type == GlType::Gl && gl_version.major < 3;
+        let gl = unsafe {
+            Rc::new(glow::Context::from_loader_function(|symbol_name| {
+                let symbol_name = match symbol_name {
+                    "glGenVertexArrays" if use_apple_vertex_array => "glGenVertexArraysAPPLE",
+                    "glBindVertexArray" if use_apple_vertex_array => "glBindVertexArrayAPPLE",
+                    "glDeleteVertexArrays" if use_apple_vertex_array => "glDeleteVertexArraysAPPLE",
+                    "glIsVertexArray" if use_apple_vertex_array => "glIsVertexArrayAPPLE",
+                    symbol_name => symbol_name,
+                };
+                device.get_proc_address(ctx, symbol_name)
+            }))
+        };
+
+        let limits = GLLimits::detect(&gl, webgl_version);
+
+        let size = clamp_viewport(&gl, requested_size);
+        debug_assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR);
+
+        if safe_size != size {
+            debug!("Resizing swap chain from {:?} to {:?}", safe_size, size);
+            swap_chain
+                .resize(device, ctx, size.to_i32())
+                .map_err(|err| format!("Failed to resize swap chain: {:?}", err))?;
+            self.check_step(SetUpStep::ResizeSwapChain)?;
+        }
+
+        self.check_step(SetUpStep::MakeCurrentAgain)?;
+        device
+            .make_context_current(ctx)
+            .map_err(|err| format!("Failed to make new context current: {:?}", err))?;
+        let framebuffer = device
+            .context_surface_info(ctx)
+            .map_err(|err| format!("Failed to get context surface info: {:?}", err))?
+            .ok_or_else(|| "Failed to get context surface info".to_string())?
+            .framebuffer_object;
+        self.check_step(SetUpStep::SurfaceInfo)?;
+
+        Ok(SetUpContext {
+            gl,
+            gl_version,
+            limits,
+            size,
+            framebuffer,
+        })
+    }
+
+    /// Fails for the step that a test has named.
+    fn check_step(&self, step: SetUpStep) -> Result<(), String> {
+        #[cfg(test)]
+        if self.failing_step == Some(step) {
+            return Err(format!("A test lets {step:?} fail"));
+        }
+        let _ = step;
+        Ok(())
+    }
+
+    /// Destroys a context that could not be set up, with what it holds by then.
+    fn discard_unfinished_context(
+        &self,
+        context_id: WebGLContextId,
+        device: &Device,
+        mut ctx: Context,
+    ) {
+        make_current_or_none(device, &ctx);
+        // The swap chain first, if there is one: it is for this context only.
+        if let Err(error) = self
+            .webrender_swap_chains
+            .destroy(context_id, device, &mut ctx)
+        {
+            warn!("Could not free the swap chain of an unfinished WebGL context: {error:?}");
+        }
+        if let Err(error) = device.destroy_context(&mut ctx) {
+            warn!("Could not free an unfinished WebGL context: {error:?}");
+            // surfman panics on the drop of a context that was not destroyed.
+            std::mem::forget(ctx);
+        }
     }
 
     /// Resizes a WebGLContext
@@ -5593,6 +5729,127 @@ mod tests {
                 "{format:?} HALF_FLOAT"
             );
         }
+    }
+
+    /// A step that fails after surfman has made its context ends that request only: the
+    /// context is destroyed (surfman panics on the drop of one that is not, which would end
+    /// the thread for every page) and the next context is made.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_context_that_cannot_be_made_ends_its_own_request_only() {
+        use paint_api::PainterSurfmanDetails;
+        use servo_base::generic_channel::channel;
+        use servo_base::id::{TEST_PAINTER_ID, TEST_WEBVIEW_ID};
+
+        let connection = surfman::Connection::new().expect("a connection");
+        let adapter = connection
+            .create_software_adapter()
+            .expect("a software adapter");
+        let painters = PainterSurfmanDetailsMap::default();
+        painters.insert(
+            TEST_PAINTER_ID,
+            PainterSurfmanDetails {
+                connection,
+                adapter,
+            },
+        );
+        let (sender, receiver) = channel().expect("a channel");
+        let thread_sender = sender.clone();
+        let swap_chains = SwapChains::new();
+        #[cfg(feature = "webxr")]
+        let webxr_init = crate::webxr::WebXRBridgeInit::new(sender.clone());
+        let mut thread = WebGLThread::new(WebGLThreadInit {
+            no_more_contexts: Default::default(),
+            paint_api: CrossProcessPaintApi::dummy(),
+            external_image_id_manager: WebRenderExternalImageIdManager::default(),
+            sender,
+            receiver,
+            webrender_swap_chains: swap_chains.clone(),
+            painter_surfman_details_map: painters,
+            busy_webgl_context_map: Default::default(),
+            #[cfg(feature = "webxr")]
+            webxr_init,
+        });
+        // Larger than the size that the context is first made with, so that the swap chain
+        // is resized too.
+        let create = |thread: &mut WebGLThread| {
+            thread.create_webgl_context(
+                None,
+                TEST_WEBVIEW_ID,
+                WebGLVersion::WebGL1,
+                Size2D::new(SAFE_VIEWPORT_DIMS[0] + 1, 4),
+                GLContextAttributes {
+                    alpha: true,
+                    depth: true,
+                    stencil: true,
+                    antialias: false,
+                    premultiplied_alpha: true,
+                    preserve_drawing_buffer: false,
+                },
+            )
+        };
+
+        // Another page's context, current when the next one is asked for: a failed request
+        // must leave its surface alone. GL names start low in each context.
+        let (other_id, ..) = create(&mut thread).expect("another context");
+        let other_framebuffer = |thread: &mut WebGLThread| {
+            // Made current again: a failed request leaves another one, or none.
+            thread.bound_context_id = None;
+            let data = thread
+                .make_current_if_needed(other_id)
+                .expect("the other context");
+            let framebuffer = data
+                .device
+                .context_surface_info(&data.ctx)
+                .expect("its surface information")
+                .expect("its surface")
+                .framebuffer_object
+                .expect("its framebuffer");
+            (data.gl.clone(), framebuffer)
+        };
+
+        for step in [
+            SetUpStep::CreateSurface,
+            SetUpStep::BindSurface,
+            SetUpStep::MakeCurrent,
+            SetUpStep::CreateSwapChain,
+            SetUpStep::GetSwapChain,
+            SetUpStep::ResizeSwapChain,
+            SetUpStep::MakeCurrentAgain,
+            SetUpStep::SurfaceInfo,
+        ] {
+            let (gl, framebuffer) = other_framebuffer(&mut thread);
+            assert!(unsafe { gl.is_framebuffer(framebuffer) }, "{step:?}");
+            thread.failing_step = Some(step);
+            assert!(create(&mut thread).is_err(), "{step:?}");
+            assert_eq!(thread.contexts.len(), 1, "{step:?}");
+            let (gl, framebuffer) = other_framebuffer(&mut thread);
+            assert!(
+                unsafe { gl.is_framebuffer(framebuffer) },
+                "{step:?} deleted the other context's framebuffer"
+            );
+            assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR, "{step:?}");
+
+            thread.failing_step = None;
+            let (context_id, ..) = create(&mut thread).expect("a context after a failed one");
+            // Ids go up by one: the one before this was the failed request's.
+            assert!(
+                swap_chains.get(WebGLContextId(context_id.0 - 1)).is_none(),
+                "{step:?} left a swap chain"
+            );
+            thread.remove_webgl_context(context_id);
+        }
+
+        // The same when a lost context is restored: it stays lost, and can be restored.
+        let (lost_id, ..) = create(&mut thread).expect("a context to lose");
+        thread.lose_contexts(TEST_PAINTER_ID, &WebGLChan(thread_sender));
+        thread.failing_step = Some(SetUpStep::SurfaceInfo);
+        assert!(thread.restore_webgl_context(lost_id).is_err());
+        assert!(thread.lost_contexts.contains_key(&lost_id));
+        assert!(swap_chains.get(lost_id).is_none(), "a swap chain stayed");
+        thread.failing_step = None;
+        assert_eq!(thread.restore_webgl_context(lost_id), Ok(()));
+        thread.remove_webgl_context(lost_id);
     }
 
     /// A swap and a new image for a context that is lost do not ask its device, which is gone:
