@@ -24,7 +24,7 @@ use script_bindings::reflector::{
     AssociatedMemory, Reflector, reflect_weak_referenceable_dom_object,
 };
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::GenericSharedMemory;
+use servo_base::generic_channel::{GenericReceiver, GenericSharedMemory};
 use servo_base::{Epoch, generic_channel};
 use servo_canvas_traits::webgl::WebGLError::*;
 use servo_canvas_traits::webgl::{
@@ -35,6 +35,7 @@ use servo_canvas_traits::webgl::{
     bytes_per_pixel, webgl_channel,
 };
 use servo_config::pref;
+use stylo_atoms::Atom;
 use webrender_api::ImageKey;
 
 use crate::canvas_context::{CanvasContext, HTMLCanvasElementOrOffscreenCanvas};
@@ -58,6 +59,7 @@ use crate::dom::bindings::codegen::UnionTypes::{
 use crate::dom::bindings::conversions::DerivedFrom;
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomOnceCell, DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
@@ -181,11 +183,11 @@ fn is_stencil_face(face: u32) -> bool {
 pub(crate) fn uniform_get<T, F>(triple: (&WebGLRenderingContext, WebGLProgramId, i32), f: F) -> T
 where
     F: FnOnce(WebGLProgramId, i32, generic_channel::GenericSender<T>) -> WebGLCommand,
-    T: for<'de> Deserialize<'de> + Serialize,
+    T: for<'de> Deserialize<'de> + Serialize + Default,
 {
     let (sender, receiver) = webgl_channel().unwrap();
     triple.0.send_command(f(triple.1, triple.2, sender));
-    receiver.recv().unwrap()
+    triple.0.answer(receiver).unwrap_or_default()
 }
 
 pub(crate) fn uniform_typed<T>(
@@ -267,6 +269,8 @@ pub(crate) struct WebGLRenderingContext {
     last_error: Cell<Option<WebGLError>>,
     /// Whether a draw that the WebGL thread may refuse was sent since it was asked for its errors.
     refusable_draw_sent: Cell<bool>,
+    /// The graphics device under the context is gone ([`Self::lose`]).
+    lost: Cell<bool>,
     texture_packing_alignment: Cell<u8>,
     texture_unpacking_settings: Cell<TextureUnpacking>,
     // TODO(nox): Should be Cell<u8>.
@@ -332,7 +336,9 @@ impl WebGLRenderingContext {
                 sender,
             ))
             .unwrap();
-        let result = receiver.recv().unwrap();
+        let result = receiver
+            .recv()
+            .unwrap_or_else(|_| Err("The WebGL thread did not answer".into()));
         result.map(|ctx_data| {
             let max_combined_texture_image_units = ctx_data.limits.max_combined_texture_image_units;
             let max_vertex_attribs = ctx_data.limits.max_vertex_attribs as usize;
@@ -346,6 +352,7 @@ impl WebGLRenderingContext {
                 canvas,
                 last_error: Cell::new(None),
                 refusable_draw_sent: Cell::new(false),
+                lost: Cell::new(false),
                 texture_packing_alignment: Cell::new(4),
                 texture_unpacking_settings: Cell::new(TextureUnpacking::CONVERT_COLORSPACE),
                 texture_unpacking_alignment: Cell::new(4),
@@ -400,11 +407,11 @@ impl WebGLRenderingContext {
             size,
             attrs,
         ) {
-            Ok(ctx) => Some(reflect_weak_referenceable_dom_object(
-                cx,
-                Rc::new(ctx),
-                global,
-            )),
+            Ok(ctx) => {
+                let ctx = reflect_weak_referenceable_dom_object(cx, Rc::new(ctx), global);
+                global.track_webgl_context(&ctx);
+                Some(ctx)
+            },
             Err(msg) => {
                 error!("Couldn't create WebGLRenderingContext: {}", msg);
                 let event = WebGLContextEvent::new(
@@ -433,7 +440,7 @@ impl WebGLRenderingContext {
     }
 
     pub(crate) fn update_rendering(&self, canvas_epoch: Epoch) -> bool {
-        if !self.onscreen() {
+        if !self.onscreen() || self.lost.get() {
             return false;
         }
 
@@ -455,6 +462,62 @@ impl WebGLRenderingContext {
 
     pub(crate) fn webgl_version(&self) -> WebGLVersion {
         self.webgl_version
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        self.lost.get()
+    }
+
+    /// The graphics device under the context is gone (#1416): from now on nothing is sent for
+    /// it, `getError` says so once, and `webglcontextlost` is fired.
+    ///
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#5.15.2>
+    pub(crate) fn lose(&self) {
+        if self.lost.replace(true) {
+            return;
+        }
+        self.last_error.set(Some(WebGLError::ContextLost));
+        self.refusable_draw_sent.set(false);
+        let this = Trusted::new(self);
+        self.global()
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue(task!(webgl_context_lost: move |cx| {
+                this.root().fire_context_lost(cx);
+            }));
+    }
+
+    fn fire_context_lost(&self, cx: &mut JSContext) {
+        let event = WebGLContextEvent::new(
+            cx,
+            &self.global(),
+            Atom::from("webglcontextlost"),
+            EventBubbles::DoesNotBubble,
+            EventCancelable::Cancelable,
+            DOMString::new(),
+        );
+        match &self.canvas {
+            HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(canvas) => {
+                event.upcast::<Event>().fire(cx, canvas.upcast());
+            },
+            HTMLCanvasElementOrOffscreenCanvas::OffscreenCanvas(canvas) => {
+                event.upcast::<Event>().fire(cx, canvas.upcast());
+            },
+        }
+    }
+
+    /// What the WebGL thread answers, and every wait for it goes through here. No answer means
+    /// that the context is lost: the thread drops what names a context that it does not have,
+    /// and the sender of the answer with it.
+    pub(crate) fn answer<T>(&self, receiver: GenericReceiver<T>) -> Option<T>
+    where
+        T: for<'de> Deserialize<'de> + Serialize,
+    {
+        let answer = receiver.recv().ok();
+        if answer.is_none() {
+            self.lose();
+        }
+        answer
     }
 
     pub(crate) fn api_type(&self) -> GlType {
@@ -610,6 +673,10 @@ impl WebGLRenderingContext {
 
     #[inline]
     pub(crate) fn send_with_fallibility(&self, command: WebGLCommand, fallibility: Operation) {
+        // A sender of an answer goes with the command, and so the wait for it ends.
+        if self.lost.get() {
+            return;
+        }
         let result = self
             .droppable
             .webgl_sender
@@ -626,6 +693,11 @@ impl WebGLRenderingContext {
 
     #[track_caller]
     pub(crate) fn webgl_error(&self, err: WebGLError) {
+        // A lost context has no errors but the loss itself.
+        if self.lost.get() {
+            return;
+        }
+
         // TODO(emilio): Add useful debug messages to this
         warn!(
             "WebGL error: {:?}, previous error was {:?}, caller: {}",
@@ -1409,7 +1481,7 @@ impl WebGLRenderingContext {
     fn get_gl_extensions(&self) -> String {
         let (sender, receiver) = webgl_channel().unwrap();
         self.send_command(WebGLCommand::GetExtensions(sender));
-        receiver.recv().unwrap()
+        self.answer(receiver).unwrap_or_default()
     }
 
     // https://www.khronos.org/registry/webgl/extensions/ANGLE_instanced_arrays/
@@ -1603,7 +1675,7 @@ impl WebGLRenderingContext {
         }
         let (sender, receiver) = webgl_channel()?;
         self.send_command(WebGLCommand::TakeDrawError(sender));
-        receiver.recv().ok()?.then_some(InvalidOperation)
+        self.answer(receiver)?.then_some(InvalidOperation)
     }
 
     pub(crate) fn vertex_attrib_divisor(&self, cx: &mut JSContext, index: u32, divisor: u32) {
@@ -1655,9 +1727,8 @@ impl WebGLRenderingContext {
     ) -> Option<DomRoot<WebGLVertexArrayObjectOES>> {
         let (sender, receiver) = webgl_channel().unwrap();
         self.send_command(WebGLCommand::CreateVertexArray(sender));
-        receiver
-            .recv()
-            .unwrap()
+        self.answer(receiver)
+            .flatten()
             .map(|id| WebGLVertexArrayObjectOES::new(cx, self, Some(id)))
     }
 
@@ -1667,9 +1738,8 @@ impl WebGLRenderingContext {
     ) -> Option<DomRoot<WebGLVertexArrayObject>> {
         let (sender, receiver) = webgl_channel().unwrap();
         self.send_command(WebGLCommand::CreateVertexArray(sender));
-        receiver
-            .recv()
-            .unwrap()
+        self.answer(receiver)
+            .flatten()
             .map(|id| WebGLVertexArrayObject::new(cx, self, Some(id)))
     }
 
@@ -1722,19 +1792,21 @@ impl WebGLRenderingContext {
     }
 
     pub(crate) fn is_vertex_array(&self, vao: Option<&WebGLVertexArrayObjectOES>) -> bool {
-        vao.is_some_and(|vao| {
-            // The default vertex array has no id and should never be passed around.
-            assert!(vao.id().is_some());
-            self.validate_ownership(vao).is_ok() && vao.ever_bound() && !vao.is_deleted()
-        })
+        !self.lost.get() &&
+            vao.is_some_and(|vao| {
+                // The default vertex array has no id and should never be passed around.
+                assert!(vao.id().is_some());
+                self.validate_ownership(vao).is_ok() && vao.ever_bound() && !vao.is_deleted()
+            })
     }
 
     pub(crate) fn is_vertex_array_webgl2(&self, vao: Option<&WebGLVertexArrayObject>) -> bool {
-        vao.is_some_and(|vao| {
-            // The default vertex array has no id and should never be passed around.
-            assert!(vao.id().is_some());
-            self.validate_ownership(vao).is_ok() && vao.ever_bound() && !vao.is_deleted()
-        })
+        !self.lost.get() &&
+            vao.is_some_and(|vao| {
+                // The default vertex array has no id and should never be passed around.
+                assert!(vao.id().is_some());
+                self.validate_ownership(vao).is_ok() && vao.ever_bound() && !vao.is_deleted()
+            })
     }
 
     pub(crate) fn bind_vertex_array(&self, vao: Option<&WebGLVertexArrayObjectOES>) {
@@ -1798,7 +1870,7 @@ impl WebGLRenderingContext {
             stencil: depth_stencil & constants::STENCIL_BUFFER_BIT != 0,
             cleared: sender,
         });
-        receiver.recv().unwrap_or(false)
+        self.answer(receiver).unwrap_or(false)
     }
 
     pub(crate) fn extension_manager(&self) -> &WebGLExtensions {
@@ -2511,6 +2583,9 @@ impl CanvasContext for WebGLRenderingContext {
     }
 
     fn resize(&self) {
+        if self.lost.get() {
+            return;
+        }
         let size = self.size().cast();
 
         let (sender, receiver) = webgl_channel().unwrap();
@@ -2520,19 +2595,23 @@ impl CanvasContext for WebGLRenderingContext {
             .send_resize(size, sender, size_sender)
             .unwrap();
 
-        let size = size_receiver
-            .recv()
-            .expect("Could not receive size from webgl thread");
+        let Some(size) = self.answer(size_receiver) else {
+            return;
+        };
         let area = size.cast::<usize>().area();
 
         self.size.set(size);
 
         self.reflector_.update_memory_size(self, area * 4);
 
-        if let Err(msg) = receiver.recv().unwrap() {
-            error!("Error resizing WebGLContext: {}", msg);
-            return;
-        };
+        match self.answer(receiver) {
+            Some(Ok(())) => {},
+            Some(Err(msg)) => {
+                error!("Error resizing WebGLContext: {}", msg);
+                return;
+            },
+            None => return,
+        }
 
         // ClearColor needs to be restored because after a resize the GLContext is recreated
         // and the framebuffer is cleared using the default black transparent color.
@@ -2606,7 +2685,7 @@ impl CanvasContext for WebGLRenderingContext {
             constants::UNSIGNED_BYTE,
             sender,
         ));
-        let (gl_data, alpha_mode) = receiver.recv().unwrap();
+        let (gl_data, alpha_mode) = self.answer(receiver)?;
         // GL pixel rows are bottom-up, needs y-flip before making snapshot
         let mut data = gl_data.to_vec();
         pixels::flip_y_rgba8_image_inplace(size, &mut data);
@@ -2675,7 +2754,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
     fn Finish(&self) {
         let (sender, receiver) = webgl_channel().unwrap();
         self.send_command(WebGLCommand::Finish(sender));
-        receiver.recv().unwrap()
+        self.answer(receiver);
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
@@ -2708,6 +2787,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn GetParameter(&self, cx: &mut JSContext, parameter: u32, mut retval: MutableHandleValue) {
+        if self.lost.get() {
+            return retval.set(NullValue());
+        }
+
         if !self
             .extension_manager
             .is_get_parameter_name_enabled(parameter)
@@ -2815,7 +2898,9 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 };
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterString(param, sender));
-                receiver.recv().unwrap().to_jsval(cx, retval);
+                self.answer(receiver)
+                    .unwrap_or_default()
+                    .to_jsval(cx, retval);
                 return;
             },
             constants::SHADING_LANGUAGE_VERSION => {
@@ -2899,58 +2984,76 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             Parameter::Bool(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterBool(param, sender));
-                retval.set(BooleanValue(receiver.recv().unwrap()))
+                retval.set(BooleanValue(self.answer(receiver).unwrap_or_default()))
             },
             Parameter::Bool4(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterBool4(param, sender));
-                receiver.recv().unwrap().to_jsval(cx, retval);
+                self.answer(receiver)
+                    .unwrap_or_default()
+                    .to_jsval(cx, retval);
             },
             Parameter::Int(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterInt(param, sender));
-                retval.set(Int32Value(receiver.recv().unwrap()))
+                retval.set(Int32Value(self.answer(receiver).unwrap_or_default()))
             },
             Parameter::UInt(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterUInt(param, sender));
-                retval.set(UInt32Value(receiver.recv().unwrap()))
+                retval.set(UInt32Value(self.answer(receiver).unwrap_or_default()))
             },
             Parameter::Int2(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterInt2(param, sender));
                 rooted!(&in(cx) let mut rval = ptr::null_mut::<JSObject>());
-                create_buffer_source::<Int32>(cx, &receiver.recv().unwrap(), rval.handle_mut())
-                    .unwrap();
+                create_buffer_source::<Int32>(
+                    cx,
+                    &self.answer(receiver).unwrap_or_default(),
+                    rval.handle_mut(),
+                )
+                .unwrap();
                 retval.set(ObjectValue(rval.get()))
             },
             Parameter::Int4(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterInt4(param, sender));
                 rooted!(&in(cx) let mut rval = ptr::null_mut::<JSObject>());
-                create_buffer_source::<Int32>(cx, &receiver.recv().unwrap(), rval.handle_mut())
-                    .unwrap();
+                create_buffer_source::<Int32>(
+                    cx,
+                    &self.answer(receiver).unwrap_or_default(),
+                    rval.handle_mut(),
+                )
+                .unwrap();
                 retval.set(ObjectValue(rval.get()))
             },
             Parameter::Float(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterFloat(param, sender));
-                retval.set(DoubleValue(receiver.recv().unwrap() as f64))
+                retval.set(DoubleValue(self.answer(receiver).unwrap_or_default() as f64))
             },
             Parameter::Float2(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterFloat2(param, sender));
                 rooted!(&in(cx) let mut rval = ptr::null_mut::<JSObject>());
-                create_buffer_source::<Float32>(cx, &receiver.recv().unwrap(), rval.handle_mut())
-                    .unwrap();
+                create_buffer_source::<Float32>(
+                    cx,
+                    &self.answer(receiver).unwrap_or_default(),
+                    rval.handle_mut(),
+                )
+                .unwrap();
                 retval.set(ObjectValue(rval.get()))
             },
             Parameter::Float4(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetParameterFloat4(param, sender));
                 rooted!(&in(cx) let mut rval = ptr::null_mut::<JSObject>());
-                create_buffer_source::<Float32>(cx, &receiver.recv().unwrap(), rval.handle_mut())
-                    .unwrap();
+                create_buffer_source::<Float32>(
+                    cx,
+                    &self.answer(receiver).unwrap_or_default(),
+                    rval.handle_mut(),
+                )
+                .unwrap();
                 retval.set(ObjectValue(rval.get()))
             },
         }
@@ -3018,24 +3121,29 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             TexParameter::Float(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetTexParameterFloat(target, param, sender));
-                retval.set(DoubleValue(receiver.recv().unwrap() as f64))
+                retval.set(DoubleValue(self.answer(receiver).unwrap_or_default() as f64))
             },
             TexParameter::Int(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetTexParameterInt(target, param, sender));
-                retval.set(Int32Value(receiver.recv().unwrap()))
+                retval.set(Int32Value(self.answer(receiver).unwrap_or_default()))
             },
             TexParameter::Bool(param) => {
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetTexParameterBool(target, param, sender));
-                retval.set(BooleanValue(receiver.recv().unwrap()))
+                retval.set(BooleanValue(self.answer(receiver).unwrap_or_default()))
             },
         }
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn GetError(&self) -> u32 {
-        let error = self.last_error.take().or_else(|| self.take_draw_error());
+        // Asked in this order: the question about draws may find the context lost.
+        let error = self
+            .last_error
+            .take()
+            .or_else(|| self.take_draw_error())
+            .or_else(|| self.last_error.take());
         if let Some(error) = error {
             match error {
                 WebGLError::InvalidEnum => constants::INVALID_ENUM,
@@ -3054,6 +3162,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
     fn GetContextAttributes(&self) -> Option<WebGLContextAttributes> {
         let (sender, receiver) = webgl_channel().unwrap();
 
+        if self.lost.get() {
+            return None;
+        }
+
         // If the send does not succeed, assume context lost
         let backtrace = capture_webgl_backtrace();
         if self
@@ -3065,7 +3177,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             return None;
         }
 
-        let attrs = receiver.recv().unwrap();
+        let attrs = self.answer(receiver)?;
 
         Some(WebGLContextAttributes {
             alpha: attrs.alpha,
@@ -3081,11 +3193,14 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.13>
     fn IsContextLost(&self) -> bool {
-        false
+        self.lost.get()
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.14>
     fn GetSupportedExtensions(&self) -> Option<Vec<DOMString>> {
+        if self.lost.get() {
+            return None;
+        }
         self.extension_manager
             .init_once(|| self.get_gl_extensions());
         let extensions = self.extension_manager.get_supported_extensions();
@@ -3104,6 +3219,9 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
         name: DOMString,
         rval: MutableHandleObject,
     ) {
+        if self.lost.get() {
+            return;
+        }
         self.extension_manager
             .init_once(|| self.get_gl_extensions());
         self.extension_manager
@@ -3445,7 +3563,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
         let source_format = match self.read_framebuffer() {
             Some(fb) => fb.attachment_effective_format(fb.read_buffer()),
             None => {
-                let attrs = self.GetContextAttributes().unwrap();
+                // None if the context is lost, which this call may be the first to find.
+                let Some(attrs) = self.GetContextAttributes() else {
+                    return;
+                };
                 Some(if attrs.alpha {
                     TexFormat::RGBA8
                 } else {
@@ -4114,7 +4235,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             target, attachment, pname, sender,
         ));
 
-        retval.set(Int32Value(receiver.recv().unwrap()))
+        retval.set(Int32Value(self.answer(receiver).unwrap_or_default()))
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
@@ -4160,7 +4281,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             self.send_command(WebGLCommand::GetRenderbufferParameter(
                 target, pname, sender,
             ));
-            receiver.recv().unwrap()
+            self.answer(receiver).unwrap_or_default()
         };
 
         retval.set(Int32Value(result))
@@ -4205,7 +4326,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 // but I'm not sure when the value should be reset.
                 let (sender, receiver) = webgl_channel().unwrap();
                 self.send_command(WebGLCommand::GetProgramValidateStatus(program.id(), sender));
-                BooleanValue(receiver.recv().unwrap())
+                BooleanValue(self.answer(receiver).unwrap_or_default())
             },
             constants::ATTACHED_SHADERS => {
                 Int32Value(program.attached_shader_count().unwrap_or(0) as i32)
@@ -4290,7 +4411,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             sender,
         ));
 
-        let (range_min, range_max, precision) = receiver.recv().unwrap();
+        let (range_min, range_max, precision) = self.answer(receiver)?;
         Some(WebGLShaderPrecisionFormat::new(
             cx,
             &self.global(),
@@ -4457,13 +4578,17 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
     fn IsBuffer(&self, buffer: Option<&WebGLBuffer>) -> bool {
-        buffer.is_some_and(|buf| {
-            self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
-        })
+        !self.lost.get() &&
+            buffer.is_some_and(|buf| {
+                self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
+            })
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn IsEnabled(&self, cap: u32) -> bool {
+        if self.lost.get() {
+            return false;
+        }
         match self.capabilities.is_enabled(cap) {
             Ok(enabled) => enabled,
             Err(error) => {
@@ -4475,33 +4600,38 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
     fn IsFramebuffer(&self, frame_buffer: Option<&WebGLFramebuffer>) -> bool {
-        frame_buffer.is_some_and(|buf| {
-            self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
-        })
+        !self.lost.get() &&
+            frame_buffer.is_some_and(|buf| {
+                self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
+            })
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
     fn IsProgram(&self, program: Option<&WebGLProgram>) -> bool {
-        program.is_some_and(|p| self.validate_ownership(p).is_ok() && !p.is_deleted())
+        !self.lost.get() &&
+            program.is_some_and(|p| self.validate_ownership(p).is_ok() && !p.is_deleted())
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
     fn IsRenderbuffer(&self, render_buffer: Option<&WebGLRenderbuffer>) -> bool {
-        render_buffer.is_some_and(|buf| {
-            self.validate_ownership(buf).is_ok() && buf.ever_bound() && !buf.is_deleted()
-        })
+        !self.lost.get() &&
+            render_buffer.is_some_and(|buf| {
+                self.validate_ownership(buf).is_ok() && buf.ever_bound() && !buf.is_deleted()
+            })
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
     fn IsShader(&self, shader: Option<&WebGLShader>) -> bool {
-        shader.is_some_and(|s| self.validate_ownership(s).is_ok() && !s.is_deleted())
+        !self.lost.get() &&
+            shader.is_some_and(|s| self.validate_ownership(s).is_ok() && !s.is_deleted())
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
     fn IsTexture(&self, texture: Option<&WebGLTexture>) -> bool {
-        texture.is_some_and(|tex| {
-            self.validate_ownership(tex).is_ok() && tex.target().is_some() && !tex.is_invalid()
-        })
+        !self.lost.get() &&
+            texture.is_some_and(|tex| {
+                self.validate_ownership(tex).is_ok() && tex.target().is_some() && !tex.is_invalid()
+            })
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
@@ -4654,7 +4784,9 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
         self.send_command(WebGLCommand::ReadPixels(
             src_rect, format, pixel_type, sender,
         ));
-        let (src, _) = receiver.recv().unwrap();
+        let Some((src, _)) = self.answer(receiver) else {
+            return;
+        };
 
         let src_row_len = src_rect.size.width as usize * bytes_per_pixel as usize;
         for i in 0..src_rect.size.height {
@@ -5629,6 +5761,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
     fn CheckFramebufferStatus(&self, target: u32) -> u32 {
+        if self.lost.get() {
+            return constants::FRAMEBUFFER_UNSUPPORTED;
+        }
+
         // From the GLES 2.0.25 spec, 4.4 ("Framebuffer Objects"):
         //
         //    "If target is not FRAMEBUFFER, INVALID_ENUM is

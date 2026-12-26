@@ -8,6 +8,8 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{AssociatedMemory, Reflector};
 use script_bindings::root::DomRoot;
 use script_bindings::weakref::WeakRef;
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::GenericReceiver;
 use servo_canvas_traits::webgl::{WebGLCommand, WebGLContextId, WebGLMsgSender};
 
 use crate::dom::bindings::codegen::Bindings::WebGLObjectBinding::WebGLObjectMethods;
@@ -44,6 +46,18 @@ impl WebGLObject {
     #[inline]
     pub(crate) fn context_id(&self) -> WebGLContextId {
         self.webgl_sender.context_id()
+    }
+
+    /// What the WebGL thread answers about this object, or nothing: see
+    /// [`WebGLRenderingContext::answer`].
+    pub(crate) fn answer<T>(&self, receiver: GenericReceiver<T>) -> Option<T>
+    where
+        T: for<'de> Deserialize<'de> + Serialize,
+    {
+        match self.context() {
+            Some(context) => context.answer(receiver),
+            None => receiver.recv().ok(),
+        }
     }
 
     #[inline]

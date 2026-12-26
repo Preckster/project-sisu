@@ -88,9 +88,9 @@ impl WebGLRenderbuffer {
     ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::CreateRenderbuffer(sender));
-        receiver
-            .recv()
-            .unwrap()
+        context
+            .answer(receiver)
+            .flatten()
             .map(|id| WebGLRenderbuffer::new(cx, context, id))
     }
 
@@ -196,7 +196,7 @@ impl WebGLRenderbuffer {
                     InternalFormatIntVec::Samples,
                     sender,
                 ));
-            let samples = receiver.recv().unwrap();
+            let samples = context.answer(receiver).unwrap_or_default();
             if sample_count < 0 || sample_count > samples.first().cloned().unwrap_or(0) {
                 return Err(WebGLError::InvalidOperation);
             }

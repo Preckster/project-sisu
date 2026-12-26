@@ -1089,6 +1089,27 @@ where
         self.event_loop_join_handles.push(join_handle);
     }
 
+    /// Tells each event loop with a page of a `WebView` which WebGL contexts of that `WebView`
+    /// are lost.
+    fn handle_webgl_contexts_lost(&self, contexts: Vec<(WebViewId, u64)>) {
+        let mut of_webview: FxHashMap<WebViewId, Vec<u64>> = FxHashMap::default();
+        for (webview_id, context) in contexts {
+            of_webview.entry(webview_id).or_default().push(context);
+        }
+        for (webview_id, contexts) in of_webview {
+            let mut told = FxHashSet::default();
+            for pipeline in self.pipelines.values() {
+                if pipeline.webview_id != webview_id || !told.insert(pipeline.event_loop.id()) {
+                    continue;
+                }
+                let message = ScriptThreadMessage::LoseWebGLContexts(contexts.clone());
+                if let Err(error) = pipeline.event_loop.send(message) {
+                    warn!("Could not tell an event loop about lost WebGL contexts: {error}");
+                }
+            }
+        }
+    }
+
     fn clean_up_finished_script_event_loops(&mut self) {
         self.event_loop_join_handles
             .retain(|join_handle| !join_handle.is_finished());
@@ -2100,6 +2121,9 @@ where
             },
             EmbedderToConstellationMessage::SetScrollStates(pipeline_id, scroll_states) => {
                 self.handle_set_scroll_states(pipeline_id, scroll_states)
+            },
+            EmbedderToConstellationMessage::WebGLContextsLost(contexts) => {
+                self.handle_webgl_contexts_lost(contexts)
             },
             EmbedderToConstellationMessage::PaintMetric(pipeline_id, paint_metric_event) => {
                 self.handle_paint_metric(pipeline_id, paint_metric_event);

@@ -68,19 +68,20 @@ impl ResourceRecord {
     }
 
     /// Whether an image is a texture on the graphics device itself that a new device would not
-    /// have: a video that is drawn with GL, or a WebGL canvas unless WebGL outlives the
-    /// renewal. The record cannot bring such a picture to a new device.
+    /// have: a video that is drawn with GL, or a WebGL canvas unless it may be done without: WebGL
+    /// outlives the renewal, or its pages are told of a loss. The record cannot bring such a
+    /// picture to a new device.
     pub(crate) fn has_images_left_behind(
         &self,
         ids: &WebRenderExternalImageIdManager,
-        webgl_outlives_renewal: bool,
+        without_webgl: bool,
     ) -> bool {
         self.images.values().any(|(_, data)| {
             let ImageData::External(image) = data else {
                 return false;
             };
             match ids.get(&image.id) {
-                Some(WebRenderImageHandlerType::WebGl) => !webgl_outlives_renewal,
+                Some(WebRenderImageHandlerType::WebGl) => !without_webgl,
                 Some(WebRenderImageHandlerType::Media) => true,
                 _ => false,
             }

@@ -110,6 +110,9 @@ pub enum EmbedderToConstellationMessage {
     SetScrollStates(PipelineId, ScrollStateUpdate),
     /// Notify the constellation that a particular paint metric event has happened for the given pipeline.
     PaintMetric(PipelineId, PaintMetricEvent),
+    /// These WebGL contexts, each with the `WebView` of its page, have lost their graphics
+    /// device.
+    WebGLContextsLost(Vec<(WebViewId, u64)>),
     /// Evaluate a JavaScript string in the context of a `WebView`. When execution is complete or an
     /// error is encountered, a correpsonding message will be sent to the embedding layer.
     EvaluateJavaScript(WebViewId, JavaScriptEvaluationId, String),
