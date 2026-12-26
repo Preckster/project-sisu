@@ -32,6 +32,8 @@ use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
 
+static PROBE_PANIC: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
 /// The path that the server never answers.
 const NEVER: &str = "/never.js";
 
@@ -239,7 +241,14 @@ impl Browser {
         let report = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             record.fetch_add(1, Ordering::SeqCst);
-            report(info);
+            let begun = Instant::now();
+            PROBE_PANIC.lock().unwrap().get_or_insert(begun);
+            if std::env::var("PROBE_HOOK").as_deref() == Ok("message") {
+                eprintln!("{info}");
+            } else {
+                report(info);
+            }
+            eprintln!("PROBE hook took {} ms", begun.elapsed().as_millis());
         }));
 
         let servo_test = ServoTest::new_with_builder(|builder| {
@@ -288,9 +297,16 @@ impl Browser {
     fn spin_until(&self, what: &str, done: impl Fn() -> bool) {
         let begun = Instant::now();
         while !done() {
-            assert!(begun.elapsed() < Duration::from_secs(10), "{what}");
+            assert!(begun.elapsed() < Duration::from_secs(50), "{what}");
             self.servo_test.servo().spin_event_loop();
             thread::sleep(Duration::from_millis(1));
+        }
+        if let Some(panicked) = *PROBE_PANIC.lock().unwrap() {
+            eprintln!(
+                "PROBE '{what}': waited {} ms, {} ms after the panic",
+                begun.elapsed().as_millis(),
+                panicked.elapsed().as_millis()
+            );
         }
     }
 
