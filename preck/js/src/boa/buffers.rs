@@ -498,7 +498,7 @@ pub mod wrappers2 {
     /// # Safety
     /// `contents` must be what `StealArrayBufferContents` returned, once, and `nbytes` the length of the
     /// buffer it was stolen from. As on SpiderMonkey, the result must be rooted before anything else can
-    /// allocate. (Memory that Boa does not own is [`NewExternalArrayBuffer`], which is a stub.)
+    /// allocate. (Memory that the caller keeps is [`NewExternalArrayBuffer`].)
     pub unsafe fn NewArrayBufferWithContents(
         cx: &mut JSContext,
         nbytes: usize,
@@ -523,10 +523,11 @@ pub mod wrappers2 {
     /// with an exception pending, if `contents` is null or not aligned to 8 bytes.
     ///
     /// # Safety
-    /// `contents` must be valid for reads and writes of `nbytes` bytes until `free_func` is called, and
-    /// nothing else may touch them while script or a borrow of the buffer's bytes does. `free_func` may be
-    /// called while the collector runs: it must not use the context. As on SpiderMonkey, the result must be
-    /// rooted before anything else can allocate.
+    /// `contents` must be valid for reads and writes of `nbytes` bytes until `free_func` is called. Nothing
+    /// else may touch them while a borrow of the buffer's bytes is held or a built-in of the engine works on
+    /// them (code that script calls may), and no second buffer that is not detached may cover them.
+    /// `free_func` may be called while the collector runs: it must not use the context. As on SpiderMonkey,
+    /// the result must be rooted before anything else can allocate.
     pub unsafe fn NewExternalArrayBuffer(
         cx: &mut JSContext,
         nbytes: usize,
@@ -631,19 +632,27 @@ pub mod wrappers2 {
         }
     }
 
-    /// Whether an `ArrayBuffer` has a detach key that is not `undefined`. Boa's buffers made by its own
-    /// functions have none, and the fork has no function that makes one with a key (WebAssembly's memory is
-    /// the user of it), so the answer is `false`.
+    /// Whether an `ArrayBuffer` has a detach key that is not `undefined`, as one made with a key by the
+    /// fork's `from_foreign` has (WebAssembly's memory). [`NewExternalArrayBuffer`] passes none. `false`,
+    /// with an exception pending, if `buffer` is not an `ArrayBuffer`.
     ///
     /// # Safety
     /// `buffer` must hold a live object; `is_defined` must be writable.
     pub unsafe fn HasDefinedArrayBufferDetachKey(
-        _cx: &mut JSContext,
-        _buffer: HandleObject,
+        cx: &mut JSContext,
+        buffer: HandleObject,
         is_defined: *mut bool,
     ) -> bool {
+        // SAFETY: as for this function.
+        let Some(object) = (unsafe { object_of(buffer.get()) }) else {
+            return false;
+        };
+        let Ok(array) = object.downcast::<ArrayBuffer>() else {
+            set_pending_type_error(cx, "not an ArrayBuffer");
+            return false;
+        };
         // SAFETY: the caller promises that it is writable.
-        unsafe { is_defined.write(false) };
+        unsafe { is_defined.write(JsArrayBuffer::from(array).has_detach_key()) };
         true
     }
 

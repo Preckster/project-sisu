@@ -394,6 +394,24 @@ fn external(cx: &mut JSContext) {
         assert!(DetachArrayBuffer(cx, buffer.handle()));
     }
     assert_eq!(FREED.load(Ordering::SeqCst), 1);
+
+    // No bytes may be at any address, as that of an empty `Vec`, which is not aligned to 8 bytes.
+    static EMPTY_FREED: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn count(_: *mut c_void, _: *mut c_void) {
+        EMPTY_FREED.fetch_add(1, Ordering::SeqCst);
+    }
+    let mut empty: Vec<u8> = Vec::new();
+    // SAFETY: there are no bytes; the result is rooted at once.
+    rooted!(&in(cx) let buffer = unsafe {
+        NewExternalArrayBuffer(cx, 0, empty.as_mut_ptr().cast(), Some(count), ptr::null_mut())
+    });
+    assert!(!buffer.get().is_null());
+    // SAFETY: a live object.
+    assert_eq!(unsafe { GetArrayBufferByteLength(buffer.get()) }, 0);
+    assert_eq!(EMPTY_FREED.load(Ordering::SeqCst), 0);
+    // SAFETY: a live context and object.
+    assert!(unsafe { DetachArrayBuffer(cx, buffer.handle()) });
+    assert_eq!(EMPTY_FREED.load(Ordering::SeqCst), 1);
 }
 
 fn names(cx: &mut JSContext) {
