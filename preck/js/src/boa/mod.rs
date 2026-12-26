@@ -29,6 +29,7 @@ pub mod jsval;
 pub mod panic;
 pub mod realm;
 pub mod rust;
+pub mod structured_clone;
 pub mod typedarray;
 
 mod buffers;

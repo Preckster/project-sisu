@@ -1394,6 +1394,12 @@ jobs:
         timeout-minutes: 15
         run: python3 tests/boa/worker/run.py target/debug/servoshell
 
+      # The same with the workers in content processes.
+      - name: Dedicated workers on the Boa build with content processes (tests/boa/worker)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        timeout-minutes: 15
+        run: python3 tests/boa/worker/run.py target/debug/servoshell --multiprocess
+
       # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
       # through WebDriver by the program that the build step made. tests/boa/wpt/failures/ lists what fails; the
       # step fails on a new failure, a new crash, a listed line that passes and a run that did not end (docs/checks.md,

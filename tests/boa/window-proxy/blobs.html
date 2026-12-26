@@ -96,8 +96,6 @@ function inWorker() {
             { "worker": () => new Blob(["0123456789"]) },
             (name, seen, expected) => postMessage([name, seen, expected]),
         ).then(() => postMessage(null), error => postMessage(["worker", String(error), "no error"]));`;
-    // The worker reports by postMessage, which Boa cannot do yet: this throws a NotSupportedError there.
-    structuredClone(null);
     const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
     return new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => data ? report(...data) : resolve();
@@ -113,15 +111,7 @@ async function run() {
         },
         report,
     );
-    try {
-        await inWorker();
-    } catch (error) {
-        // Boa cannot send a worker's messages yet. The test on SpiderMonkey waits for "read" alone.
-        if (error.name !== "NotSupportedError") {
-            throw error;
-        }
-        return "read without a worker";
-    }
+    await inWorker();
     return "read";
 }
 

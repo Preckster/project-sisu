@@ -6,10 +6,12 @@
 
 """Starts and ends dedicated workers, and fails unless they run and end (issue #1827). Linux only.
 
-    python3 tests/boa/worker/run.py target/debug/servoshell
+    python3 tests/boa/worker/run.py target/debug/servoshell [servoshell options]
 
-A worker cannot send messages on Boa yet, so what it does is read from what it asks the test's server for, and
-whether it has ended from the names of the program's threads (a worker's begins with "WW:").
+With `--multiprocess` the workers run in content processes, and the same must hold.
+
+What a worker does is read from what it asks the test's server for, and whether it has ended from the names of the
+threads of the program and of the processes it started (a worker's begins with "WW:").
 
 1. A worker imports a script, and imports again with a value that this script gave it.
 2. A worker in an endless loop is terminated: its thread must be gone within a second.
@@ -132,14 +134,37 @@ class Server(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def family(pid: int) -> set[int]:
+    """The process and each process below it."""
+    parents = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as stat:
+                # The parent is the 4th field of the line; the 2nd, the program's name, is in brackets.
+                parents[int(name)] = int(stat.read().rsplit(")", 1)[1].split()[1])
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # It has ended since the directory was read.
+    members = {pid}
+    while below := {child for child, parent in parents.items() if parent in members} - members:
+        members |= below
+    return members
+
+
 def worker_threads(pid: int) -> int:
     count = 0
-    for task in os.listdir(f"/proc/{pid}/task"):
+    for member in family(pid):
         try:
-            with open(f"/proc/{pid}/task/{task}/comm") as comm:
-                count += comm.read().startswith("WW:")
+            tasks = os.listdir(f"/proc/{member}/task")
         except (FileNotFoundError, ProcessLookupError):
-            pass
+            continue
+        for task in tasks:
+            try:
+                with open(f"/proc/{member}/task/{task}/comm") as comm:
+                    count += comm.read().startswith("WW:")
+            except (FileNotFoundError, ProcessLookupError):
+                pass
     return count
 
 
@@ -190,7 +215,7 @@ def main() -> int:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryFile("w+b") as log:
         program = subprocess.Popen(
-            [sys.argv[1], "--headless", f"http://127.0.0.1:{server.server_port}/"],
+            [sys.argv[1], "--headless", *sys.argv[2:], f"http://127.0.0.1:{server.server_port}/"],
             stdout=log,
             stderr=subprocess.STDOUT,
         )
