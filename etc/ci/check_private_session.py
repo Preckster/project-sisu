@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 # Copyright (c) Preck.Dev
 #
 # This Source Code Form is subject to the terms of the Mozilla Public
@@ -58,14 +59,26 @@ def found_in_files(folders: list[Path], word: str) -> list[str]:
 
 def found_in_trace(trace: Path, word: str) -> list[str]:
     """The calls of the trace that put the word in a file or in a file's name. strace writes a
-    zero byte as \\0, so that text in UTF-16 has one after each letter."""
+    zero byte as \\0, or as \\000 before a digit, so that text in UTF-16 has one of them
+    after each letter."""
     wide = "".join(letter + "\\0" for letter in word)
     found = []
     with trace.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
+            line = line.replace("\\000", "\\0")
             if (word in line or wide in line) and not NOT_A_FILE.search(line):
                 found.append(line[:300].replace(word, "<word>").replace(wide, "<word>"))
     return found
+
+
+def check_the_search(folder: Path) -> None:
+    """Fails if a word in UTF-16 is not found in a trace as strace writes it."""
+    word = "pv7" + secrets.token_hex(12)
+    wide = "".join(letter + ("\\000" if after.isdigit() else "\\0") for letter, after in zip(word, word[1:] + " "))
+    trace = folder / "sample"
+    trace.write_text(f'1 write(3</tmp/file>, "{wide}", 60) = 60\n', encoding="utf-8")
+    if "\\000" not in wide or not found_in_trace(trace, word):
+        raise SystemExit("error: the search of the trace does not find a word in UTF-16")
 
 
 def run(shell: str, option: str, extra: list[str], folder: Path) -> tuple[str, list[str]]:
@@ -102,6 +115,7 @@ def run(shell: str, option: str, extra: list[str], folder: Path) -> tuple[str, l
 def main() -> int:
     shell, extra = sys.argv[1], sys.argv[2:]
     with tempfile.TemporaryDirectory(prefix="pv7-") as folder:
+        check_the_search(Path(folder))
         _, control = run(shell, "--check-private-control", extra, Path(folder) / "control")
         in_files = [place for place in control if place.startswith("profile")]
         written = [place for place in control if "write" in place]

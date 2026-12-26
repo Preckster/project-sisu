@@ -269,6 +269,10 @@ fn page(path: &str) -> String {
         "<script>write('private')</script>"
     } else if path.ends_with("/read") {
         "<script>read()</script>"
+    } else if path.ends_with("/copy") {
+        // A page copies only after a click on it.
+        "<style>body{height:100vh}</style><script>onclick=()=>navigator.clipboard\
+         .writeText('from a page').then(()=>document.title='copied')</script>"
     } else {
         // A page with a script that the list stops.
         "<script src=\"/tracker.js\" onload=\"document.title='ran'\" \
@@ -385,6 +389,65 @@ fn open(app: &mut App, kind: WindowKind, url: &str, begins: &str) -> String {
     let title = |app: &App| app.tabs.active().page.title.clone().unwrap_or_default();
     wait_for(app, url, |app| title(app).starts_with(begins));
     title(app)
+}
+
+/// The formats by which Windows is told to keep a copy out of the clipboard's history and the
+/// cloud (rule PV2), and a clipboard manager to leave it alone: what each holds, or none where
+/// it is not there.
+#[cfg(target_os = "windows")]
+fn marks() -> [Option<Vec<u8>>; 3] {
+    [
+        "CanIncludeInClipboardHistory",
+        "CanUploadToCloudClipboard",
+        "ExcludeClipboardContentFromMonitorProcessing",
+    ]
+    .map(|name| {
+        let format = clipboard_win::register_format(name).expect("a format");
+        clipboard_win::is_format_avail(format.get()).then(|| {
+            clipboard_win::get_clipboard(clipboard_win::formats::RawData(format.get()))
+                .unwrap_or_default()
+        })
+    })
+}
+
+/// The text that is on the system's clipboard.
+#[cfg(target_os = "windows")]
+fn copied() -> String {
+    clipboard_win::get_clipboard_string().unwrap_or_default()
+}
+
+/// A page of a private window copies at a click, and a Copy button of the window copies: the
+/// text is there to paste, with the marks. One test uses the clipboard, which is the machine's.
+#[cfg(target_os = "windows")]
+fn copies_are_marked(app: &mut App, page: &str) {
+    let marked = |text: &str| {
+        assert_eq!(copied(), text);
+        let [history, cloud, monitors] = marks();
+        assert_eq!(history, Some(vec![0; 4]), "{text}");
+        assert_eq!(cloud, Some(vec![0; 4]), "{text}");
+        assert!(monitors.is_some(), "{text}");
+    };
+    clipboard_win::set_clipboard_string("before").expect("written");
+    assert_eq!(marks(), [None, None, None]);
+
+    open(app, WindowKind::Private, page, "sesame");
+    for pressed in [true, false] {
+        let _ = app.update(Message::Page(PageEvent::Button {
+            button: iced::mouse::Button::Left,
+            pressed,
+            point: iced::Point::new(20.0, 20.0),
+        }));
+    }
+    wait_for(app, "the page's copy", |app| {
+        app.tabs.active().page.title.as_deref() == Some("copied")
+    });
+    wait_for(app, "the text", |_| copied() == "from a page");
+    marked("from a page");
+
+    let kind = std::mem::replace(&mut app.kind, WindowKind::Private);
+    let _ = app.copy("from a button".to_owned());
+    app.kind = kind;
+    marked("from a button");
 }
 
 fn times(asked: &Asked, end: &str) -> Vec<(String, String)> {
@@ -546,6 +609,11 @@ fn one_run() {
         let found = open(&mut app, to, &ordinary(&format!("ask?{user}")), "auth ");
         assert_eq!(found, "auth 401", "{user}, asked from the other kind");
     }
+
+    // What is copied in a private window is marked, by a page or by a button of the window.
+    // Without a display there is no clipboard on Linux, so this is asked on Windows.
+    #[cfg(target_os = "windows")]
+    copies_are_marked(&mut app, &private("copy"));
 
     // Zoom set in a private window is not written.
     open(&mut app, WindowKind::Private, &private("read"), "read ");

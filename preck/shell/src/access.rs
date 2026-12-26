@@ -1137,7 +1137,8 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if state.private_page {
         page_children.push(PRIVATE_PAGE);
-        let mut words = Node::new(Role::Group);
+        // A document of the window's own, so that a check of the tree goes into it (issue #386).
+        let mut words = Node::new(Role::Document);
         words.set_label(strings::private::WINDOW);
         set_bounds(&mut words, layout, Part::Page);
         let lines: Vec<NodeId> = (0..strings::private::PAGE.len() as u64)
@@ -1145,6 +1146,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
             .collect();
         words.set_children(lines.clone());
         nodes.push((PRIVATE_PAGE, words));
+        mark_own_page(&mut nodes, PRIVATE_PAGE, "about:newtab");
         for (id, (lead, rest)) in lines.into_iter().zip(strings::private::PAGE) {
             let mut line = Node::new(Role::Label);
             line.set_value(format!("{lead} {rest}"));

@@ -345,22 +345,30 @@ impl App {
     /// Opens what second starts of the program handed over (rule DF5): each in a new tab, and
     /// the window asks to be in front.
     pub(super) fn take_second_starts(&mut self) -> Task<Message> {
-        if !self.options.takes_second_starts || self.engine.is_none() {
+        if !self.options.takes_second_starts {
             return Task::none();
         }
         let Some(folder) = self.options.profile.clone() else {
             return Task::none();
         };
-        // What comes from outside never opens in a private window: it is another program's, or
-        // another start's, and the person did not ask for it there. An ordinary window takes
-        // it, and one is opened if there is none.
+        // What comes from outside never opens in a private window (rule WN10): it is another
+        // program's, or another start's, and the person did not ask for it there. An ordinary
+        // window takes it, and one is opened if there is none.
         if self.kind.is_private() {
             if self.program.ordinary_windows() == 0 && data_folder::has_requests(&folder) {
                 self.wants_window = Some(WindowKind::Ordinary);
             }
             return Task::none();
         }
-        let addresses = data_folder::take_requests(&folder);
+        if self.engine.is_none() {
+            return Task::none();
+        }
+        self.open_handed_over(&folder)
+    }
+
+    /// An ordinary window's part of [`App::take_second_starts`]: a tab for each request.
+    pub(super) fn open_handed_over(&mut self, folder: &Path) -> Task<Message> {
+        let addresses = data_folder::take_requests(folder);
         if addresses.is_empty() {
             return Task::none();
         }

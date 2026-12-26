@@ -784,9 +784,15 @@ impl App {
             });
         }
         let window = self.with_edges(layers.into());
-        match &self.smooth {
+        let window = match &self.smooth {
             Some(run) => crate::smooth_probe::probed(window, &run.drawn),
             None => window,
+        };
+        // What a field of a private window copies is marked (rule PV2).
+        if private {
+            crate::private_clipboard::unrecorded(window)
+        } else {
+            window
         }
     }
 

@@ -154,6 +154,7 @@ pub mod panel;
 pub mod panics;
 pub mod permission;
 pub mod picture_slots;
+#[cfg(feature = "window")]
 pub mod private_mark;
 mod private_parts;
 pub mod report_page;
@@ -236,6 +237,8 @@ pub mod paint;
 pub mod popup;
 #[cfg(feature = "window")]
 pub mod press_watch;
+#[cfg(feature = "window")]
+pub mod private_clipboard;
 #[cfg(feature = "window")]
 pub mod question_view;
 #[cfg(feature = "window")]

@@ -529,6 +529,63 @@ mod tests {
         );
     }
 
+    /// What a second start hands over goes to an ordinary window, never a private one (rule
+    /// WN10).
+    #[test]
+    fn a_second_start_never_opens_in_a_private_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let inbox = folder.path().join("inbox");
+        std::fs::create_dir_all(&inbox).expect("made");
+        let hand_over = |name: &str| {
+            std::fs::write(inbox.join(format!("{name}.open")), "").expect("written");
+        };
+        let waiting = || std::fs::read_dir(&inbox).expect("a folder").count();
+        let options = Options {
+            profile: Some(folder.path().to_owned()),
+            takes_second_starts: true,
+            ..Options::default()
+        };
+        let system = || look::System {
+            dark: false,
+            contrast: None,
+        };
+        let private_alone = || {
+            let (ordinary, _) = App::without_engine(options.clone(), system());
+            App::window_as(
+                ordinary.program.clone(),
+                options.clone(),
+                system(),
+                WindowKind::Private,
+            )
+        };
+
+        // A private window alone takes nothing and asks for an ordinary window.
+        let mut private = private_alone();
+        assert_eq!(private.program.ordinary_windows(), 0);
+        hand_over("1");
+        hand_over("2");
+        let _ = private.take_second_starts();
+        assert_eq!(waiting(), 2);
+        assert_eq!(private.wants_window.take(), Some(WindowKind::Ordinary));
+        assert_eq!(private.tabs.len(), 1);
+
+        // That window takes both.
+        let (mut ordinary, _) = private.another(WindowKind::Ordinary);
+        let _ = ordinary.open_handed_over(folder.path());
+        assert_eq!(waiting(), 0);
+        assert_eq!(ordinary.tabs.len(), 3);
+
+        // With an ordinary window there, the private one leaves the request to it.
+        hand_over("3");
+        let _ = private.take_second_starts();
+        assert_eq!(waiting(), 1);
+        assert_eq!(private.wants_window, None);
+        assert_eq!(private.tabs.len(), 1);
+        let _ = ordinary.open_handed_over(folder.path());
+        assert_eq!(waiting(), 0);
+        assert_eq!(ordinary.tabs.len(), 4);
+    }
+
     /// A page of settings that is open in one window does not write old values over what another
     /// window saved.
     #[test]

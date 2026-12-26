@@ -279,13 +279,14 @@ impl Windows {
         Task::none()
     }
 
-    /// Has the private window look where its parts are. The window does that by itself only
-    /// while a screen reader or another tool watches it.
+    /// Has every window look where its parts are. A window does that by itself only while a
+    /// screen reader or another tool watches it.
     fn private_check_looks(&mut self) -> Task<Routed> {
-        match self.open.iter_mut().find(|(_, app)| app.kind.is_private()) {
-            Some((id, app)) => scoped(*id, app.survey()),
-            None => Task::none(),
-        }
+        Task::batch(
+            self.open
+                .iter_mut()
+                .map(|(id, app)| scoped(*id, app.survey())),
+        )
     }
 
     pub(super) fn private_check_step(&mut self) -> Task<Routed> {
@@ -312,7 +313,7 @@ impl Windows {
             (_, [(_, a), ..]) if a.problem.is_some() => {
                 return self.check_fails("the engine did not start");
             },
-            (Step::First, [(id, a)]) if a.shown => {
+            (Step::First, [(id, a)]) if a.shown && !a.access.parts.is_empty() => {
                 if a.access.parts.contains_key(&Part::PrivateMark) {
                     return self.check_fails("an ordinary window has the private mark");
                 }
@@ -323,7 +324,9 @@ impl Windows {
                     (Step::Opened, self.one(id, key('n', true)))
                 }
             },
-            (Step::Opened, [(_, a), (id, b)]) if b.shown && marked(b) => {
+            (Step::Opened, [(_, a), (id, b)])
+                if b.shown && marked(b) && !a.access.parts.is_empty() =>
+            {
                 if a.access.parts.contains_key(&Part::PrivateMark) {
                     return self.check_fails("the ordinary window got the private mark");
                 }
