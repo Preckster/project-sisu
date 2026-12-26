@@ -91,6 +91,12 @@ pub(crate) struct ConstellationWebView {
     /// another one, took an entry of one of their frames. Their frames are not where the
     /// history is, and are put there when the history comes to the page again.
     pub frames_left_ahead: FxHashSet<PipelineId>,
+    /// The `about:blank` that the tab began with: the first address that the tab loads takes
+    /// its place (issue #1170).
+    pub first_blank: Option<PipelineId>,
+    /// Where each page at the top of the tab was scrolled to when it was last left, for a page
+    /// that history has to load again.
+    pub left_scroll_positions: FxHashMap<PipelineId, (f32, f32)>,
 
     /// Documents that added an entry while the history was waiting before them. The history
     /// holds them at the state they had before; they are told when it comes to them again.
@@ -193,6 +199,8 @@ impl ConstellationWebView {
             ongoing_history_traversal_request: None,
             traversals_wait_for_frame: None,
             frames_left_ahead: Default::default(),
+            first_blank: None,
+            left_scroll_positions: Default::default(),
             not_put_back: Default::default(),
             kept_history_states: Default::default(),
             pending_viewport_details: Default::default(),

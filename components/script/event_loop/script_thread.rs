@@ -137,7 +137,7 @@ use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
 use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::RTCPeerConnectionMethods;
-use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
@@ -2305,6 +2305,9 @@ impl ScriptThread {
                 history_handling,
                 frame_request,
             ),
+            ScriptThreadMessage::RestoreScrollPosition(pipeline_id, x, y) => {
+                self.handle_restore_scroll_position(cx, pipeline_id, x, y)
+            },
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
             },
@@ -3668,7 +3671,32 @@ impl ScriptThread {
     fn handle_unload_document(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
+            // Before the page's own handlers, which may scroll it.
+            let window = document.window();
+            if window.is_top_level() {
+                let offset = window.scroll_offset(cx);
+                if offset.x != 0. || offset.y != 0. {
+                    let _ = self.senders.pipeline_to_constellation_sender.send((
+                        window.webview_id(),
+                        pipeline_id,
+                        ScriptToConstellationMessage::LeftScrolledAt(offset.x, offset.y),
+                    ));
+                }
+            }
             document.unload(cx, true);
+        }
+    }
+
+    fn handle_restore_scroll_position(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        x: f32,
+        y: f32,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            window.scroll(cx, x, y, ScrollBehavior::Instant);
         }
     }
 
