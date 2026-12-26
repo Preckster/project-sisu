@@ -20,6 +20,7 @@
 //! Cookies, local storage and the HTTP cache of the engine live in memory in the process, so a
 //! new process starts with none of them.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -126,23 +127,47 @@ pub fn broker_refusals_in(log: &str) -> Vec<String> {
 pub const PAGE_LOG: &str = "warn,preck::window=info";
 
 /// How many lines of [`trouble_in`] a report has at most: the last ones.
-const TROUBLE_LINES: usize = 60;
+const TROUBLE_LINES: usize = 100;
+
+/// How many lines of a stack [`trouble_in`] takes after a signal: the first ones.
+const STACK_LINES: usize = 40;
+
+/// The mark of the process that wrote a line of a servoshell log, and what it wrote. The mark is
+/// empty for the first process; `preck/process` puts one before what the others write.
+fn writer_of(line: &str) -> (&str, &str) {
+    let marked = ["[content ", "[worker ", "[media "]
+        .iter()
+        .any(|mark| line.starts_with(mark));
+    match line.find("] ") {
+        Some(end) if marked => line.split_at(end + 2),
+        _ => ("", line),
+    }
+}
 
 /// The lines of a servoshell log that can say why a page was lost: warnings and errors, who closed
-/// a web view, panics and signals, of the engine and of its content processes.
+/// a web view, panics, and signals with their stacks, of the engine and of its other processes.
 pub fn trouble_in(log: &str) -> Vec<String> {
+    // The processes whose stack is being read, with how many lines are still taken of each.
+    let mut stacks: HashMap<&str, usize> = HashMap::new();
     let mut lines: Vec<String> = log
         .lines()
         .filter(|line| {
-            [
-                " WARN ",
-                " ERROR ",
-                " preck::window]",
-                "panicked at",
-                "Caught signal",
-            ]
-            .iter()
-            .any(|sign| line.contains(sign))
+            let (writer, text) = writer_of(line);
+            if text.contains("Caught signal") {
+                stacks.insert(writer, STACK_LINES);
+                return true;
+            }
+            // The lines of a stack are indented; other processes may write between them.
+            if let Some(left) = stacks.get_mut(writer) {
+                if text.starts_with(' ') && *left > 0 {
+                    *left -= 1;
+                    return true;
+                }
+                stacks.remove(writer);
+            }
+            [" WARN ", " ERROR ", " preck::window]", "panicked at"]
+                .iter()
+                .any(|sign| line.contains(sign))
         })
         .map(str::to_owned)
         .collect();
@@ -1258,6 +1283,32 @@ mod tests {
         let lines = trouble_in(&many);
         assert_eq!(lines.len(), TROUBLE_LINES);
         assert_eq!(lines[0], "x WARN 5");
+    }
+
+    #[test]
+    fn the_stack_after_a_signal_is_kept() {
+        let log = "[content 42] Caught signal 11\n\
+                   [content 42]    0: first\n\
+                   [content 7]    0: of another process\n\
+                   preck-broker: content process 1: released page Pipeline(1,1)\n\
+                   [content 42]              at lib.rs:1:1\n\
+                   [content 42] done\n\
+                   [content 42]    1: after the end\n";
+        assert_eq!(
+            trouble_in(log),
+            [
+                "[content 42] Caught signal 11",
+                "[content 42]    0: first",
+                "[content 42]              at lib.rs:1:1",
+            ]
+        );
+
+        let deep: String = std::iter::once("Caught signal 11\n".to_owned())
+            .chain((0..STACK_LINES + 5).map(|number| format!("  {number}: frame\n")))
+            .collect();
+        let lines = trouble_in(&deep);
+        assert_eq!(lines.len(), STACK_LINES + 1);
+        assert_eq!(lines[1], "  0: frame");
     }
 
     #[test]
