@@ -125,7 +125,34 @@ In the last four nothing panicked: the test runner writes `CRASH` when the brows
 | `_mozilla/mozilla/promise.html` | 0.3 | 10.2, with no output at all | 4 |
 | `WebCryptoAPI/algorithm-discards-context.https.window.html` | 0.4 | 10.3 | 12 |
 
-The last one is a fault of its own: its output says `invalid scope analysis: duplicate lexical declaration`, as in no other test of the run. Whether the others are slow or stand still was not looked at.
+The last one is a fault of its own: its output says `invalid scope analysis: duplicate lexical declaration`, as in no other test of the run. The others were looked at one by one:
+
+### Slow, or standing still
+
+Measured for [#1893](https://github.com/preck-dev/project-sisu/issues/1893) on 26 December, each test alone, with five or ten times its limit. "Optimised" is a release build without link-time optimisation; its figures are all from one machine. The debug builds ran on GitHub's machines.
+
+| Test | Build | Seconds on SpiderMonkey's build | On Boa's | What it is |
+| --- | --- | ---: | ---: | --- |
+| `big-br-body`, `big-gzip-body`, `big-zstd-body` | optimised | 0.5, 0.5, 0.7 | 12.7, 13.0, 11.8 before; **1.1, 1.2, 1.0** now | Slow, mended (below) |
+| `multisample-corruption` | optimised | 4.3 | not done after 60 | Slow |
+| `out-of-bounds-uniform-array-access` | optimised | 12.2 | not done after 55 | Slow |
+| `vertex-id-large-count` | optimised | 2.1 | 43.9 | Slow |
+| `shader-uniform-packing-restrictions` | optimised | 4.6 | 20.1 | Slow |
+| `draw-static-webgl-to-multiple-canvas-test` | optimised | 0.4 | 23.8 | Slow |
+| `draw-webgl-to-canvas-test` | optimised | 0.4 | 19.9 | Slow |
+| `glsl-function-texture2dprojlod` | optimised | 0.4 | 27.8 | Slow |
+| `gl-object-get-calls` | optimised | 2.0 | 4.8 | Slow |
+| `uniform-default-values` | optimised | 0.8 | 36.5 | Slow |
+| `encodeInto-tail-unmodified.any.html` | debug | 0.7 | 12.3 | Slow: its subtest passes, but its limit is 10 seconds |
+| `has-complexity` | debug | 8 | 24.9 | Slow; where the time goes was not measured |
+| `sandbox-inherited-from-required-csp` | debug | 0.4 | does not end | Stands still: two frames of another origin may not call `parent.postMessage`, so the message that the test waits for never comes ([#1821](https://github.com/preck-dev/project-sisu/issues/1821)) |
+| `promise.html` | debug | 0.3 | does not end | Stands still: the test's own interface, `TestBinding`, rejects a promise that the page's script made, and our layer over Boa settles only promises that the browser made |
+
+**The large bodies.** A byte stream moves its reader's buffer to a new `ArrayBuffer` at every read. Our Boa reported the moved bytes to the garbage collector as new memory, so with a buffer above 16 MiB each move ran a whole collection. Bytes that only move are no longer reported. A body of 27 MB, read with a `byob` reader in 3,296 reads, took 10.6 seconds in an optimised build and takes 0.3; SpiderMonkey's build takes 0.12.
+
+**The WebGL tests** go through every pixel of a picture in a loop of script. In the samples the script thread was at 91 to 100 % in Boa's interpreter, and the WebGL thread had nothing to do. That is the speed of the interpreter ([#561](https://github.com/preck-dev/project-sisu/issues/561)).
+
+**`CRASH` here means slow.** One script runs longer than the test's limit, and until it ends the page cannot answer the test runner. The three WebGL tests in the list of five end as `OK` or `TIMEOUT` with the longer limit. Alone and with its ordinary limit, `has-complexity` ended as `CRASH` too, and `sandbox-inherited-from-required-csp` as `TIMEOUT`.
 
 ## 4. What this does not say
 
