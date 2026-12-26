@@ -8377,6 +8377,7 @@ dependencies = [
  "libc",
  "mozjs",
  "servo-jstraceable-derive",
+ "stacker",
  "wasmtime",
 ]
 
