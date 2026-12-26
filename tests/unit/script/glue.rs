@@ -788,6 +788,9 @@ fn a_stub_that_script_can_reach_throws() {
             );
         }
         page.check("return stops('7', () => new SharedWorker('https://example.org/worker.js'));");
+        page.check(
+            "return stops('7', () => new Worker('https://example.org/worker.js', { type: 'module' }));",
+        );
         // What is checked before the worker would start is still checked.
         page.check(
             "try { new Worker('https://:0:0/'); } catch (error) { return error.name === 'SyntaxError'; }",
