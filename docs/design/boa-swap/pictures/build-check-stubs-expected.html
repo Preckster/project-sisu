@@ -6,13 +6,14 @@
      file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
      What build-check-stubs.html shows on the Boa build. -->
-<title>Stubs check</title><pre id="log">structuredClone: NotSupportedError, milestone 6d
-MessagePort.postMessage: NotSupportedError, milestone 6d
-BroadcastChannel.postMessage: NotSupportedError, milestone 6d
-history.pushState: NotSupportedError, milestone 6d
-history.replaceState: NotSupportedError, milestone 6d
-performance.mark: NotSupportedError, milestone 6d
-IDBObjectStore.put: NotSupportedError, milestone 6d
+<title>Stubs check</title><pre id="log">structuredClone: nothing thrown
+MessagePort.postMessage: nothing thrown
+BroadcastChannel.postMessage: nothing thrown
+history.pushState: nothing thrown
+history.replaceState: nothing thrown
+performance.mark: nothing thrown
+IDBObjectStore.put: nothing thrown
+transfer of a buffer: nothing thrown
 inline module: NotSupportedError, milestone 6c
 external module: NotSupportedError, milestone 6c
 import(): NotSupportedError, milestone 6c
@@ -20,7 +21,7 @@ preload of a module, script: load
 preload of a module, json: load
 preload of a module, style: load
 preload of a module, text: load
-Worker with importScripts: NotSupportedError, milestone 7
+Worker with importScripts: nothing thrown
 module Worker: NotSupportedError, milestone 7
 SharedWorker: NotSupportedError, milestone 7
 serviceWorker.register: NotSupportedError, milestone 7

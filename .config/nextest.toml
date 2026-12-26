@@ -18,6 +18,11 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & test(/_is_loaded_again$/)'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
+# Each opens many tabs and navigates in them, ordinary and private (#1463).
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(/^test_removed_history_states_are_deleted_/)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 # Each waits up to 30 s for a page: a busy machine took more than 10 s for the first (issue #1619).
 [[profile.default.overrides]]
 filter = 'package(servo) & binary(=multiprocess) & (test(=test_back_before_the_left_page_is_discarded_in_several_processes) | test(=test_address_while_the_page_is_loaded_again_in_several_processes) | test(=test_address_before_the_left_page_is_discarded_in_several_processes) | test(=test_a_window_that_closes_does_not_load_its_page_again_in_several_processes))'
@@ -46,8 +51,13 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 
 # Runs itself twice, each time with Servo and several content processes (#1114).
 [[profile.default.overrides]]
-filter = 'package(servo) & binary(=multiprocess) & (test(=test_a_process_cannot_state_fewer_sandboxing_flags) | test(=test_a_window_leaves_the_sandbox_only_if_the_frame_allows_it))'
+filter = 'package(servo) & binary(=multiprocess) & test(=test_a_process_cannot_state_fewer_sandboxing_flags)'
 slow-timeout = { period = "20s", terminate-after = 4 }
+
+# Runs itself twice too, and each run waits up to 60 s for sixteen new windows (issue #1863).
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(=test_a_window_leaves_the_sandbox_only_if_the_frame_allows_it)'
+slow-timeout = { period = "40s", terminate-after = 4 }
 
 # Runs itself twice, each time with Servo, and one time waits out five seconds (#1610).
 [[profile.default.overrides]]
@@ -90,6 +100,12 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'test(check_1617_) | test(test_a_large_data_address)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
+# Twenty crashed pages in one process (issue #1816): 17 s on a Linux runner, and more than 25 s on
+# Windows.
+[[profile.default.overrides]]
+filter = 'test(test_a_panic_with_an_unfinished_object)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
 [profile.ci.junit]
 path = "junit.xml"
 
@@ -103,6 +119,34 @@ path = "junit.xml"
 platform = 'cfg(windows)'
 filter = 'test(test_a_large_data_address)'
 slow-timeout = { period = "20s", terminate-after = 12 }
+
+# The last rule of this list is for every test on Windows, and a rule of this profile comes before
+# those of the default profile. So each of those that allows more than 60 seconds is here again
+# (issue #1808): a new one, or a new test in one of them, is added in both places.
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = '(package(servo) & binary(=multiprocess) & (test(=test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes) | test(=test_a_page_that_is_refused_all_the_time_does_not_end_its_process) | test(=test_a_content_process_that_breaks_the_rules_is_ended_and_its_tab_loads_again) | test(/_is_loaded_again$/) | test(=test_back_before_the_left_page_is_discarded_in_several_processes) | test(=test_address_while_the_page_is_loaded_again_in_several_processes) | test(=test_address_before_the_left_page_is_discarded_in_several_processes) | test(=test_a_window_that_closes_does_not_load_its_page_again_in_several_processes) | test(=test_a_process_cannot_state_fewer_sandboxing_flags) | test(=test_no_service_worker_is_started_while_they_are_off))) | test(test_indexeddb_many_requests_at_once) | test(test_a_port_that_another_site_keeps_on_its_way) | test(test_a_port_that_another_site_takes_and_later) | test(test_a_panic_with_an_unfinished_object)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(servo) & binary(=multiprocess) & test(=test_a_window_leaves_the_sandbox_only_if_the_frame_allows_it)'
+slow-timeout = { period = "40s", terminate-after = 4 }
+
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(servo) & binary(=multiprocess) & (test(test_link_upgrade) | test(/^test_removed_history_states_are_deleted_/))'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(/_ends_every_short_clip$/) | test(test_messages_for_a_port_on_its_way)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(check_1617_)'
+slow-timeout = { period = "60s", terminate-after = 10 }
 
 [[profile.ci.overrides]]
 platform = 'cfg(windows)'

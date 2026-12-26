@@ -312,20 +312,23 @@ where
     .unwrap_or_else(|why| failed(record, why))
 }
 
-/// [`gate_answering`] and [`gate_late`] together, and `passed` runs as in
-/// [`gate_direct_notify`].
-pub(crate) fn gate_answering_notify<T, R, N>(
+/// [`gate_answering`] and [`gate_late`] together, `finish` runs as in [`gate_direct_then`], and
+/// `passed` runs as in [`gate_direct_notify`].
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn gate_answering_notify<T, R, F, N>(
     record: &Arc<ProcessRecord>,
     channel: &'static str,
     target: GenericSender<T>,
     rule: R,
     turned_away: TurnedAway<T>,
     late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+    finish: F,
     passed: N,
 ) -> GenericSender<T>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
     gate_direct_inner(
@@ -333,7 +336,7 @@ where
         channel,
         target,
         rule,
-        |_, _| {},
+        finish,
         passed,
         Some(turned_away),
         Some(Box::new(late)),

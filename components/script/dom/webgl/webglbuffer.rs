@@ -155,9 +155,9 @@ impl WebGLBuffer {
     ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::CreateBuffer(sender));
-        receiver
-            .recv()
-            .unwrap()
+        context
+            .answer(receiver)
+            .flatten()
             .map(|id| WebGLBuffer::new(cx, context, id))
     }
 

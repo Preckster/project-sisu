@@ -124,6 +124,14 @@ pub struct Pipeline {
     /// stored. This one cannot read them itself, so it is sent their data.
     pub inherited_history_states: FxHashSet<HistoryStateId>,
 
+    /// When the document was last left, counted over all tabs: the pages that history keeps
+    /// alive are let go of in this order (issue #1170).
+    pub left_at: Option<u64>,
+
+    /// For a page that history loaded again: where the one before was scrolled to, until this
+    /// one has loaded.
+    pub scroll_to_restore: Option<(f32, f32)>,
+
     /// The sandbox flags that the constellation knows this page to be limited by: those it was
     /// made with. A window or nested frame that it makes gets no fewer (`sandbox_limits.rs`).
     pub sandboxing_flags: SandboxingFlagSet,
@@ -271,6 +279,8 @@ impl Pipeline {
             document_origin_details: None,
             history_state_id: None,
             inherited_history_states: Default::default(),
+            left_at: None,
+            scroll_to_restore: None,
             sandboxing_flags,
             completely_loaded: false,
             load_finished: false,

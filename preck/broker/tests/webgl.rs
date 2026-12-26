@@ -127,6 +127,12 @@ impl Gl {
                             let _ = reply.send(Ok(()));
                             let _ = size_returner.send(size);
                         },
+                        WebGLMsg::RestoreContext(id, reply) => {
+                            if known(&id) {
+                                note(id.0, "RestoreContext");
+                            }
+                            let _ = reply.send(Ok(()));
+                        },
                         WebGLMsg::RemoveContext(id) => {
                             if known(&id) {
                                 live.lock()
@@ -150,9 +156,9 @@ impl Gl {
                         WebGLMsg::FinishedRenderingToContext(_) => {
                             note(0, "FinishedRenderingToContext")
                         },
-                        WebGLMsg::ClearPainterResources(_, reply) => {
+                        WebGLMsg::ClearPainterResources(_, _, reply) => {
                             note(0, "ClearPainterResources");
-                            let _ = reply.send(());
+                            let _ = reply.send(Vec::new());
                         },
                         WebGLMsg::Exit => note(0, "Exit"),
                         WebGLMsg::WebXRCommand(_) => note(0, "WebXRCommand"),
@@ -298,11 +304,17 @@ fn resize(id: WebGLContextId, width: u32, height: u32) -> WebGLMsg {
     WebGLMsg::ResizeContext(id, Size2D::new(width, height), reply, size_returner)
 }
 
+fn restore(id: WebGLContextId) -> WebGLMsg {
+    let (reply, _) = channel().expect("a channel");
+    WebGLMsg::RestoreContext(id, reply)
+}
+
 /// One message of each kind that names a context, for `id`.
 fn messages_for(id: WebGLContextId, key: ImageKey) -> Vec<WebGLMsg> {
     vec![
         WebGLMsg::SetImageKey(id, key),
         resize(id, 10, 10),
+        restore(id),
         WebGLMsg::WebGLCommand(id, WebGLCommand::SetViewport(0, 0, 1, 1), backtrace()),
         WebGLMsg::SwapBuffers(vec![id], None, 0),
     ]
@@ -312,6 +324,7 @@ fn name_of(message: &WebGLMsg) -> &'static str {
     match message {
         WebGLMsg::SetImageKey(..) => "SetImageKey",
         WebGLMsg::ResizeContext(..) => "ResizeContext",
+        WebGLMsg::RestoreContext(..) => "RestoreContext",
         WebGLMsg::WebGLCommand(..) => "WebGLCommand",
         WebGLMsg::SwapBuffers(..) => "SwapBuffers",
         _ => unreachable!("not a message of this table"),
@@ -403,7 +416,7 @@ fn check_34_what_only_the_first_process_sends_is_refused() {
         vec![
             WebGLMsg::Exit,
             WebGLMsg::FinishedRenderingToContext(id),
-            WebGLMsg::ClearPainterResources(mine.webview.into(), clear_reply),
+            WebGLMsg::ClearPainterResources(mine.webview.into(), true, clear_reply),
         ],
     );
     assert_eq!(
@@ -970,6 +983,11 @@ fn check_34_the_size_and_the_number_of_contexts_are_bounded() {
     assert_eq!(gl.count(id.0, "ResizeContext"), 0);
     mine.send_all(&gl, marker, vec![resize(id, 100, 100)]);
     assert_eq!(gl.count(id.0, "ResizeContext"), 1);
+    // A restore leaves the record at the size of the resize.
+    mine.send_all(&gl, marker, vec![restore(id)]);
+    assert_eq!(gl.count(id.0, "RestoreContext"), 1);
+    assert!(mine.ask(mine.webview, each, each - 2).is_ok());
+    assert!(mine.ask(mine.webview, 100, 100).is_err());
     assert!(
         mine.ask(mine.webview, 1, 1).is_ok(),
         "room that a resize gave back"

@@ -121,7 +121,9 @@ impl SharedWorkerThreadControl {
         }
         // Step 8. Suspending workers: Start monitoring worker global scope, such that whenever worker global scope's closing flag is false and it is suspendable, the user agent suspends execution of script in worker global scope until such time as either the closing flag switches to true or worker global scope stops being suspendable.
         execution.suspended = suspended;
-        Self::wake_contexts(&execution, suspended);
+        // On Boa an interrupt ends the script instead of asking whether to wait, so there a script that runs goes on
+        // to its end, and the worker waits before its next task.
+        Self::wake_contexts(&execution, suspended && cfg!(feature = "spidermonkey"));
         self.resumed.notify_all();
     }
 

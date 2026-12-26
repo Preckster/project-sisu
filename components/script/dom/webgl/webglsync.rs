@@ -72,16 +72,19 @@ impl WebGLSync {
         }
     }
 
-    pub(crate) fn new(cx: &mut JSContext, context: &WebGLRenderingContext) -> DomRoot<Self> {
+    pub(crate) fn new(
+        cx: &mut JSContext,
+        context: &WebGLRenderingContext,
+    ) -> Option<DomRoot<Self>> {
         let (sender, receiver) = webgl_channel().unwrap();
         context.send_command(WebGLCommand::FenceSync(sender));
-        let sync_id = receiver.recv().unwrap();
+        let sync_id = context.answer(receiver)?;
 
-        reflect_dom_object(
+        Some(reflect_dom_object(
             cx,
             Box::new(WebGLSync::new_inherited(context, sync_id)),
             &*context.global(),
-        )
+        ))
     }
 }
 
@@ -99,6 +102,10 @@ impl WebGLSync {
                 let task = task!(request_client_wait_status: move || {
                     let this = this.root();
                     let context = context.root();
+                    // The context may have been restored since this was asked for.
+                    if context.validate_ownership(&*this).is_err() {
+                        return;
+                    }
                     let (sender, receiver) = webgl_channel().unwrap();
                     context.send_command(WebGLCommand::ClientWaitSync(
                         this.id(),
@@ -106,7 +113,7 @@ impl WebGLSync {
                         timeout,
                         sender,
                     ));
-                    this.client_wait_status.set(Some(receiver.recv().unwrap()));
+                    this.client_wait_status.set(context.answer(receiver));
                 });
                 self.global()
                     .task_manager()
@@ -134,9 +141,12 @@ impl WebGLSync {
                 let task = task!(request_sync_status: move || {
                     let this = this.root();
                     let context = context.root();
+                    if context.validate_ownership(&*this).is_err() {
+                        return;
+                    }
                     let (sender, receiver) = webgl_channel().unwrap();
                     context.send_command(WebGLCommand::GetSyncParameter(this.id(), pname, sender));
-                    this.sync_status.set(Some(receiver.recv().unwrap()));
+                    this.sync_status.set(context.answer(receiver));
                 });
                 self.global()
                     .task_manager()

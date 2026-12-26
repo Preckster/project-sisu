@@ -106,6 +106,14 @@ Options:
                        closed one after the other. Cannot be combined with an address or
                        another check. With --screenshot FILE it saves pictures of the second
                        window and of the menu beside FILE.
+  --check-private WORD
+                       Run the page test of a private window: a page of one stores WORD (letters
+                       and digits) wherever a site can, the window is closed, and another private
+                       window and the ordinary one find nothing. --check-private-control WORD
+                       stores it from the ordinary window instead, and --check-private-look
+                       opens a private window and leaves it alone; with --screenshot FILE that
+                       one saves pictures of it beside FILE and ends. Each runs alone, with no
+                       address.
   --check-typing       Open two pages of the program's own and type in the address field, one
                        character at a time, with a bookmark and open tabs to suggest. Nothing may
                        be sent while typing; the automated checks watch that with strace. Needs
@@ -140,7 +148,7 @@ Options:
                        and the processor where there is no card that can.
   --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
                        them, unless the card's driver is on the list of those tried, which is
-                       still empty. Only on Windows does a page with WebGL survive the loss of
+                       still empty. Only on Windows does a page's WebGL survive the loss of
                        the card.
   --share-picture      With --card-for-pages, on Windows: hand the page's picture to the window
                        on the graphics card, without a copy through memory. Where that cannot
@@ -186,6 +194,17 @@ Licences: this program is made available by Preck.Dev under the Mozilla Public L
 source is at.
 "
 );
+
+/// Which page test of a private window (`app/windows/private_check.rs`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrivateCheck {
+    /// The word is stored by a page of a private window.
+    Private(String),
+    /// The same in the ordinary window, so that the search for the word is seen to work.
+    Control(String),
+    /// The mark, title, tree and pictures of a private window.
+    Look,
+}
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -267,6 +286,9 @@ pub struct Options {
     pub check_stop: bool,
     /// Run the page test of a second window (`app/windows/check.rs`).
     pub check_windows: bool,
+    /// The page test of a private window that was asked for (`--check-private`,
+    /// `--check-private-control`, `--check-private-look`).
+    pub check_private: Option<PrivateCheck>,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
     /// Lock the content processes down; `multiprocess` is then set too.
@@ -323,6 +345,7 @@ impl Default for Options {
             check_smooth: false,
             check_stop: false,
             check_windows: false,
+            check_private: None,
             multiprocess: false,
             sandbox: false,
             software: false,
@@ -338,7 +361,11 @@ impl Options {
     /// that ends by itself, a page that belongs to this start, and `--sandbox`, as the window
     /// that is open may have no lockdown.
     pub fn stays_here(&self) -> bool {
-        self.has_time_limit() || self.licences || self.welcome || self.sandbox
+        self.has_time_limit() ||
+            self.check_private.is_some() ||
+            self.licences ||
+            self.welcome ||
+            self.sandbox
     }
 
     /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
@@ -346,6 +373,10 @@ impl Options {
     pub fn has_time_limit(&self) -> bool {
         self.screenshot.is_some() ||
             self.check_windows ||
+            matches!(
+                self.check_private,
+                Some(PrivateCheck::Private(_) | PrivateCheck::Control(_))
+            ) ||
             self.check_tabs_windows.is_some() ||
             self.has_another_check()
     }
@@ -401,6 +432,7 @@ impl Options {
             check_smooth: false,
             check_stop: false,
             check_windows: false,
+            check_private: None,
             lose_card: false,
             ..self.clone()
         }
@@ -445,6 +477,20 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-smooth" => options.check_smooth = true,
             "--check-stop" => options.check_stop = true,
             "--check-windows" => options.check_windows = true,
+            "--check-private" | "--check-private-control" => {
+                let word = args
+                    .next()
+                    .filter(|word| {
+                        !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    })
+                    .ok_or("--check-private needs a word of letters and digits")?;
+                options.check_private = Some(if arg == "--check-private" {
+                    PrivateCheck::Private(word)
+                } else {
+                    PrivateCheck::Control(word)
+                });
+            },
+            "--check-private-look" => options.check_private = Some(PrivateCheck::Look),
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -619,6 +665,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             options.has_another_check())
     {
         return Err("--check-windows runs alone, with no address".to_string());
+    }
+    if options.check_private.is_some() &&
+        (options.address.is_some() ||
+            options.welcome ||
+            options.check_windows ||
+            options.check_tabs_windows.is_some() ||
+            options.has_another_check())
+    {
+        return Err("--check-private runs alone, with no address".to_string());
     }
     if options.check_tabs_windows.is_some() {
         if options.address.is_some() || options.welcome || options.has_another_check() {

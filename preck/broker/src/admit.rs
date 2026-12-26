@@ -151,6 +151,7 @@ pub fn admit_storage_threads(
             storage::indexed_db_rule,
             storage::answer_indexed_db_turned_away,
             |record, message| storage::check_indexed_db(record, message).is_ok(),
+            |_, _| {},
             || {},
         ),
         gate_late(

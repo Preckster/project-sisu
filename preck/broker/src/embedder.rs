@@ -919,6 +919,14 @@ pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<Embedde
             None
         },
         Ok(Timing::InTime) => Some(match message {
+            // **Check 67:** the window hands this referrer back with the load of the new tab,
+            // whose process may then name it.
+            EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document, mut load) => {
+                load.referrer = load
+                    .referrer
+                    .filter(|referrer| record.may_give_as_referrer(referrer));
+                EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document, load)
+            },
             EmbedderMsg::RequestPermission(webview, feature, source, callback) => {
                 match watch_the_answer(record, webview, feature, callback.clone()) {
                     Ok(watched) => {
