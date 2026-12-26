@@ -793,6 +793,33 @@ fn a_value_of_the_language_is_cloned() {
     });
 }
 
+/// A window proxy is a `DataCloneError`, whichever window it is for: the page's own, one of a frame in another
+/// script thread, and that one after its browsing context has navigated to a page of this thread (issue #916).
+#[test]
+fn a_window_proxy_is_not_cloned() {
+    in_a_window(|page| {
+        const REFUSED: &str = "
+            const refused = copy => {
+                try { copy(); return false; } catch (error) { return error.name === 'DataCloneError'; }
+            };
+            const wrong = [window, other].flatMap((proxy, number) => [
+                () => structuredClone(proxy),
+                () => structuredClone({ deep: [new Map([[1, proxy]])] }),
+                () => postMessage(proxy, '*'),
+                () => new MessageChannel().port1.postMessage(proxy),
+                () => history.pushState(proxy, ''),
+                () => structuredClone(null, { transfer: [proxy] }),
+            ].map((copy, way) => refused(copy) ? '' : number + ':' + way)).join('');
+            if (wrong || other === window) throw new Error('copied: ' + wrong);
+            return true;
+        ";
+        let remote = page.add_remote_window("other");
+        page.check(REFUSED);
+        page.navigate_here(&remote);
+        page.check(REFUSED);
+    });
+}
+
 /// A transferred buffer and port arrive, and the sender's are detached (issue #916).
 #[test]
 fn an_object_is_transferred() {
@@ -838,8 +865,8 @@ fn an_object_is_transferred() {
     });
 }
 
-/// A transferred `ImageBitmap` is detached. A task resolves the promise that makes one, so this test has a script
-/// thread.
+/// A copied `ImageBitmap` leaves the first one as it is, and a transferred one is detached. A task resolves the
+/// promise that makes one, so this test has a script thread.
 #[test]
 fn an_image_bitmap_is_transferred() {
     in_a_thread(|thread| {
@@ -855,6 +882,9 @@ fn an_image_bitmap_is_transferred() {
         thread.with_window(page, |window| {
             window.check(
                 "
+                const second = structuredClone(bitmap);
+                if (!(second instanceof ImageBitmap && second !== bitmap && second.width === 3 && bitmap.width === 3))
+                    return false;
                 const copy = structuredClone(bitmap, { transfer: [bitmap] });
                 return copy instanceof ImageBitmap && copy !== bitmap && copy.width === 3 && copy.height === 2 &&
                     bitmap.width === 0;
@@ -955,7 +985,8 @@ fn a_message_holds_transferred_and_copied_objects() {
 }
 
 /// `structuredClone` of the platform objects that a script can make at once: each copy is another object of the same
-/// interface with the same value. `FileList`, `ImageBitmap` and `CryptoKey` are left to the web platform tests.
+/// interface with the same value. `ImageBitmap` is in `an_image_bitmap_is_transferred`; `CryptoKey` needs a secure
+/// context and the feature `subtlecrypto`, and is left to the web platform tests.
 #[test]
 fn platform_objects_are_copied() {
     in_a_window(|page| {
@@ -974,6 +1005,7 @@ fn platform_objects_are_copied() {
                 [new DOMException('m', 'AbortError'), o => o.name + o.message],
                 [new QuotaExceededError('m', { quota: 5, requested: 6 }), o => o.quota + ',' + o.requested],
                 [new ImageData(new Uint8ClampedArray([9, 8, 7, 6]), 1), o => o.data.join()],
+                [Object.assign(document.createElement('input'), { type: 'file' }).files, o => o.length],
             ];
             const wrong = made.filter(([object, value]) => {
                 const copy = structuredClone(object);
