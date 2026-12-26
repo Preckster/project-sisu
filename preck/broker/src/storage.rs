@@ -12,9 +12,7 @@
 use std::sync::Arc;
 use std::thread;
 
-use profile_traits::generic_callback::GenericCallback;
-use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, AnswerJob, GenericSender};
+use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
 use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
@@ -29,6 +27,7 @@ use storage_traits::webstorage_thread::WebStorageThreadMsg;
 
 use crate::Refused;
 use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, HeldDescriptors};
+use crate::gate::Owed;
 use crate::record::ProcessRecord;
 
 pub const WEB_STORAGE: &str = "web-storage";
@@ -300,26 +299,37 @@ pub fn indexed_db_rule(
 ///
 /// The job keeps the one sender that it writes into and what it writes there, and nothing else
 /// of the message: a value to store, names and the storage handle are dropped here.
-pub fn answer_indexed_db_turned_away(
-    message: IndexedDBThreadMsg,
-    _: &str,
-) -> Option<(AnswerJob, usize)> {
+pub fn answer_indexed_db_turned_away(message: IndexedDBThreadMsg, _: &str) -> Option<Owed> {
     let error = BackendError::QuotaExceeded;
     match message {
         IndexedDBThreadMsg::Sync(operation) => answer_sync_turned_away(operation, error),
         IndexedDBThreadMsg::Async(.., operation) => match operation {
             AsyncOperation::ReadOnly(operation) => Some(match operation {
-                AsyncReadOnlyOperation::GetKey { callback, .. } => owed(callback, Err(error)),
-                AsyncReadOnlyOperation::GetItem { callback, .. } => owed(callback, Err(error)),
-                AsyncReadOnlyOperation::GetAllKeys { callback, .. } => owed(callback, Err(error)),
-                AsyncReadOnlyOperation::GetAllItems { callback, .. } => owed(callback, Err(error)),
-                AsyncReadOnlyOperation::Count { callback, .. } => owed(callback, Err(error)),
-                AsyncReadOnlyOperation::Iterate { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::GetKey { callback, .. } => {
+                    Owed::new(callback, [Err(error)])
+                },
+                AsyncReadOnlyOperation::GetItem { callback, .. } => {
+                    Owed::new(callback, [Err(error)])
+                },
+                AsyncReadOnlyOperation::GetAllKeys { callback, .. } => {
+                    Owed::new(callback, [Err(error)])
+                },
+                AsyncReadOnlyOperation::GetAllItems { callback, .. } => {
+                    Owed::new(callback, [Err(error)])
+                },
+                AsyncReadOnlyOperation::Count { callback, .. } => Owed::new(callback, [Err(error)]),
+                AsyncReadOnlyOperation::Iterate { callback, .. } => {
+                    Owed::new(callback, [Err(error)])
+                },
             }),
             AsyncOperation::ReadWrite(operation) => Some(match operation {
-                AsyncReadWriteOperation::PutItem { callback, .. } => owed(callback, Err(error)),
-                AsyncReadWriteOperation::RemoveItem { callback, .. } => owed(callback, Err(error)),
-                AsyncReadWriteOperation::Clear(callback) => owed(callback, Err(error)),
+                AsyncReadWriteOperation::PutItem { callback, .. } => {
+                    Owed::new(callback, [Err(error)])
+                },
+                AsyncReadWriteOperation::RemoveItem { callback, .. } => {
+                    Owed::new(callback, [Err(error)])
+                },
+                AsyncReadWriteOperation::Clear(callback) => Owed::new(callback, [Err(error)]),
             }),
             AsyncOperation::Schema(operation) => Some(owed_for_schema(operation, error)),
         },
@@ -332,31 +342,28 @@ pub fn answer_indexed_db_turned_away(
     }
 }
 
-fn answer_sync_turned_away(
-    operation: SyncOperation,
-    error: BackendError,
-) -> Option<(AnswerJob, usize)> {
+fn answer_sync_turned_away(operation: SyncOperation, error: BackendError) -> Option<Owed> {
     Some(match operation {
-        SyncOperation::GetDatabases(sender, _) => owed(sender, Err(error)),
+        SyncOperation::GetDatabases(sender, _) => Owed::new(sender, [Err(error)]),
         SyncOperation::UpgradeVersion(sender, ..) | SyncOperation::Version(sender, ..) => {
-            owed(sender, Err(error))
+            Owed::new(sender, [Err(error)])
         },
-        SyncOperation::GetObjectStore(sender, ..) => owed(sender, Err(error)),
+        SyncOperation::GetObjectStore(sender, ..) => Owed::new(sender, [Err(error)]),
         SyncOperation::Commit(sender, origin, db_name, txn) |
-        SyncOperation::Abort(sender, origin, db_name, txn) => owed(
+        SyncOperation::Abort(sender, origin, db_name, txn) => Owed::new(
             sender,
-            TxnCompleteMsg {
+            [TxnCompleteMsg {
                 origin,
                 db_name,
                 txn,
                 result: Err(error),
-            },
+            }],
         ),
-        SyncOperation::CreateTransaction { sender, .. } => owed(sender, Err(error)),
+        SyncOperation::CreateTransaction { sender, .. } => Owed::new(sender, [Err(error)]),
         SyncOperation::OpenDatabase(sender, _, name, _, id, _) => {
-            owed(sender, ConnectionMsg::DatabaseError { name, id, error })
+            Owed::new(sender, [ConnectionMsg::DatabaseError { name, id, error }])
         },
-        SyncOperation::DeleteDatabase(sender, ..) => owed(sender, Err(error)),
+        SyncOperation::DeleteDatabase(sender, ..) => Owed::new(sender, [Err(error)]),
         // Nothing waits for these.
         SyncOperation::UpgradeTransactionFinished { .. } |
         SyncOperation::RequestHandled { .. } |
@@ -369,45 +376,14 @@ fn answer_sync_turned_away(
     })
 }
 
-fn owed_for_schema(operation: AsyncSchemaOperation, error: BackendError) -> (AnswerJob, usize) {
+fn owed_for_schema(operation: AsyncSchemaOperation, error: BackendError) -> Owed {
     match operation {
-        // `notify_error` leaves the index operations out, so all are sent here.
         AsyncSchemaOperation::CreateIndex { callback, .. } |
         AsyncSchemaOperation::RenameIndex { callback, .. } |
         AsyncSchemaOperation::DeleteIndex { callback, .. } |
         AsyncSchemaOperation::CreateObjectStore { callback, .. } |
         AsyncSchemaOperation::RenameObjectStore { callback, .. } |
-        AsyncSchemaOperation::DeleteObjectStore { callback } => owed(callback, error),
-    }
-}
-
-/// The job that writes `answer` into `sender`, and what it holds.
-fn owed<S, T>(sender: S, answer: T) -> (AnswerJob, usize)
-where
-    S: SendAnswer<T> + Send + 'static,
-    T: Serialize + Send + 'static,
-{
-    let bytes = generic_channel::answer_size(&answer);
-    (Box::new(move || sender.send_answer(answer)), bytes)
-}
-
-/// The two kinds of sender that an IndexedDB message carries.
-trait SendAnswer<T> {
-    fn send_answer(&self, answer: T);
-}
-
-impl<T: Serialize + Send + 'static> SendAnswer<T> for GenericSender<T> {
-    fn send_answer(&self, answer: T) {
-        let _ = self.send(answer);
-    }
-}
-
-impl<T> SendAnswer<T> for GenericCallback<T>
-where
-    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
-{
-    fn send_answer(&self, answer: T) {
-        let _ = self.send(answer);
+        AsyncSchemaOperation::DeleteObjectStore { callback } => Owed::new(callback, [error]),
     }
 }
 

@@ -36,6 +36,7 @@ tests![
     test_a_window_that_a_page_opens_is_redirected_to_another_site,
     test_a_frame_is_redirected_to_another_site,
     test_a_form_that_posts_into_a_frame_is_redirected_to_another_site,
+    test_a_frames_history_load_is_redirected_while_an_older_load_waits,
     test_a_resize_before_the_redirect_reaches_the_page_in_the_other_process,
     test_a_typed_address_that_is_redirected_leaves_the_old_pages_event_loop,
 ];
@@ -48,6 +49,10 @@ struct ServerState {
     /// The requests for `/held`, which is answered when `released` is set.
     held: AtomicUsize,
     released: AtomicBool,
+    /// The visits of `/twice`.
+    twice: AtomicUsize,
+    /// `/go` is answered when this is set.
+    go: AtomicBool,
 }
 
 /// What the server answers to `target`, a path with its query: a status, the other header lines
@@ -97,6 +102,44 @@ fn answer(
                 thread::sleep(Duration::from_millis(10));
             }
             redirect(302, &format!("http://127.0.0.2:{third}/land"))
+        },
+        // A page that holds a frame of the other site, and can keep its own script busy until
+        // the server is told to answer.
+        ["", "busy"] => page(format!(
+            "<title>busy</title><iframe src='{other}/twice'></iframe><script>\
+             onmessage = (event) => document.title = event.data;\
+             function block() {{ const request = new XMLHttpRequest();\
+             request.open('GET', '/held-back', false); request.send(); }}</script>"
+        )),
+        ["", "held-back"] => {
+            state.held.fetch_add(1, Ordering::SeqCst);
+            while !state.released.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            page(String::new())
+        },
+        // A page that goes on by itself the first time, and is redirected the second.
+        ["", "twice"] => {
+            if state.twice.fetch_add(1, Ordering::SeqCst) == 0 {
+                page(
+                    "<script>onload = () => setTimeout(() => location.href = '/asks', 100)\
+                     </script>"
+                        .to_owned(),
+                )
+            } else {
+                redirect(302, &format!("http://localhost:{port}/land"))
+            }
+        },
+        ["", "asks"] => page(
+            "<script>onload = () => { parent.postMessage('asks', '*');\
+             fetch('/go').then(() => location.href = '/land?asked'); };</script>"
+                .to_owned(),
+        ),
+        ["", "go"] => {
+            while !state.go.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            page(String::new())
         },
         ["", "land"] => page(format!(
             "<title>landed {method} {body}</title><script>\
@@ -396,6 +439,32 @@ fn test_a_frame_is_redirected_to_another_site() {
     // The frame's `load` event, after the page of the other site has spoken.
     assert_frame_says(&test, &webview, "loaded 127.0.0.1 landed GET");
     assert_eq!(processes(), 2);
+}
+
+/// The frame has asked for a page and its parent, busy, has not answered when Back loads the
+/// frame's older page again. That load is redirected to another site: it is newer than what the
+/// frame asked for, and is made (issue #832).
+fn test_a_frames_history_load_is_redirected_while_an_older_load_waits() {
+    let test = RedirectTest::new(None);
+    let webview = test.open("/busy");
+    assert_frame_says(&test, &webview, "asks");
+    test.run(&webview, "setTimeout(block, 0)");
+    let server = test.server.clone();
+    test.servo_test
+        .spin(move || server.held.load(Ordering::SeqCst) < 1);
+
+    // The frame asks for a page. Nothing tells when the constellation has heard it.
+    test.server.go.store(true, Ordering::SeqCst);
+    spin_for_at_most(&test.servo_test, Duration::from_millis(500), || true);
+    webview.go_back(1);
+    let server = test.server.clone();
+    test.servo_test
+        .spin(move || server.twice.load(Ordering::SeqCst) < 2);
+    // Nor when it has heard of the redirect.
+    spin_for_at_most(&test.servo_test, Duration::from_millis(500), || true);
+
+    test.server.released.store(true, Ordering::SeqCst);
+    assert_frame_says(&test, &webview, "localhost landed GET");
 }
 
 fn test_a_form_that_posts_into_a_frame_is_redirected_to_another_site() {

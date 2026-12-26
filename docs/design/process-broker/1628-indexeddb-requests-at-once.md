@@ -19,12 +19,8 @@ without an answer, and the page waited for ever. The bound stays; every message 
   another transaction, is turned away and gets the error.
 * **A message over the whole bound** is answered with the same error: a request, a commit, an abort,
   an open or a schema change.
-* **The gate owes at most 256 such answers** that the process has not taken. It reads no further
-  until the process does.
-* **Such an answer keeps only its sender and what is written into it**, not the message (a value to
-  store can be large). The queue of answers counts those bytes, and the descriptor is taken from
-  the budget for all content processes (#532). A process whose share is used up gets no answer for
-  a message over the bound: it is dropped, and what waits for it keeps waiting.
+* **What waits for such an answer**, and how many may, is the rule of every gate that answers:
+  [what waits for a request that is turned away](1731-turned-away-requests.md).
 * **An Abort that is turned away** ends the transaction without putting the key generators back.
 * **A request that was waiting when its transaction was aborted** is answered with `AbortError`
   (`components/storage/indexeddb/mod.rs`).

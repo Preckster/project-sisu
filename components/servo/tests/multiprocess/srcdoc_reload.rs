@@ -8,7 +8,7 @@
 //! reloaded, sandboxed or not (issue #1347).
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
@@ -20,7 +20,7 @@ use servo::{Preferences, WebView, WebViewBuilder};
 use servo_config::opts;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
-use crate::spin_for_at_most;
+use crate::{FIRST_PAGE_LIMIT, spin_for_at_most};
 
 tests![
     test_a_srcdoc_frame_keeps_its_text_in_one_process,
@@ -100,7 +100,7 @@ fn a_srcdoc_frame_keeps_its_text(multiprocess: bool, sandboxed: bool) {
     let start = Instant::now();
     let mut wanted = String::from("first text");
     let wait_for = |wanted: &str| {
-        let left = Duration::from_secs(15).saturating_sub(start.elapsed());
+        let left = FIRST_PAGE_LIMIT.saturating_sub(start.elapsed());
         spin_for_at_most(&servo_test, left, || {
             webview.page_title().as_deref() != Some(wanted)
         });

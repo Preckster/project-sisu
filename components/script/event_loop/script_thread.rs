@@ -1862,7 +1862,11 @@ impl ScriptThread {
     /// that loads the document again, for one that is shown before that is heard or that cannot
     /// be discarded.
     fn load_again_when_shown(&self, pipeline_id: PipelineId) {
-        // The whole page is asked for again, not only this document.
+        // The whole page is asked for again, not only this document. The task below loads the
+        // frame alone. It is used for a page that is shown again before that is heard, for a
+        // page that a form was sent to (it is not discarded), and for a frame that was left
+        // alone in a shown page and is kept (one that a form was sent to; history loads other
+        // frames again).
         if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
         }

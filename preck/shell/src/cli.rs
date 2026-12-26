@@ -139,7 +139,7 @@ Options:
   --software           Draw the window on the processor. Without it the graphics card draws it,
                        and the processor where there is no card that can.
   --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
-                       them. A page with WebGL does not survive the loss of the card.
+                       them. Only on Windows does a page with WebGL survive the loss of the card.
   --share-picture      With --card-for-pages, on Windows: hand the page's picture to the window
                        on the graphics card, without a copy through memory. Where that cannot
                        be done, it is copied.

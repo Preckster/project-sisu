@@ -40,6 +40,7 @@ include!(concat!(env!("OUT_DIR"), "/multiprocess_files.rs"));
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -109,13 +110,39 @@ fn spin_for_at_most(
     start.elapsed() >= limit
 }
 
-/// Whether the title of the page in `webview` is `title` within 10 seconds. A page that is still
-/// loading, or the crash page that it replaces, has another title.
+/// How long a test waits for the first page it opens. The first content process is started for that
+/// page, which on a slow machine takes longer than any later wait is given (issue #1494). The test
+/// runner ends a test after 20 seconds, on Windows after 60 (`.config/nextest.toml`).
+const FIRST_PAGE_LIMIT: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 15 });
+
+/// Whether the first page of the test has been there. Each test runs in a program of its own.
+static FIRST_PAGE_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// The limit of a wait for a page: at least [`FIRST_PAGE_LIMIT`] until the first page has been
+/// there, and `later` from then on.
+fn page_limit(later: Duration) -> Duration {
+    if FIRST_PAGE_SEEN.load(Ordering::Relaxed) {
+        later
+    } else {
+        FIRST_PAGE_LIMIT.max(later)
+    }
+}
+
+/// The first page of the test is there: the waits from now on have their own limits.
+fn first_page_seen() {
+    FIRST_PAGE_SEEN.store(true, Ordering::Relaxed);
+}
+
+/// Whether the title of the page in `webview` is `title` within 10 seconds, or within
+/// [`FIRST_PAGE_LIMIT`] for the first page of the test. A page that is still loading, or the crash
+/// page that it replaces, has another title.
 fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str) -> bool {
+    let limit = page_limit(Duration::from_secs(10));
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < limit {
         let result = evaluate_javascript(servo_test, webview.clone(), "document.title");
         if result == Ok(JSValue::String(title.into())) {
+            first_page_seen();
             return true;
         }
         spin_for_at_most(servo_test, Duration::from_millis(100), || true);
@@ -123,12 +150,15 @@ fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str)
     false
 }
 
-/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
+/// Whether `script` comes to answer `true` within 10 seconds, or within [`FIRST_PAGE_LIMIT`] for
+/// the first page of the test. (`nextest` ends a test that is
 /// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
 fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
+    let limit = page_limit(Duration::from_secs(10));
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < limit {
         if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
+            first_page_seen();
             return true;
         }
         spin_for_at_most(servo_test, Duration::from_millis(100), || true);
