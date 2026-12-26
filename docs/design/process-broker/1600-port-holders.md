@@ -22,12 +22,26 @@ it counts against the sender, and it is given up if the sender ends
 ([728](728-messages-for-a-port.md)).
 
 A message is refused if it names another port to send it on (`MessagePortShipped`), to take it
-(`CompleteMessagePortTransfer`), or carries one (`RerouteMessagePort`, `PostMessage`,
+(`CompleteMessagePortTransfer`), to entangle it (`EntanglePorts`), to disentangle it (the first
+port of `DisentanglePorts`), or carries one (`RerouteMessagePort`, `PostMessage`,
 `ForwardDOMMessage`, `ConnectSharedWorker`, and what `MessagePortTransferResult` gives back). So a
 process cannot hand a port to itself. Nor can it make the number of a port again that it has passed
 on (`NewMessagePort`), or give one port back in the messages of two ports, which may go to two
 processes. The refusal is counted, but it is not one of those that end a
 process (check 50): a way to a process that is not noted would end an honest one.
+
+## Posting to a port, and disentangling its other end
+
+A process posts to a port (`RerouteMessagePort`) only if the port is its own or was handed to it,
+at any time, or is the other end of a port that was handed to it. "At any time", because a message
+that a page posts goes out in a later task, and the page may have passed the port on by then. The
+first process notes the other end when it hands a port over.
+
+`DisentanglePorts` names a second port, which need not be the sender's. The first process takes it
+only if it is entangled with the first port.
+
+A script therefore says nothing about a port that it has sent on: `close()` on it does nothing,
+and a `close` handler that sends its port on leaves the port's disentanglement to whoever gets it.
 
 **Not covered here:**
 
@@ -35,9 +49,11 @@ process (check 50): a way to a process that is not noted would end an honest one
   a page does not pass the first process. Service workers are off by default, and none is
   registered while they are (check 62).
 * With service workers on, a page does not get back as its own a port that it sent to one.
-* `EntanglePorts`, `DisentanglePorts` and the port that `RerouteMessagePort` sends into.
-* The lists of the ports that a process was handed, and of those of its own that it has passed
-  on, have no bound and only end with the process, also for ports that are closed.
+* A process may go on posting to a port that it once held, and to the other end of one.
+* A port that is handed over after its other end was closed gives no right to post to that end.
+  The message would be dropped; the refusal is counted.
+* The lists of the ports that a process was handed, and of the other ends, and of those of its own
+  that it has passed on, have no bound and only end with the process, also for ports that are closed.
 
 Code: `constellation::only_ports_that_it_holds`, `ProcessRecord::hand_port` and `pass_port_on`,
 `hand_ports` and `TransferState::carried` of the constellation. Tests:

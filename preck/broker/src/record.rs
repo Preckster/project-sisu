@@ -929,12 +929,14 @@ struct Held {
     /// The namespaces that the constellation has given to threads of the process since, each on a
     /// request of the process (check 64).
     given_namespaces: HashSet<u32>,
-    /// The message ports that the constellation has handed to the process in a message, and
-    /// that it has not passed on since (check 65).
-    handed_ports: HashSet<MessagePortId>,
     /// The ports of the process's own namespaces that it has passed on in a message, and has not
     /// been handed back (check 65): that it made a port no longer lets it name the port.
     passed_on_ports: HashSet<MessagePortId>,
+    /// Every port that the constellation has handed to the process, and whether the process
+    /// still holds it (check 65). One that it has passed on stays: it may still post to it.
+    handed_ports: HashMap<MessagePortId, bool>,
+    /// The other ends of the ports that were handed to the process (check 65).
+    other_ends: HashSet<MessagePortId>,
     /// The origin whose service workers the process runs, if it is a service worker's manager.
     service_workers_of: Option<ImmutableOrigin>,
     /// The numbers of the process's own namespace that the constellation put into **another**
@@ -2240,7 +2242,25 @@ impl ProcessRecord {
     pub fn hand_port(&self, port: MessagePortId) {
         let mut held = self.held();
         held.passed_on_ports.remove(&port);
-        held.handed_ports.insert(port);
+        held.handed_ports.insert(port, true);
+    }
+
+    /// The process is handed a port that is entangled with `port`: it may post to `port`, also
+    /// after it has passed its own end on (check 65).
+    pub fn hand_other_end(&self, port: MessagePortId) {
+        self.held().other_ends.insert(port);
+    }
+
+    /// Whether the process may post to the port `port` (check 65): it is its own or was handed
+    /// to it, at any time, or it is the other end of a port that was. A message that a page
+    /// posts goes out in a later task, and the page may have passed the port on by then.
+    pub(crate) fn may_post_to(&self, port: MessagePortId) -> bool {
+        let made_here = self.may_name_as_its_own(port.namespace_id);
+        let held = self.held();
+        made_here ||
+            !held.service_worker_registrations.is_empty() ||
+            held.handed_ports.contains_key(&port) ||
+            held.other_ends.contains(&port)
     }
 
     /// The process sends a message that carries the port `port`: the port is the receiver's from
@@ -2248,7 +2268,9 @@ impl ProcessRecord {
     pub(crate) fn pass_port_on(&self, port: MessagePortId) {
         let made_here = self.may_name_as_its_own(port.namespace_id);
         let mut held = self.held();
-        held.handed_ports.remove(&port);
+        if let Some(holds) = held.handed_ports.get_mut(&port) {
+            *holds = false;
+        }
         if made_here {
             held.passed_on_ports.insert(port);
         }
@@ -2263,7 +2285,7 @@ impl ProcessRecord {
         let made_here = self.may_name_as_its_own(port.namespace_id);
         let held = self.held();
         !held.service_worker_registrations.is_empty() ||
-            held.handed_ports.contains(&port) ||
+            held.handed_ports.get(&port) == Some(&true) ||
             (made_here && !held.passed_on_ports.contains(&port))
     }
 
