@@ -17,8 +17,10 @@ use crate::base::egl::surface::ExternalEGLSurfaces;
 use crate::context::{ContextID, CREATE_CONTEXT_MUTEX};
 use crate::egl::types::{EGLAttrib, EGLConfig, EGLDeviceEXT, EGLDisplay, EGLSurface, EGLint};
 use crate::surface::Framebuffer;
+use crate::test_failures::{self, DriverCall};
 use crate::{
     egl, gl, ContextAttributes, Error, GLApi, Gl, SurfaceAccess, SurfaceInfo, SurfaceType,
+    WindowingApiError,
 };
 use euclid::default::Size2D;
 use glow::HasContext;
@@ -389,30 +391,36 @@ impl Device {
             (egl_context, *next_context_id_lock)
         };
 
-        unsafe {
-            EGL_FUNCTIONS.with(|egl| {
-                let result = egl.MakeCurrent(
-                    self.egl_display,
-                    egl::NO_SURFACE,
-                    egl::NO_SURFACE,
-                    egl_context,
-                );
-                if result == egl::FALSE {
-                    return Err(Error::MakeCurrentFailed(
-                        egl.GetError().to_windowing_api_error(),
-                    ));
-                }
-                Ok(())
-            })?;
-        }
-
-        let context = Context {
+        let mut context = Context {
             egl_context,
             id,
             framebuffer: Framebuffer::None,
             context_is_owned: true,
             gl: unsafe { Gl::from_loader_function(context::get_proc_address) },
         };
+
+        let made = EGL_FUNCTIONS.with(|egl| unsafe {
+            if test_failures::fails(DriverCall::MakeNewContextCurrent) {
+                return Err(Error::MakeCurrentFailed(WindowingApiError::Failed));
+            }
+            let result = egl.MakeCurrent(
+                self.egl_display,
+                egl::NO_SURFACE,
+                egl::NO_SURFACE,
+                context.egl_context,
+            );
+            if result == egl::FALSE {
+                return Err(Error::MakeCurrentFailed(
+                    egl.GetError().to_windowing_api_error(),
+                ));
+            }
+            Ok(())
+        });
+        if let Err(error) = made {
+            // The caller never gets the context, and its drop would panic.
+            self.destroy_context(&mut context)?;
+            return Err(error);
+        }
         Ok(context)
     }
 
@@ -753,22 +761,24 @@ impl Device {
             ];
 
             EGL_FUNCTIONS.with(|egl| {
-                let egl_surface = if let Some(ref texture) = texture {
-                    let surface = egl.CreatePbufferFromClientBuffer(
+                let egl_surface = if test_failures::fails(DriverCall::CreatePbufferSurface) {
+                    egl::NO_SURFACE
+                } else if let Some(ref texture) = texture {
+                    egl.CreatePbufferFromClientBuffer(
                         self.egl_display,
                         EGL_D3D_TEXTURE_ANGLE,
                         texture.as_raw() as *const _,
                         egl_config,
                         attributes.as_ptr(),
-                    );
-                    assert_ne!(surface, egl::NO_SURFACE);
-                    surface
+                    )
                 } else {
-                    let surface =
-                        egl.CreatePbufferSurface(self.egl_display, egl_config, attributes.as_ptr());
-                    assert_ne!(surface, egl::NO_SURFACE);
-                    surface
+                    egl.CreatePbufferSurface(self.egl_display, egl_config, attributes.as_ptr())
                 };
+                if egl_surface == egl::NO_SURFACE {
+                    return Err(Error::SurfaceCreationFailed(
+                        egl.GetError().to_windowing_api_error(),
+                    ));
+                }
 
                 let eglQuerySurfacePointerANGLE =
                     EGL_EXTENSION_FUNCTIONS.QuerySurfacePointerANGLE.expect(
@@ -783,8 +793,11 @@ impl Device {
                     EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE as EGLint,
                     &mut share_handle,
                 );
-                assert_ne!(result, egl::FALSE);
-                assert_ne!(share_handle, INVALID_HANDLE_VALUE);
+                if result == egl::FALSE || share_handle == INVALID_HANDLE_VALUE {
+                    let error = egl.GetError().to_windowing_api_error();
+                    egl.DestroySurface(self.egl_display, egl_surface);
+                    return Err(Error::SurfaceCreationFailed(error));
+                }
 
                 // `mozangle` builds ANGLE with keyed mutexes for sharing. Use the
                 // `EGL_ANGLE_keyed_mutex` extension to fetch the keyed mutex so we can grab it.
