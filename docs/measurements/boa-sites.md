@@ -155,16 +155,16 @@ Counted over the 24 sites that are held up (something missing, nothing, crash or
 | Crash, `unwrap` on `None` (below) | [#1866](https://github.com/preck-dev/project-sisu/issues/1866), mended after this commit | **4**: 8, 28, 33, 49 | 4 | 4 |
 | `Maximum call stack size exceeded` | [#1872](https://github.com/preck-dev/project-sisu/issues/1872) | **4**: 3, 4, 18, 27 | 2 | 4 |
 | `TypeError: cannot redefine property` | [#1867](https://github.com/preck-dev/project-sisu/issues/1867) | **4**: 14, 24, 29, 36 | 1 | 5 |
-| `cannot convert 'null' or 'undefined' to object`, cause not found | no issue | **3**: 24, 29, 36 | 0 | 8 |
+| `cannot convert 'null' or 'undefined' to object`, cause not found | [#1920](https://github.com/preck-dev/project-sisu/issues/1920) | **3**: 24, 29, 36 | 0 | 8 |
 | `WebAssembly is not defined` | [#1828](https://github.com/preck-dev/project-sisu/issues/1828) | **2**: 24, 29 | 0 | 2 |
-| `undefined is not a function` inside a human check, cause not found | no issue | **2**: 35, 38 | 0 | 2 |
+| `undefined is not a function` inside a human check, cause not found | [#1920](https://github.com/preck-dev/project-sisu/issues/1920) | **2**: 35, 38 | 0 | 2 |
 | `class constructor cannot be invoked without 'new'` | [#1867](https://github.com/preck-dev/project-sisu/issues/1867) | **1**: 2 | 1 | 1 |
-| `RangeError: formatted date cannot be NaN` | new, see below | **1**: 22 | 0 | 1 |
+| `RangeError: formatted date cannot be NaN` | [#1919](https://github.com/preck-dev/project-sisu/issues/1919), see below | **1**: 22 | 0 | 1 |
 
 - **Gone:** no console names structured cloning (33 sites before) or workers (3 before).
 - **`not a callable function`:** where the line can be read (among others 22, 24, 29 and 36) it is `parent.postMessage(…)` in a frame of another site, the known gap of #1821. On 35, 37 and 38 the script is obfuscated, and on 18 the line was not read.
 - **Call depth:** our Boa stops at 512 calls; `f = n => n ? f(n - 1) : 0; f(600)` throws. A pull request raising the limit is open ([#1902](https://github.com/preck-dev/project-sisu/pull/1902)). The sites were not tried with it.
-- **The class error on 2** is the site's only one. `(class {}).toString()` still gives `function () { [native code] }` on Boa.
+- **The class error on 2** is the site's only one. `(class {}).toString()` gave `function () { [native code] }` on the measured build. It is mended in our Boa fork and arrives with the pin of [#1858](https://github.com/preck-dev/project-sisu/pull/1858).
 - **Dates:** `Date.parse` on Boa gives `NaN` for forms that SpiderMonkey reads, for example `Date.parse("2026/12/26")`, `Date.parse("12/26/2026")`, `Date.parse("December 26, 2026 10:00:00")`, `Date.parse("2026-12-26 10:00:00")` and `Date.parse("2026-12-26T10:00:00-0500")`. Formatting such a date throws the error that 22 shows. That this is what 22 runs into is likely, not proven.
 - **Merged after the measured commit and not measured here:** [#1888](https://github.com/preck-dev/project-sisu/pull/1888) (the crashes) and [#1873](https://github.com/preck-dev/project-sisu/pull/1873) (`WindowProxy` as a host object, which mends the known cause of `cannot redefine property`).
 
