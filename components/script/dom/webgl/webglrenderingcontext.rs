@@ -61,8 +61,9 @@ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::{DomOnceCell, DomRoot, MutNullableDom};
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::dedicatedworkerglobalscope::DedicatedWorkerGlobalScope;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::globalscope::GlobalScope;
 #[cfg(feature = "webxr")]
@@ -76,6 +77,7 @@ use crate::dom::webgl::validations::tex_image_2d::{
 };
 use crate::dom::webgl::validations::types::TexImageTarget;
 use crate::dom::webgl::vertexarrayobject::{VertexAttribData, VertexAttribPointerKind};
+use crate::dom::webgl::webgl2renderingcontext::WebGL2RenderingContext;
 use crate::dom::webgl::webglactiveinfo::WebGLActiveInfo;
 use crate::dom::webgl::webglbuffer::WebGLBuffer;
 use crate::dom::webgl::webglcontextevent::WebGLContextEvent;
@@ -93,6 +95,7 @@ use crate::dom::webgl::webgluniformlocation::WebGLUniformLocation;
 use crate::dom::webgl::webglvertexarrayobject::WebGLVertexArrayObject;
 use crate::dom::webgl::webglvertexarrayobjectoes::WebGLVertexArrayObjectOES;
 use crate::dom::window::Window;
+use crate::dom::workerglobalscope::WorkerGlobalScope;
 
 fn has_invalid_blend_constants(arg1: u32, arg2: u32) -> bool {
     match (arg1, arg2) {
@@ -243,12 +246,12 @@ struct DroppableWebGLRenderingContext {
     webgl_sender: WebGLMsgSender,
     #[no_trace]
     #[ignore_malloc_size_of = "Shared by the objects of the context"]
-    object_sender: Rc<WebGLObjectSender>,
+    object_sender: DomRefCell<Rc<WebGLObjectSender>>,
 }
 
 impl Drop for DroppableWebGLRenderingContext {
     fn drop(&mut self) {
-        self.object_sender.context_goes();
+        self.object_sender.borrow().context_goes();
         let _ = self.webgl_sender.send_remove();
     }
 }
@@ -271,6 +274,15 @@ pub(crate) struct WebGLRenderingContext {
     refusable_draw_sent: Cell<bool>,
     /// The graphics device under the context is gone ([`Self::lose`]).
     lost: Cell<bool>,
+    /// The first process has said so, and so the WebGL thread has let go of the context.
+    told_lost: Cell<bool>,
+    /// The page has asked for the lost context to be restored.
+    restore_wanted: Cell<bool>,
+    /// How often the context has been restored. What was made before the last time is of no
+    /// use any more.
+    generation: Cell<u32>,
+    /// The WebGL 2 context that this one is under, for a restore to reset it.
+    webgl2: MutNullableDom<WebGL2RenderingContext>,
     texture_packing_alignment: Cell<u8>,
     texture_unpacking_settings: Cell<TextureUnpacking>,
     // TODO(nox): Should be Cell<u8>.
@@ -293,9 +305,9 @@ pub(crate) struct WebGLRenderingContext {
     size: Cell<Size2D<u32>>,
     extension_manager: WebGLExtensions,
     capabilities: Capabilities,
-    default_vao: DomOnceCell<WebGLVertexArrayObjectOES>,
+    default_vao: MutNullableDom<WebGLVertexArrayObjectOES>,
     current_vao: MutNullableDom<WebGLVertexArrayObjectOES>,
-    default_vao_webgl2: DomOnceCell<WebGLVertexArrayObject>,
+    default_vao_webgl2: MutNullableDom<WebGLVertexArrayObject>,
     current_vao_webgl2: MutNullableDom<WebGLVertexArrayObject>,
     textures: Textures,
     #[no_trace]
@@ -353,6 +365,10 @@ impl WebGLRenderingContext {
                 last_error: Cell::new(None),
                 refusable_draw_sent: Cell::new(false),
                 lost: Cell::new(false),
+                told_lost: Cell::new(false),
+                restore_wanted: Cell::new(false),
+                generation: Cell::new(0),
+                webgl2: Default::default(),
                 texture_packing_alignment: Cell::new(4),
                 texture_unpacking_settings: Cell::new(TextureUnpacking::CONVERT_COLORSPACE),
                 texture_unpacking_alignment: Cell::new(4),
@@ -385,7 +401,7 @@ impl WebGLRenderingContext {
                 api_type: ctx_data.api_type,
                 droppable: DroppableWebGLRenderingContext {
                     webgl_sender: ctx_data.sender,
-                    object_sender,
+                    object_sender: DomRefCell::new(object_sender),
                 },
             }
         })
@@ -487,23 +503,149 @@ impl WebGLRenderingContext {
             }));
     }
 
+    /// The first process says that the context is lost, which this context may have found
+    /// by itself before.
+    pub(crate) fn lose_as_told(&self) {
+        self.lose();
+        self.told_lost.set(true);
+        self.restore_if_wanted();
+    }
+
     fn fire_context_lost(&self, cx: &mut JSContext) {
+        // <https://registry.khronos.org/webgl/specs/latest/1.0/#5.15.2>: the context is
+        // restored only if the page cancels the event.
+        if !self.fire_context_event(cx, "webglcontextlost") {
+            self.restore_wanted.set(true);
+            self.restore_if_wanted();
+        }
+    }
+
+    /// Whether the event was not canceled.
+    fn fire_context_event(&self, cx: &mut JSContext, name: &str) -> bool {
         let event = WebGLContextEvent::new(
             cx,
             &self.global(),
-            Atom::from("webglcontextlost"),
+            Atom::from(name),
             EventBubbles::DoesNotBubble,
             EventCancelable::Cancelable,
             DOMString::new(),
         );
         match &self.canvas {
             HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(canvas) => {
-                event.upcast::<Event>().fire(cx, canvas.upcast());
+                event.upcast::<Event>().fire(cx, canvas.upcast())
             },
             HTMLCanvasElementOrOffscreenCanvas::OffscreenCanvas(canvas) => {
-                event.upcast::<Event>().fire(cx, canvas.upcast());
+                event.upcast::<Event>().fire(cx, canvas.upcast())
             },
         }
+    }
+
+    /// Queues the restore once the page has asked for it and the first process has told of the
+    /// loss: its news of this loss must not arrive after the restore, or the context would be
+    /// taken as lost again. Shared and service workers, and the workers that they start, are
+    /// not told, and do not wait.
+    fn restore_if_wanted(&self) {
+        let global = self.global();
+        let is_told = global.is::<Window>() ||
+            global
+                .downcast::<DedicatedWorkerGlobalScope>()
+                .is_some_and(|worker| {
+                    worker
+                        .upcast::<WorkerGlobalScope>()
+                        .shared_worker_control()
+                        .is_none()
+                });
+        let told = self.told_lost.get() || !is_told;
+        if !told || !self.restore_wanted.replace(false) {
+            return;
+        }
+        let this = Trusted::new(self);
+        self.global()
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue(task!(webgl_context_restore: move |cx| {
+                this.root().restore(cx);
+            }));
+    }
+
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#5.15.3>
+    fn restore(&self, cx: &mut JSContext) {
+        let (sender, receiver) = webgl_channel().unwrap();
+        if self.droppable.webgl_sender.send_restore(sender).is_err() {
+            return;
+        }
+        match receiver.recv() {
+            Ok(Ok(())) => {},
+            Ok(Err(why)) => return warn!("WebGL context not restored: {why}"),
+            Err(_) => return,
+        }
+        self.lost.set(false);
+        self.told_lost.set(false);
+        self.reset_state();
+        // The canvas may have another size by now. A new context would have its viewport at that
+        // size, which a resize alone does not change.
+        self.resize();
+        let size = self.size.get();
+        self.send_command(WebGLCommand::SetViewport(
+            0,
+            0,
+            size.width as i32,
+            size.height as i32,
+        ));
+        self.fire_context_event(cx, "webglcontextrestored");
+    }
+
+    /// Puts all that is known here of the context back to what a new context has, and makes
+    /// the objects that were made before of no use.
+    fn reset_state(&self) {
+        self.generation.set(self.generation.get() + 1);
+        let object_sender = WebGLObjectSender::new(self.droppable.webgl_sender.clone());
+        self.global().track_webgl_object_sender(&object_sender);
+        // What the old objects still send, also from their `Drop`, would name new objects.
+        std::mem::replace(
+            &mut *self.droppable.object_sender.borrow_mut(),
+            object_sender,
+        )
+        .context_goes();
+
+        self.last_error.set(None);
+        self.refusable_draw_sent.set(false);
+        self.texture_packing_alignment.set(4);
+        self.texture_unpacking_settings
+            .set(TextureUnpacking::CONVERT_COLORSPACE);
+        self.texture_unpacking_alignment.set(4);
+        self.texture_unpack_layout.set(UnpackLayout::default());
+        self.bound_draw_framebuffer.set(None);
+        self.bound_read_framebuffer.set(None);
+        self.bound_renderbuffer.set(None);
+        self.bound_buffer_array.set(None);
+        self.current_program.set(None);
+        self.current_vertex_attribs
+            .borrow_mut()
+            .fill(VertexAttrib::Float(0., 0., 0., 1.));
+        let size = self.size();
+        self.current_scissor.set((0, 0, size.width, size.height));
+        self.current_clear_color.set((0., 0., 0., 0.));
+        self.front_stencil_state.set(StencilState::default());
+        self.back_stencil_state.set(StencilState::default());
+        self.capabilities.value.set(CapFlags::default());
+        self.default_vao.set(None);
+        self.current_vao.set(None);
+        self.default_vao_webgl2.set(None);
+        self.current_vao_webgl2.set(None);
+        self.textures.reset();
+        self.extension_manager.reset();
+        if let Some(webgl2) = self.webgl2.get() {
+            webgl2.reset_state();
+        }
+    }
+
+    pub(crate) fn set_webgl2(&self, webgl2: &WebGL2RenderingContext) {
+        self.webgl2.set(Some(webgl2));
+    }
+
+    pub(crate) fn generation(&self) -> u32 {
+        self.generation.get()
     }
 
     /// What the WebGL thread answers, and every wait for it goes through here. No answer means
@@ -637,19 +779,15 @@ impl WebGLRenderingContext {
 
     pub(crate) fn current_vao(&self, cx: &mut JSContext) -> DomRoot<WebGLVertexArrayObjectOES> {
         self.current_vao.or_init(|| {
-            DomRoot::from_ref(
-                self.default_vao
-                    .init_once(|| WebGLVertexArrayObjectOES::new(cx, self, None)),
-            )
+            self.default_vao
+                .or_init(|| WebGLVertexArrayObjectOES::new(cx, self, None))
         })
     }
 
     pub(crate) fn current_vao_webgl2(&self, cx: &mut JSContext) -> DomRoot<WebGLVertexArrayObject> {
         self.current_vao_webgl2.or_init(|| {
-            DomRoot::from_ref(
-                self.default_vao_webgl2
-                    .init_once(|| WebGLVertexArrayObject::new(cx, self, None)),
-            )
+            self.default_vao_webgl2
+                .or_init(|| WebGLVertexArrayObject::new(cx, self, None))
         })
     }
 
@@ -667,8 +805,9 @@ impl WebGLRenderingContext {
     /// Sends what waits first: the global of a frame that was removed has no more checkpoints, and
     /// a long task has none before it ends.
     pub(crate) fn object_sender(&self) -> Rc<WebGLObjectSender> {
-        self.droppable.object_sender.send_waiting();
-        self.droppable.object_sender.clone()
+        let object_sender = self.droppable.object_sender.borrow().clone();
+        object_sender.send_waiting();
+        object_sender
     }
 
     #[inline]
@@ -841,7 +980,8 @@ impl WebGLRenderingContext {
         let Some(context) = object.upcast().context() else {
             return Err(WebGLError::InvalidOperation);
         };
-        if self != &*context {
+        // Also an object of this context from before it was lost and restored.
+        if self != &*context || object.upcast().generation() != self.generation.get() {
             return Err(WebGLError::InvalidOperation);
         }
         Ok(())
@@ -5963,6 +6103,16 @@ impl Textures {
 
     pub(crate) fn active_unit_enum(&self) -> u32 {
         self.active_unit.get() + constants::TEXTURE0
+    }
+
+    fn reset(&self) {
+        self.active_unit.set(0);
+        for unit in &self.units {
+            unit.tex_2d.set(None);
+            unit.tex_cube_map.set(None);
+            unit.tex_2d_array.set(None);
+            unit.tex_3d.set(None);
+        }
     }
 
     fn set_active_unit_enum(&self, index: u32) -> WebGLResult<()> {

@@ -147,6 +147,9 @@ pub fn check(record: &ProcessRecord, message: &WebGLMsg) -> Result<(), Refused> 
             resize_allowed(record, *context, pixels)
         },
         WebGLMsg::RemoveContext(context) => context_held(record, "RemoveContext", *context),
+        // The thread restores it at the size that the record has, also after a resize while it
+        // was lost. Whether it is lost, only the thread knows.
+        WebGLMsg::RestoreContext(context, _) => context_held(record, "RestoreContext", *context),
         WebGLMsg::WebGLCommand(context, command, _) => {
             context_held(record, "WebGLCommand", *context)?;
             check_command(command)
@@ -421,6 +424,9 @@ fn answer_refusal(message: WebGLMsg) {
         WebGLMsg::ResizeContext(_, _, reply, size_returner) => {
             let _ = reply.send(Err("refused by the broker".to_owned()));
             let _ = size_returner.send(euclid::default::Size2D::new(0, 0));
+        },
+        WebGLMsg::RestoreContext(_, reply) => {
+            let _ = reply.send(Err("refused by the broker".to_owned()));
         },
         WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(reply)) => {
             let _ = reply.send(Err(WebXRError::CommunicationError));

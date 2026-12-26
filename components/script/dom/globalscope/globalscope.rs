@@ -861,8 +861,14 @@ impl GlobalScope {
             .collect();
         for context in contexts {
             if ids.contains(&context.context_id().0) {
-                context.lose();
+                context.lose_as_told();
             }
+        }
+        // The first process tells the script threads, not their dedicated workers.
+        for worker in &*self.list_auto_close_worker.borrow() {
+            _ = worker
+                .control_sender
+                .send(DedicatedWorkerControlMsg::LoseWebGLContexts(ids.to_vec()));
         }
     }
 

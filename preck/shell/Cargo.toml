@@ -39,6 +39,7 @@ boa = ["servo?/boa", "preck-blocker/boa"]
 # `cargo test -p preck-shell --no-default-features` builds, in seconds and on any system.
 window = [
     "dep:accesskit_windows",
+    "dep:arboard",
     "dep:windows_d3d",
     "dep:dpi",
     "dep:euclid",
@@ -74,6 +75,9 @@ accesskit = { workspace = true }
 # window's tree and the page's with it, on every system (`src/page_tree.rs`), and the tests use it
 # to check that the tree is one an adapter accepts.
 accesskit_consumer = { workspace = true }
+# For what is copied in a private window (`src/private_clipboard.rs`). The engine already holds
+# it, so the lock file gains no new package.
+arboard = { workspace = true, optional = true }
 dpi = { workspace = true, optional = true }
 euclid = { workspace = true, optional = true }
 # Both renderers: the GPU one (`wgpu`), and the software one (`tiny-skia`) for where that cannot
@@ -227,6 +231,8 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 # OpenGL. The engine already holds it, so the lock file gains no new package.
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 gleam = { workspace = true }
+# Reads the marks of a private copy (`src/app/private_tests.rs`). `arboard` already holds it.
+clipboard-win = "5.5"
 
 # The page test of a system that cannot lock a content process down (`tests/no_lockdown_page.rs`)
 # takes the two kernel rules away from itself with a system call filter, with `libc` from above.
