@@ -983,6 +983,11 @@ fn check_34_the_size_and_the_number_of_contexts_are_bounded() {
     assert_eq!(gl.count(id.0, "ResizeContext"), 0);
     mine.send_all(&gl, marker, vec![resize(id, 100, 100)]);
     assert_eq!(gl.count(id.0, "ResizeContext"), 1);
+    // A restore leaves the record at the size of the resize.
+    mine.send_all(&gl, marker, vec![restore(id)]);
+    assert_eq!(gl.count(id.0, "RestoreContext"), 1);
+    assert!(mine.ask(mine.webview, each, each - 2).is_ok());
+    assert!(mine.ask(mine.webview, 100, 100).is_err());
     assert!(
         mine.ask(mine.webview, 1, 1).is_ok(),
         "room that a resize gave back"

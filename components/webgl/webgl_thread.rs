@@ -441,6 +441,8 @@ struct LostContext {
     webview_id: WebViewId,
     webgl_version: WebGLVersion,
     attributes: GLContextAttributes,
+    /// The last size asked for while it was lost.
+    resized_to: Option<Size2D<u32>>,
 }
 
 /// What the thread has received.
@@ -819,6 +821,7 @@ impl WebGLThread {
                         webview_id: data.webview_id,
                         webgl_version: data.state.webgl_version,
                         attributes: data.attributes,
+                        resized_to: None,
                     },
                 );
                 // Nothing may be deleted in another context.
@@ -955,12 +958,16 @@ impl WebGLThread {
         let Some(lost) = self.lost_contexts.get(&context_id) else {
             return Err("the context is not lost".to_owned());
         };
-        let (webview_id, webgl_version, attributes) =
-            (lost.webview_id, lost.webgl_version, lost.attributes);
+        let (webview_id, webgl_version, attributes, resized_to) = (
+            lost.webview_id,
+            lost.webgl_version,
+            lost.attributes,
+            lost.resized_to,
+        );
         let Some(info) = self.cached_context_info.get(&context_id) else {
             return Err("the context is gone".to_owned());
         };
-        let (size, alpha) = (info.size.to_u32(), info.alpha);
+        let (size, alpha) = (resized_to.unwrap_or(info.size.to_u32()), info.alpha);
         let (_, _, size) = self.create_webgl_context(
             Some(context_id),
             webview_id,
@@ -1212,6 +1219,10 @@ impl WebGLThread {
         self.make_current_if_needed(context_id);
 
         let Some(data) = self.contexts.get_mut(&context_id) else {
+            // The process's record has this size from now on, so a restore has to use it.
+            if let Some(lost) = self.lost_contexts.get_mut(&context_id) {
+                lost.resized_to = Some(requested_size);
+            }
             return Err("Missing WebGL context!".into());
         };
 
@@ -5684,8 +5695,31 @@ mod tests {
             receiver.recv().expect("the thread answers")
         };
         assert!(restore(new).is_err(), "a context that is not lost");
+        // A resize while lost is what the context is restored at.
+        let (sender, receiver) = channel().expect("a channel");
+        let (size_sender, _size_receiver) = channel().expect("a channel");
+        send(WebGLMsg::ResizeContext(
+            lost,
+            Size2D::new(2, 3),
+            sender,
+            size_sender,
+        ));
+        assert!(
+            receiver.recv().expect("the thread answers").is_err(),
+            "lost"
+        );
         assert_eq!(restore(lost), Ok(()));
         assert!(restore(lost).is_err(), "restored already");
+        let (sender, receiver) = channel().expect("a channel");
+        send(WebGLMsg::WebGLCommand(
+            lost,
+            WebGLCommand::GetParameterInt4(
+                servo_canvas_traits::webgl::ParameterInt4::Viewport,
+                sender,
+            ),
+            WebGLCommandBacktrace {},
+        ));
+        assert_eq!(receiver.recv().expect("the thread answers"), [0, 0, 2, 3]);
 
         // Contexts that WebRender holds a picture of when they are lost: one that the page
         // removed before the loss, and one that it removes after.

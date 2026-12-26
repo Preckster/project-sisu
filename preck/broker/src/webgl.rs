@@ -147,8 +147,8 @@ pub fn check(record: &ProcessRecord, message: &WebGLMsg) -> Result<(), Refused> 
             resize_allowed(record, *context, pixels)
         },
         WebGLMsg::RemoveContext(context) => context_held(record, "RemoveContext", *context),
-        // Its size and pixels are those that the record has. Whether it is lost, only the
-        // thread knows.
+        // The thread restores it at the size that the record has, also after a resize while it
+        // was lost. Whether it is lost, only the thread knows.
         WebGLMsg::RestoreContext(context, _) => context_held(record, "RestoreContext", *context),
         WebGLMsg::WebGLCommand(context, command, _) => {
             context_held(record, "WebGLCommand", *context)?;
