@@ -57,15 +57,15 @@ impl Drop for CountedRuntime {
 /// left in a process, for what a left runtime holds is not given back before the process ends.
 #[cfg(feature = "spidermonkey")]
 pub fn leave_runtime(max: u64) -> bool {
-    let left = RUNTIMES_LEFT
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-            ((left as u64) < max).then_some(left + 1)
-        })
-        .is_ok();
-    if !left {
-        RUNTIMES_DESTROYED_BY_A_PANIC.fetch_add(1, Ordering::SeqCst);
+    let mut count = RUNTIMES_LEFT.load(Ordering::SeqCst);
+    while (count as u64) < max {
+        match RUNTIMES_LEFT.compare_exchange(count, count + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => count = now,
+        }
     }
-    left
+    RUNTIMES_DESTROYED_BY_A_PANIC.fetch_add(1, Ordering::SeqCst);
+    false
 }
 
 /// How many runtimes of threads that panicked were left, and how many were destroyed.
