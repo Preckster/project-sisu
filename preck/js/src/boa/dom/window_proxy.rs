@@ -401,11 +401,7 @@ fn cross_origin_method(
         let Some(members) = host.get::<CrossOriginMembers>() else {
             return Ok(None);
         };
-        let Some(method) = members
-            .methods
-            .iter()
-            .find(|method| *name == JsString::from(method.name))
-        else {
+        let Some(method) = members.methods.iter().find(|method| *name == method.name) else {
             return Ok(None);
         };
         (method, members.made.clone())

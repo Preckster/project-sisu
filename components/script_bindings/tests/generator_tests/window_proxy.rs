@@ -25,6 +25,7 @@ use std::ptr::NonNull;
 
 use js::context::JSContext;
 use js::conversions::{ConversionResult, FromJSValConvertible};
+use js::dom::interface::{Context, JsResult, JsValue};
 use js::dom::{
     CrossOriginMethod, DomObject, DomRoot, MaybeUnreflectedDom, PAGE_WORLD, existing_wrapper,
     new_window_proxy_object, reuse_window_proxy, set_cross_origin_methods, set_window_proxy_target,
@@ -1044,11 +1045,7 @@ fn a_window_keeps_one_cross_origin_function_for_each_realm_that_asks() {
     });
 }
 
-fn answer_to_another_origin(
-    _: &boa_engine::JsValue,
-    _: &[boa_engine::JsValue],
-    _: &mut boa_engine::Context,
-) -> boa_engine::JsResult<boa_engine::JsValue> {
+fn answer_to_another_origin(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(42.into())
 }
 
